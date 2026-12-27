@@ -4,9 +4,12 @@ The songs are clicks at 120 BPM. An audio worklet says to the sample where each 
 notes are drawn and when a robot player taps can be held against the sound itself. Skipped without
 playwright, a browser or ffmpeg. PAGE=<file> serves another beat-game.html; SHOTS=<dir> keeps screenshots.
 """
+import itertools
+import json
 import os
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -16,6 +19,7 @@ from flask import Response, jsonify, request, send_file  # noqa: E402
 from werkzeug.serving import make_server  # noqa: E402
 
 import test_song_kit_browser as kit_test  # noqa: E402
+from routes import canvas  # noqa: E402
 from test_song_kit_browser import SECONDS, SIZES, browser  # noqa: E402,F401
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -28,10 +32,16 @@ DRUMS = [{'pitch': (36, 38, 42, 45)[i % 4], 'start': i / 2, 'end': i / 2 + 0.1, 
          for i in range(1, SECONDS * 2 - 2)]
 TUNE = [{'pitch': 60 + (i * 5) % 12, 'start': i / 4, 'end': i / 4 + (1.4 if i % 16 == 0 else 0.2), 'velocity': 0.6}
         for i in range(2, SECONDS * 4 - 8)]
-NAMES = ('clicks', 'midi', 'tune', 'lively', 'bare', 'silent', 'broken')
+# 60 BPM, all of it quiet: on easy one note in four seconds
+SPARSE = dict(SHEET, bpm=60, downbeat=0, beats=list(range(SECONDS)), energy=[10] * (SECONDS * 2),
+              sections=[{'t0': 0, 't1': 1.2, 'kind': 'intro'}, {'t0': 1.2, 't1': 4.4, 'kind': 'verse'},
+                        {'t0': 4.4, 't1': 14, 'kind': 'bridge'}, {'t0': 14, 't1': SECONDS, 'kind': 'outro'}])
+NAMES = ('clicks', 'midi', 'tune', 'lively', 'bare', 'silent', 'broken', 'sparse')
 
 
 class Stub(kit_test.Stub):
+    runs = itertools.count()
+
     def __init__(self, folder):
         super().__init__(folder)
         subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', '20',
@@ -41,11 +51,24 @@ class Stub(kit_test.Stub):
     def reset(self):
         super().reset()
         self.midi_made = set()
+        self.fail = 0              # this many requests for the kept file are answered 500
+        self.fail_writes = 0       # ... and this many of those that bring changes
+        self.slow = []             # seconds each of the next requests waits before it is handled
+        self.bodies = []           # what was sent to the kept file
+        canvas._CANVAS_DATA_DIR = self.folder / f'data-{next(self.runs)}' / '_data'
+        canvas._CANVAS_DATA_DIR.parent.mkdir()          # canvas-pages is always there
+
+    def kept(self):
+        files = sorted((canvas._CANVAS_DATA_DIR / 'beatgame').glob('device-*.json'))
+        return files[0] if files else None
+
+    def stored(self):
+        return json.loads(self.kept().read_text()) if self.kept() else {}
 
     def kit(self, name):
         stem = name.split('.')[0]
         stems = {p: f'/stems/{p}.mp3' for p in ('vocal', 'instrumental')} if name in self.stems else {}
-        sheet = {'clicks': SHEET, 'midi': SHEET, 'tune': None, 'lively': LIVELY}.get(stem)
+        sheet = {'clicks': SHEET, 'midi': SHEET, 'tune': None, 'lively': LIVELY, 'sparse': SPARSE}.get(stem)
         midi = [{'name': 'x.json', 'part': 'notes', 'url': f'/midi/{stem}.json'}] \
             if stem in ('midi', 'tune') or name in self.midi_made else []
         missing = [{'part': p, 'action': a, 'note': n} for p, have, a, n in (
@@ -78,6 +101,21 @@ class Stub(kit_test.Stub):
             return send_file(own if name in ('silent.mp3', 'broken.mp3') else self.folder / 'mix.mp3', conditional=True)
 
         view['suno'], view['song'] = suno, song
+
+        def data(path):
+            body = request.get_json(silent=True)
+            if request.method == 'POST':
+                self.bodies.append(body)
+            if self.slow:
+                time.sleep(self.slow.pop(0))
+            if self.fail:
+                self.fail -= 1
+                return jsonify(error='busy'), 500
+            if body and self.fail_writes:
+                self.fail_writes -= 1
+                return jsonify(error='busy'), 500
+            return (canvas.canvas_data_write if request.method == 'POST' else canvas.canvas_data)(path)
+        view['data'] = data
 
         @app.route('/pages/beat-game.html')
         def game_page():
@@ -205,6 +243,11 @@ EYES = """() => {
 }"""
 
 SCORE = '({perfect: game.perfect, good: game.good, miss: game.miss, stray: game.stray})'
+
+
+def delay(stored):
+    """The delay in force in a kept file: the one set last."""
+    return stored['delay'][max(stored['delay'], key=int)][0]
 
 
 def nearest(seen, clicks):
@@ -411,8 +454,9 @@ def test_the_timing_test_finds_the_delay_and_keeps_it(make, stub):
     page.wait_for_timeout(600)
     page.reload()
     page.wait_for_selector('.track')
+    page.wait_for_function('kept.tested')
     assert abs(page.evaluate('kept.offset') - offset - 0.01) < 0.0051
-    assert [k for k in stub.saved if k.startswith('beatgame/device-')]
+    assert abs(delay(stub.stored()) - offset - 0.01) < 0.0051
     assert p.errors == []
 
 
@@ -681,10 +725,351 @@ def test_a_whole_song_keeps_the_best_score(make, stub):
     page.evaluate('() => { game.notes = game.notes.filter(n => n.t < 6); game.lastEnd = 6; }')
     page.wait_for_selector('#scr-result', state='visible', timeout=15000)
     assert page.inner_text('#stars') == '' and page.get_attribute('#stars', 'aria-label') == '3 of 3 stars'
-    assert 'New best' in page.inner_text('#res-line')
-    page.wait_for_timeout(600)
-    saved = next(v for k, v in stub.saved.items() if k.startswith('beatgame/'))
-    assert saved['scores']['clicks.mp3|easy']['stars'] == 3
+    page.wait_for_function("$('res-line').textContent.includes('New best')")
+    assert [v[1] for v in stub.stored()['best']['clicks.mp3|easy'].values()] == [3]
     page.click('#res-songs')
     assert 'easy 3 of 3 stars' in page.inner_text('.track:has-text("Clicks")')
+    assert p.errors == []
+
+
+# ── what is kept must never be lost ─────────────────────────────────────────
+
+OLD = {'delay': {'1000': [0.19, True]},
+       'best': {'clicks.mp3|easy': {'99999': [100, 3]}, 'midi.mp3|hard': {'1200': [80, 2]}}}
+
+
+def put_old(stub, text=None):
+    folder = canvas._CANVAS_DATA_DIR / 'beatgame'
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder, text if text is not None else json.dumps(OLD)
+
+
+def seed(stub, p, text=None):
+    """The file of this very device, written while no page reads it."""
+    name = p.page.evaluate('keptPath').split('?')[0].rsplit('/', 1)[1]
+    folder, text = put_old(stub, text)
+    (folder / name).write_text(text)
+    return folder / name
+
+
+def short_song(p, name='Lively'):
+    """Play a few notes of a song to its end."""
+    ready(p, p.stub, name=name, level='easy')
+    p.page.evaluate(ROBOT, 0)
+    p.page.wait_for_function('game.perfect >= 2', timeout=15000)
+    p.page.evaluate('() => { game.notes = game.notes.filter(n => n.t < 5); game.lastEnd = 5; }')
+    p.page.wait_for_selector('#scr-result', state='visible', timeout=15000)
+
+
+def again(p):
+    p.page.reload()
+    p.page.wait_for_selector('.track')
+
+
+@pytest.mark.parametrize('failures', [1, 2, 1000], ids=['once', 'at-load-and-at-save', 'for-good'])
+def test_a_read_that_fails_never_costs_the_old_scores(make, stub, failures):
+    p = make()
+    p.stub = stub
+    path = seed(stub, p)
+    stub.fail = failures
+    again(p)                          # the first read fails
+    short_song(p)
+    page = p.page
+    page.wait_for_function("/New best|could not be saved/.test($('res-line').textContent)", timeout=10000)
+    stored = json.loads(path.read_text())
+    assert stored['best']['clicks.mp3|easy'] == {'99999': [100, 3]} and stored['best']['midi.mp3|hard']
+    assert delay(stored) == 0.19
+    if failures == 1000:
+        assert 'could not be saved' in page.inner_text('#res-line') and stored == OLD
+        stub.fail = 0                 # the server is back: it is tried again, quietly
+    page.wait_for_function("kept.scores['lively.mp3|easy'] && kept.scores['clicks.mp3|easy']", timeout=70000)
+    stored = json.loads(path.read_text())
+    assert stored['best']['lively.mp3|easy'] and stored['best']['clicks.mp3|easy'] == {'99999': [100, 3]}
+    assert delay(stored) == 0.19 and page.evaluate('kept.offset') == 0.19
+    assert [e for e in p.errors if 'Failed to load resource' not in e] == []
+
+
+@pytest.mark.parametrize('damaged', ['{"best": {', '', '[1, 2]'], ids=['cut-off', 'empty', 'a-list'])
+def test_a_damaged_file_is_left_as_it_is(make, stub, damaged):
+    p = make()
+    p.stub = stub
+    path = seed(stub, p, damaged)
+    again(p)
+    short_song(p)
+    p.page.wait_for_function("$('res-line').textContent.includes('could not be saved')", timeout=10000)
+    p.page.click('#res-songs')
+    p.page.click('#open-timing')
+    p.page.click('#scr-timing .delay-more')
+    p.page.wait_for_timeout(1500)
+    assert path.read_text() == damaged
+
+
+def test_no_file_starts_empty(make, stub):
+    p = make()
+    p.stub = stub
+    short_song(p)
+    p.page.wait_for_function("$('res-line').textContent.includes('New best')")
+    assert list(stub.stored()['best']) == ['lively.mp3|easy'] and 'delay' not in stub.stored()
+
+
+def test_two_tabs_do_not_undo_each_other(make, stub):
+    one, two = make(), make()
+    one.stub = two.stub = stub
+    # two has been open all along, and knows nothing of what one does
+    one.page.click('#open-timing')
+    for _ in range(3):
+        one.page.click('#scr-timing .delay-more')
+    one.page.click('#timing-done')
+    one.page.wait_for_timeout(800)
+    short_song(one, 'Clicks')
+    one.page.wait_for_function("$('res-line').textContent.includes('New best')")
+    short_song(two, 'Lively')
+    two.page.wait_for_function("$('res-line').textContent.includes('New best')")
+    stored = stub.stored()
+    assert set(stored['best']) == {'clicks.mp3|easy', 'lively.mp3|easy'}
+    assert delay(stored) == 0.03, 'a finished song does not write the delay'
+    assert two.page.evaluate('kept.offset') == 0.03 and two.page.evaluate("!!kept.scores['clicks.mp3|easy']")
+    # the same song in both: the higher score stays, whoever writes last
+    for tab, score in ((one, 5000), (two, 700)):
+        tab.page.evaluate(f"async () => {{ unsent.best = {{'bare.mp3|hard': {{'{score}': [90, 2]}}}}; await sync(); }}")
+    one.page.evaluate('sync()')
+    assert one.page.evaluate("kept.scores['bare.mp3|hard'].score") == 5000
+
+
+def test_the_delay_last_set_by_a_person_wins(make, stub):
+    one, two = make(), make()
+    for tab, clicks in ((one, 5), (two, 2)):
+        tab.page.click('#open-timing')
+        for _ in range(clicks):
+            tab.page.click('#scr-timing .delay-more')
+        tab.page.wait_for_timeout(800)
+    assert delay(stub.stored()) == 0.02
+    # a change that waited for a server that was away does not beat a later one
+    stub.fail = 1000
+    one.page.click('#scr-timing .delay-more')
+    one.page.wait_for_timeout(800)
+    stub.fail = 0
+    two.page.click('#scr-timing .delay-more')
+    two.page.wait_for_timeout(800)
+    one.page.evaluate('sync()')
+    assert delay(stub.stored()) == 0.03 and one.page.evaluate('kept.offset') == 0.03
+
+NUDGE = "document.querySelector('#scr-timing .delay-less').click()"
+LEAVE = """() => { Object.defineProperty(document, 'hidden', {get: () => true, configurable: true});
+  document.dispatchEvent(new Event('visibilitychange')); }"""
+
+
+@pytest.mark.parametrize('how', ['read-is-slow', 'read-failed'])
+def test_a_step_taken_before_the_first_read_is_kept_and_costs_nothing(make, stub, how):
+    p = make()
+    path = seed(stub, p)
+    if how == 'read-is-slow':
+        stub.slow = [2.0]
+    else:
+        stub.fail = 1
+    again(p)
+    p.page.click('#open-timing')
+    p.page.evaluate(NUDGE)
+    p.page.wait_for_function('!unsent.delay && kept.offset === 0.18', timeout=15000)
+    stored = json.loads(path.read_text())
+    assert delay(stored) == 0.18, 'ten less than what was stored'
+    assert stored['best'] == OLD['best']
+
+
+def test_a_change_made_just_before_leaving_is_saved(make, stub):
+    p = make()
+    p.page.click('#open-timing')
+    p.page.wait_for_function('readOk')
+    p.page.evaluate("document.querySelector('#scr-timing .delay-more').click()")
+    p.page.goto('about:blank')                     # well inside the 300 ms wait
+    for _ in range(40):
+        if stub.stored().get('delay'):
+            break
+        time.sleep(0.1)
+    assert delay(stub.stored()) == 0.01
+
+
+def test_nothing_is_sent_on_leaving_before_a_read_has_worked(make, stub):
+    p = make()
+    path = seed(stub, p)
+    stub.fail = 1000
+    again(p)
+    p.page.click('#open-timing')
+    stub.bodies.clear()
+    p.page.evaluate(NUDGE)
+    p.page.goto('about:blank')
+    time.sleep(1)
+    assert all(b == {} for b in stub.bodies), stub.bodies
+    assert json.loads(path.read_text()) == OLD
+
+
+def test_saves_that_overtake_each_other_and_saves_that_fail(make, stub):
+    p = make()
+    page = p.page
+    page.click('#open-timing')
+    page.wait_for_function('readOk')
+    stub.slow = [0, 1.5]                           # the write of the first change is held up ...
+    page.evaluate("document.querySelector('#scr-timing .delay-more').click()")
+    page.wait_for_timeout(600)
+    page.evaluate("document.querySelector('#scr-timing .delay-more').click()")
+    page.evaluate(LEAVE)                           # ... and the second goes out past it
+    page.wait_for_timeout(2500)
+    assert delay(stub.stored()) == 0.02
+    stub.fail_writes = 1
+    page.evaluate("Object.defineProperty(document, 'hidden', {get: () => false, configurable: true})")
+    page.evaluate("document.querySelector('#scr-timing .delay-more').click()")
+    page.wait_for_timeout(600)
+    assert delay(stub.stored()) == 0.02, 'that write failed'
+    page.evaluate("chooseLevel('hard')")          # the next save takes it along
+    page.wait_for_timeout(900)
+    stored = stub.stored()
+    assert delay(stored) == 0.03 and 'hard' in stored['level'].values()
+
+
+def test_leaving_stops_the_timing_test(make, stub):
+    p = make('phone')
+    page = p.page
+    page.click('#open-timing')
+    page.evaluate("""() => { window.stopped = 0; const real = OscillatorNode.prototype.stop;
+      OscillatorNode.prototype.stop = function (t) { if (t === undefined) window.stopped++; return real.call(this, t); }; }""")
+    page.click('#timing-start')
+    page.wait_for_timeout(1500)
+    page.evaluate("for (let i = 0; i < 9; i++) tapAlong(performance.now())")      # enough taps for a result
+    page.evaluate(LEAVE)
+    assert page.evaluate('tapTest.clicks.length') == 0 and page.evaluate('window.stopped') == 12
+    assert page.is_enabled('#timing-start') and 'Stopped' in page.inner_text('#timing-note')
+    page.wait_for_timeout(9500)                    # past the end of the test that was running
+    assert 'Stopped' in page.inner_text('#timing-note') and page.evaluate('kept.offset') == 0
+    assert 'delay' not in stub.stored() and p.errors == []
+
+
+# how many drawing loops are waiting for their next frame
+LOOPS = """(() => { const ask = window.requestAnimationFrame.bind(window), drop = window.cancelAnimationFrame.bind(window);
+  window.loops = new Set();
+  window.requestAnimationFrame = fn => { const id = ask(now => { window.loops.delete(id); fn(now); });
+    if (fn.name === 'frame') window.loops.add(id); return id; };
+  window.cancelAnimationFrame = id => { window.loops.delete(id); drop(id); }; })()"""
+
+
+def test_one_drawing_loop_while_a_game_is_on_and_none_otherwise(make, stub):
+    p = make()
+    page = p.page
+    page.add_init_script(LOOPS)
+    again(p)
+
+    def loops(want, when):
+        page.wait_for_timeout(250)
+        got = [page.evaluate('window.loops.size') for _ in range(3)]
+        assert got == [want] * 3, (when, got)
+
+    loops(0, 'on the list')
+    p.open('Lively', 'easy')
+    loops(0, 'on the song screen')
+    page.click('#start')
+    loops(1, 'playing')
+    for _ in range(2):
+        page.click('#pause-btn')
+        loops(0, 'paused')
+        page.click('#resume')
+        loops(1, 'resumed')
+    page.click('#pause-btn')
+    page.click('#restart')
+    loops(1, 'started again')
+    page.click('#pause-btn')
+    page.click('#finish')
+    loops(0, 'on the result')
+    page.click('#again')
+    loops(1, 'play again')
+    page.click('#pause-btn')
+    page.click('#quit')
+    loops(0, 'back on the list')
+    p.open('Clicks', 'easy')
+    page.click('#start')
+    loops(1, 'another song')
+    assert p.errors == []
+
+PARTS = "[...document.querySelectorAll('#repeat option')].map(o => o.value).filter(Boolean)"
+EMPTY_PARTS = """level => [...document.querySelectorAll('#repeat option')].filter(o => o.value).map(o => {
+  const [a, b] = o.value.split(',').map(Number);
+  return [o.textContent, app.song.charts[level].notes.filter(n => n.t >= a && n.t < b - 0.05).length];
+}).filter(([, count]) => count < 4)"""
+
+
+def test_only_parts_with_notes_can_be_repeated(make, stub):
+    p = make()
+    page = p.page
+    p.open('Sparse', 'hard')
+    hard = page.evaluate(PARTS)
+    assert page.evaluate(EMPTY_PARTS, 'hard') == []
+    assert '4.4,14' in hard and '1.2,4.4' not in hard
+    page.select_option('#repeat', '4.4,14')
+    page.click('#levels [data-level="easy"]')          # two notes are left in that part
+    page.wait_for_function("app.song.charts.easy && !$('start').disabled")
+    assert page.evaluate(EMPTY_PARTS, 'easy') == [] and '4.4,14' not in page.evaluate(PARTS)
+    assert page.input_value('#repeat') == '' and 'whole song' in page.inner_text('#repeat-note')
+    page.click('#start')
+    page.wait_for_function('app.screen === "play"')
+    assert page.evaluate('game.loop') is None and p.errors == []
+
+
+def test_every_part_offered_for_random_charts_has_notes(make, stub):
+    page = make().page
+    for source in ('cue', 'midi', 'audio'):
+        got = page.evaluate("""async source => {
+          let s = 5; const r = () => (s = (s * 48271) % 2147483647) / 2147483647;
+          let offered = 0, left = 0, bad = 0;
+          for (let run = 0; run < 100; run++) {
+            const thin = r();
+            const times = Array.from({ length: 8 + (r() * 60 | 0) }, () => r() * 59 * (r() < 0.3 ? thin : 1));
+            const cuts = [0, r() * 60, r() * 60, r() * 60, 60].sort((a, b) => a - b);
+            const sections = cuts.slice(1).map((t1, i) => ({ t0: cuts[i], t1, kind: 'verse' }));
+            const data = { name: `p${run}`, duration: 60, midi: null, sheet: { beats: [], sections }, onsets: async () =>
+              times.map(t => ({ t, strength: r(), centre: r(), held: 0 })) };
+            if (source === 'midi') data.midi = [{ name: 'Drums', notes: times.map(start => ({ start, pitch: 36, velocity: r() })) }];
+            if (source === 'cue') data.sheet = { beats: Array.from({ length: 59 }, (_, i) => i + r() * 0.1), downbeat: 0,
+              energy: Array.from({ length: 120 }, () => r() * 40 | 0), sections, hits: [] };
+            const chart = await makeChart(data, ['easy', 'normal', 'hard'][run % 3]);
+            const parts = partsFor(data.sheet, 60, chart.notes);
+            offered += parts.length; left += sections.length - parts.length;
+            bad += parts.filter(p => chart.notes.filter(n => n.t >= p.a && n.t < p.b - 0.05).length < 4).length;
+          }
+          return { offered, left, bad };
+        }""", source)
+        print(f'\n  {source}: {got}')
+        assert got['offered'] > 50 and got['left'] > 20 and got['bad'] == 0, got
+
+
+HOLDS = """level => { app.song.charts[level] = { level, lanes: 4, source: 'cue', text: 'holds',
+  notes: Array.from({ length: 8 }, (_, i) => ({ t: 2 + i, lane: i % 4, end: 2.6 + i, stem: 'vocal' })) }; renderSetup(); }"""
+
+
+@pytest.mark.parametrize('how', ['held', 'left-alone', 'let-go', 'paused-while-holding'])
+def test_a_note_counts_once_however_it_is_played(make, stub, how):
+    p = make()
+    p.open('Clicks', 'normal')
+    page = p.page
+    page.evaluate(EARS)
+    page.evaluate(HOLDS, 'normal')
+    page.click('#start')
+    page.wait_for_function('app.screen === "play" && game')
+    if how == 'held':
+        page.evaluate(ROBOT, 0)
+    elif how != 'left-alone':
+        page.evaluate(ROBOT, 0)
+        page.evaluate('() => { window.real = release; }')
+        if how == 'let-go':                  # every finger comes up straight after the hit
+            page.evaluate('() => { const real = press; press = (lane, stamp) => { real(lane, stamp); setTimeout(() => release(lane), 60); }; }')
+        else:
+            page.wait_for_function('game.held.size === 1', timeout=15000)
+            page.click('#pause-btn')
+            page.click('#resume')
+    page.wait_for_selector('#scr-result', state='visible', timeout=30000)
+    perfect, good, miss = (int(page.inner_text(f'#res-{k}')) for k in ('perfect', 'good', 'miss'))
+    percent = int(page.inner_text('#res-line').split('%')[0])
+    print(f'\n  eight held notes, {how}: {perfect} + {good} + {miss}, {percent}%')
+    assert perfect + good + miss == 8, 'as many as the chart has'
+    if how == 'held' or how == 'paused-while-holding':
+        assert perfect == 8 and percent == 100
+    else:
+        assert miss == 8 and percent == 0
     assert p.errors == []

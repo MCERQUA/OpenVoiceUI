@@ -121,6 +121,7 @@
       </div>
       <label for="repeat" class="hint">Repeat one part</label>
       <select id="repeat"></select>
+      <p class="hint hidden" id="repeat-note" role="status"></p>
       <p class="hint">The pitch stays the same. Best scores count only for the whole song at full speed.</p>
     </div>
     <div class="card" id="extras">
@@ -483,24 +484,120 @@ function deviceKey() {
   const side = [screen.width, screen.height].sort((a, b) => a - b).join('x');
   return hash(`${os}|${browserName}|${side}|${navigator.maxTouchPoints || 0}`).toString(16);
 }
-const keptPath = `/api/canvas/data/beatgame/device-${deviceKey()}.json`;
+const keptPath = `/api/canvas/data/beatgame/device-${deviceKey()}.json?merge=1`;
 const kept = { offset: 0, level: 'easy', scores: {}, tested: false };
-let saveTimer = null;
-async function loadKept() {
-  try {
-    const r = await fetch(keptPath, { cache: 'no-store', credentials: 'same-origin' });
-    const d = r.ok ? await r.json() : null;
-    if (!d) return;
-    if (Number.isFinite(d.offset)) kept.offset = clamp(d.offset, -0.2, 0.5);
-    if (LEVELS[d.level]) kept.level = d.level;
-    if (d.scores && typeof d.scores === 'object') kept.scores = d.scores;
-    kept.tested = !!d.tested;
-  } catch (e) { /* defaults */ }
+/* What this tab has changed and the server does not have yet. Only this is ever sent. */
+const unsent = { delay: null, level: null, best: {} };      // delay {at, offset, tested}, level {at, value}
+let nudged = null;          // 10 ms steps taken before the stored delay was known: {at, by}
+let readOk = false;         // nothing is written before the file has been read once
+
+/* The file as it is stored: {delay: {"time": [offset, tested]}, level: {"time": level},
+   best: {"song|level": {"score": [accuracy, stars]}}}. Times and scores are keys, and the server joins objects key by
+   key: two tabs, or two saves that arrive in the wrong order, only ever add. The latest time and the highest score count.
+   It is read by joining nothing into it: that answers with what is stored, {} when there is no file, and an error
+   when the file is there but cannot be read. A plain GET answers {} to both, and saving on that would lose it all. */
+async function exchange(changes) {
+  const r = await fetch(keptPath, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin', cache: 'no-store', keepalive: true, body: JSON.stringify(changes), signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error(`kept: ${r.status}`);
+  const d = await r.json();
+  if (!d || typeof d !== 'object' || Array.isArray(d) || d.ok !== undefined || d.error) throw new Error('kept: not the stored file');
+  return d;
 }
-function saveKept() {
+const latest = all => Math.max(...Object.keys(all || {}).map(Number).filter(Number.isFinite));       // -Infinity: none
+function storedDelay(stored) {
+  const at = latest(stored.delay), v = at > -Infinity && stored.delay[at];
+  return Array.isArray(v) && Number.isFinite(v[0]) ? { at, offset: v[0], tested: !!v[1] } : null;
+}
+function take(stored) {
+  let delay = storedDelay(stored);
+  if (unsent.delay && !(delay && delay.at > unsent.delay.at)) delay = unsent.delay;
+  if (delay && app.screen !== 'play') { kept.offset = clamp(delay.offset, -0.2, 0.5); kept.tested = delay.tested; }
+  const at = latest(stored.level), level = at > -Infinity && stored.level[at];
+  if (!levelTaken && !unsent.level && LEVELS[level]) kept.level = level;      // later the tab keeps its own
+  levelTaken = true;
+  const scores = {};
+  for (const [key, all] of Object.entries(stored.best || {})) {
+    const best = latest(all);
+    if (best > 0 && Array.isArray(all[best])) scores[key] = { score: best, accuracy: all[best][0], stars: all[best][1] };
+  }
+  kept.scores = scores;
+}
+
+function joinBest(a, b) {
+  const out = { ...a };
+  for (const [key, all] of Object.entries(b)) out[key] = { ...out[key], ...all };
+  return out;
+}
+/* what is waiting, as it is sent; null: nothing */
+function outgoing() {
+  const out = {};
+  if (unsent.delay) out.delay = { [unsent.delay.at]: [unsent.delay.offset, unsent.delay.tested] };
+  if (unsent.level) out.level = { [unsent.level.at]: unsent.level.value };
+  if (Object.keys(unsent.best).length) out.best = unsent.best;
+  return Object.keys(out).length ? JSON.parse(JSON.stringify(out)) : null;
+}
+/* the server has it: forget that much, and keep what was changed since */
+function forget(sent) {
+  for (const part of ['delay', 'level']) if (unsent[part] && sent[part] && unsent[part].at in sent[part]) unsent[part] = null;
+  for (const [key, all] of Object.entries(sent.best || {})) {
+    for (const score of Object.keys(all)) if (unsent.best[key]) delete unsent.best[key][score];
+    if (unsent.best[key] && !Object.keys(unsent.best[key]).length) delete unsent.best[key];
+  }
+}
+
+let queue = Promise.resolve(), retryTimer = null, retryIn = 2000, levelTaken = false;
+/* Read, then write: one at a time. False when it could not be done; then what waits stays and goes with the next
+   save, or is tried again by itself. `before` is called with the scores as stored, before this tab's are added. */
+function sync(before) {
+  queue = queue.then(async () => {
+    clearTimeout(retryTimer);
+    try {
+      let stored = await exchange({});
+      readOk = true;
+      if (nudged) {                                  // "10 ms less" means less than what is stored
+        const old = storedDelay(stored);
+        unsent.delay = { at: nudged.at, offset: clamp(Math.round(((old ? old.offset : 0) + nudged.by) * 1000) / 1000, -0.2, 0.5),
+          tested: !!(old && old.tested) };
+        nudged = null;
+      }
+      take(stored);
+      if (before) before(kept.scores);
+      const sent = outgoing();
+      if (sent) { stored = await exchange(sent); forget(sent); take(stored); }
+      retryIn = 2000;
+      renderDelay(); if (app.screen === 'list') renderTracks(); else if (app.screen === 'setup') renderSetup();
+      return true;
+    } catch (e) {
+      retryTimer = setTimeout(() => sync(), retryIn);
+      retryIn = Math.min(60000, retryIn * 2);
+      return false;
+    }
+  });
+  return queue;
+}
+let saveTimer = null;
+function saveSoon() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => fetch(keptPath, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    credentials: 'same-origin', body: JSON.stringify(kept) }).catch(() => {}), 300);
+  return new Promise(done => { saveTimer = setTimeout(() => { saveTimer = null; sync().then(done); }, 300); });
+}
+/* the page is being left: what waits goes now, in one request that outlives the page */
+function flush() {
+  clearTimeout(saveTimer); saveTimer = null;
+  const sent = readOk && outgoing();
+  if (sent) exchange(sent).then(() => forget(sent), () => { retryTimer = setTimeout(() => sync(), retryIn); });
+}
+function chooseLevel(level) {
+  kept.level = level;
+  levelTaken = true;
+  unsent.level = { at: Date.now(), value: level };
+  saveSoon();
+}
+function chooseDelay(offset, tested) {
+  kept.offset = offset; kept.tested = kept.tested || tested;
+  nudged = null;
+  unsent.delay = { at: Date.now(), offset, tested: kept.tested };
+  return saveSoon();
 }
 
 /* ═══ SCREENS AND SONGS ═══ */
@@ -518,6 +615,8 @@ function toast(text) {
 
 function show(screen) {
   app.screen = screen;
+  if (screen !== 'play') { cancelAnimationFrame(looping); looping = 0; }
+  else if (!looping) looping = requestAnimationFrame(frame);
   for (const name of ['list', 'setup', 'pause', 'result', 'timing']) $(`scr-${name}`).classList.toggle('hidden', name !== screen);
   $('pause-btn').classList.toggle('hidden', screen !== 'play');
   if (screen === 'list' || screen === 'setup' || screen === 'timing') { game = null; drawIdle(); }
@@ -621,6 +720,7 @@ async function openSong(track) {
   $('song-title').textContent = track.title || track.filename;
   $('speed').value = 100; $('speed-val').textContent = '100%';
   $('repeat').textContent = ''; $('repeat').add(new Option('Whole song', ''));
+  $('repeat').chart = null; sayRepeat('');
   show('setup');
   renderSetup();
   try {
@@ -633,7 +733,6 @@ async function openSong(track) {
       onsets: () => onsets || (onsets = fetch(track.url, { credentials: 'same-origin' })
         .then(r => r.arrayBuffer()).then(b => context.decodeAudioData(b)).then(findOnsets)) };
     if (no !== app.loadNo) return;
-    fillRepeat(song);
     await chartFor(kept.level);
   } catch (e) {
     if (no !== app.loadNo) return;
@@ -648,15 +747,37 @@ async function chartFor(level) {
   return song.charts[level];
 }
 
-function fillRepeat(song) {
-  const select = $('repeat'), sheet = song.data.sheet;
-  let parts = ((sheet && sheet.sections) || []).map(s => ({ a: s.t0, b: Math.min(s.t1, player.duration - 0.05), name: s.kind || 'part' }));
+const MIN_PART = 4;                        // notes: a repeated part with fewer is nothing to play
+const inPart = (notes, a, b) => notes.filter(n => n.t >= a && n.t < b - 0.05);
+/* the parts of a song that can be repeated with this chart */
+function partsFor(sheet, duration, notes) {
+  let parts = ((sheet && sheet.sections) || []).map(s => ({ a: s.t0, b: Math.min(s.t1, duration - 0.05), name: s.kind || 'part' }));
   if (!parts.length) {
-    const count = Math.max(1, Math.round(player.duration / 25));
-    if (count > 1) parts = Array.from({ length: count }, (_, i) => ({ a: i * player.duration / count,
-      b: Math.min((i + 1) * player.duration / count, player.duration - 0.05), name: `part ${i + 1}` }));
+    const count = Math.max(1, Math.round(duration / 25));
+    if (count > 1) parts = Array.from({ length: count }, (_, i) => ({ a: i * duration / count,
+      b: Math.min((i + 1) * duration / count, duration - 0.05), name: `part ${i + 1}` }));
   }
-  for (const p of parts) if (p.b - p.a > 3) select.add(new Option(`${p.name} (${fmt(p.a)} to ${fmt(p.b)})`, `${p.a},${p.b}`));
+  return parts.filter(p => p.b - p.a > 3 && inPart(notes, p.a, p.b).length >= MIN_PART);
+}
+/* made again for each chart: what fits depends on the level */
+function fillRepeat(song, chart) {
+  const select = $('repeat');
+  if (select.chart === chart) return;
+  select.chart = chart;
+  const chosen = select.value;
+  select.textContent = '';
+  select.add(new Option('Whole song', ''));
+  for (const p of partsFor(song.data.sheet, song.data.duration, chart.notes))
+    select.add(new Option(`${p.name} (${fmt(p.a)} to ${fmt(p.b)})`, `${p.a},${p.b}`));
+  select.value = chosen;
+  if (select.selectedIndex < 0) {
+    select.value = '';
+    sayRepeat('That part has too few notes on this level, so the whole song will play.');
+  }
+}
+function sayRepeat(text) {
+  $('repeat-note').textContent = text;
+  $('repeat-note').classList.toggle('hidden', !text);
 }
 
 function renderSetup() {
@@ -664,7 +785,9 @@ function renderSetup() {
   if (!song) return;
   for (const b of $('levels').children) b.classList.toggle('on', b.dataset.level === kept.level);
   const chart = song.charts[kept.level], start = $('start');
+  if (!chart && song.data && !song.error) chartFor(kept.level).then(() => { if (app.song === song) renderSetup(); }, () => {});
   const playable = chart && chart.notes.length >= 8;
+  if (chart && song.data) fillRepeat(song, chart);
   start.disabled = !playable || !!song.busy;
   start.textContent = song.error ? 'Cannot play this song' : !chart ? 'Reading the song' : playable ? 'Play' : 'No rhythm found';
   $('source-line').textContent = song.error || (!chart ? '' : playable ? `${chart.text} ${chart.notes.length} notes.`
@@ -761,7 +884,7 @@ async function begin() {
   player.seek(loop ? loop.a : 0);
   game = {
     chart, rate, loop, sheet: song.data.sheet, stems: song.stems,
-    base: loop ? chart.notes.filter(n => n.t >= loop.a && n.t < loop.b - 0.05) : chart.notes,
+    base: loop ? inPart(chart.notes, loop.a, loop.b) : chart.notes,
     notes: [], passes: 0, pass: 0, raw: player.time, first: 0, done: false,
     score: 0, combo: 0, maxCombo: 0, perfect: 0, good: 0, miss: 0, stray: 0, early: 0, late: 0,
     held: new Map(), lit: [0, 0, 0, 0], pops: [], word: '', wordAt: 0, shake: 0, flash: 0, duck: null, log: [],
@@ -829,8 +952,7 @@ function click(when, pitch) {
 
 function pause() {
   if (app.screen !== 'play' || !game) return;
-  for (const n of game.held.values()) { n.state = 2; n.broken = true; }      // a pause is not the player's miss
-  game.held.clear();
+  countHeld();                                        // a pause is not the player's miss
   player.pause();
   for (const c of game.clicks) { try { c.stop(); } catch (e) { /* already over */ } }
   unduck();
@@ -860,9 +982,18 @@ function unduck() {
   if (game && game.duck) { player.setVolume(game.duck.name, 1); game.duck = null; }
 }
 
+/* One note, one verdict in the totals, held or not: the result never shows more notes than the chart has.
+   A held note is shown when it is hit and counted when it ends: as it was hit if held, as missed if let go. */
 function verdict(kind, note) {
+  game[kind]++;
+  announce(kind, note);
+}
+function countHeld() {
+  for (const n of game.held.values()) { n.state = 2; n.broken = true; game[n.kind]++; }
+  game.held.clear();
+}
+function announce(kind, note) {
   const g = game;
-  g[kind]++;
   g.word = kind.toUpperCase(); g.wordAt = performance.now();
   if (kind === 'miss') { g.combo = 0; duck(note.stem); return; }
   g.combo++;
@@ -887,9 +1018,14 @@ function press(lane, stamp) {
   const kind = Math.abs(off) <= PERFECT ? 'perfect' : 'good';
   if (kind === 'good') g[off < 0 ? 'early' : 'late']++;
   g.log.push({ t: found.t, off, kind });
-  found.state = found.end ? 1 : 2;
-  if (found.end) g.held.set(lane, found);
-  verdict(kind, found);
+  if (found.end) {
+    found.state = 1; found.kind = kind;
+    g.held.set(lane, found);
+    announce(kind, found);
+  } else {
+    found.state = 2;
+    verdict(kind, found);
+  }
   burst(lane, kind);
 }
 
@@ -904,7 +1040,9 @@ function release(lane) {
 function finishHold(n, full) {
   n.state = 2;
   n.broken = !full;
-  verdict(full ? 'perfect' : 'miss', n);
+  if (!full) { verdict('miss', n); return; }
+  game[n.kind]++;
+  game.score += 100 * (1 + Math.min(3, Math.floor(game.combo / 10)));       // for holding on
 }
 
 function judge(u) {
@@ -916,7 +1054,6 @@ function judge(u) {
       n.state = 2; n.missed = true;
       g.log.push({ t: n.t, off: null, kind: 'miss' });
       verdict('miss', n);
-      if (n.end) g.miss++;            // the held part counts as missed as well
     }
   }
   for (const [lane, n] of g.held) if (lateness(n.end, u) >= 0) { g.held.delete(lane); finishHold(n, true); burst(lane, 'perfect'); }
@@ -934,20 +1071,21 @@ function finish(whole) {
   const g = game, song = app.song;
   if (!g || g.done) return;
   g.done = true;
+  countHeld();
+  if (whole && !g.loop) for (const n of g.notes) if (n.state === 0) { n.state = 2; g.miss++; }   // too close to the end to be judged
   player.pause();
   unduck();
   const acc = accuracy(g), stars = acc >= 92 ? 3 : acc >= 78 ? 2 : acc >= 55 ? 1 : 0;
   const counts = whole && !g.loop && g.rate === 1;
-  const key = `${g.best}|${g.chart.level}`, old = kept.scores[key];
-  const record = counts && g.score > 0 && (!old || g.score > old.score);
-  if (record) { kept.scores[key] = { score: g.score, accuracy: acc, stars }; saveKept(); }
-  g.result = { score: g.score, accuracy: acc, stars, record };
+  const key = `${g.best}|${g.chart.level}`;
+  g.result = { score: g.score, accuracy: acc, stars };
   $('res-title').textContent = song.track.title || song.track.filename;
   $('stars').setAttribute('aria-label', `${stars} of 3 stars`);
   $('stars').innerHTML = [1, 2, 3].map(i => `<svg viewBox="0 0 24 24" class="${i <= stars ? 'got' : ''}"><path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4l-5.9 3.1 1.2-6.5-4.8-4.6 6.6-.9z"/></svg>`).join('');
   $('res-score').textContent = g.score;
-  $('res-line').textContent = `${acc}% on the beat, longest run ${g.maxCombo}. `
-    + (record ? 'New best.' : !counts ? 'Practice and unfinished songs are not kept as a best.' : old ? `Best: ${old.score}.` : '');
+  const said = `${acc}% on the beat, longest run ${g.maxCombo}. `;
+  $('res-line').textContent = said + (counts ? '' : 'Practice and unfinished songs are not kept as a best.');
+  if (counts && g.score > 0) keepScore(key, g, said);
   $('res-perfect').textContent = g.perfect;
   $('res-good').textContent = g.good;
   $('res-miss').textContent = g.miss;
@@ -957,6 +1095,17 @@ function finish(whole) {
     : middle < -0.05 ? 'Your taps came early. The timing test can help.' : '';
   $('next-level').classList.toggle('hidden', g.chart.level === 'hard');
   show('result');
+}
+
+/* the stored best is read first, so "new best" is said of what is really there */
+async function keepScore(key, g, said) {
+  const { score, accuracy: acc, stars } = g.result;
+  unsent.best = joinBest(unsent.best, { [key]: { [score]: [acc, stars] } });
+  let old = null;
+  const ok = await sync(scores => { old = scores[key] || null; });
+  if (game !== g) return;
+  $('res-line').textContent = said + (!ok ? 'Your best score could not be saved just now; keep this page open and it will be tried again.'
+    : !old || score > old.score ? 'New best.' : `Best: ${old.score}.`);
 }
 
 /* ═══ DRAWING: one canvas, sizes worked out on resize only ═══ */
@@ -1136,9 +1285,10 @@ function draw(u, now) {
   if (g.combo > 1) text(`${g.combo} in a row`, beside, low, 14, '#fbbf24', 700);
 }
 
+let looping = 0;                        // the one frame asked for; 0 when no game is on the screen
 function frame(now) {
-  requestAnimationFrame(frame);
-  if (app.screen !== 'play' || !game || !view) return;
+  looping = app.screen === 'play' ? requestAnimationFrame(frame) : 0;
+  if (!looping || !game || !view) return;
   const started = performance.now();
   if (!player.playing) { if (!game.done && player.time >= player.duration - 0.05) finish(true); return; }
   const u = clockNow();
@@ -1156,8 +1306,13 @@ function renderDelay() {
   for (const el of document.querySelectorAll('.delay-val:not(#speed-val)')) el.textContent = `${Math.round(kept.offset * 1000)} ms`;
 }
 function nudge(by) {
-  kept.offset = clamp(Math.round((kept.offset + by) * 100) / 100, -0.2, 0.5);
-  renderDelay(); saveKept();
+  const offset = clamp(Math.round((kept.offset + by) * 100) / 100, -0.2, 0.5);
+  if (!readOk && !unsent.delay) {
+    nudged = { at: Date.now(), by: (nudged ? nudged.by : 0) + by };
+    kept.offset = offset;
+    saveSoon();
+  } else chooseDelay(offset, false);
+  renderDelay();
 }
 function openTiming(back) {
   tapTest.back = back;
@@ -1202,10 +1357,12 @@ function endTest() {
   const mid = taps[taps.length >> 1];
   const spread = taps.map(t => Math.abs(t - mid)).sort((a, b) => a - b)[taps.length >> 1];
   if (spread > 0.09) { $('timing-note').textContent = 'The taps were too uneven to tell. Try once more, listening to the clicks.'; return; }
-  kept.offset = clamp(Math.round(mid * 1000) / 1000, -0.2, 0.5);
-  kept.tested = true;
-  renderDelay(); saveKept();
-  $('timing-note').textContent = `Saved: ${Math.round(kept.offset * 1000)} ms.`;
+  const found = clamp(Math.round(mid * 1000) / 1000, -0.2, 0.5), ms = Math.round(found * 1000);
+  $('timing-note').textContent = `Found: ${ms} ms.`;
+  chooseDelay(found, true).then(ok => {
+    $('timing-note').textContent = ok ? `Saved: ${ms} ms.` : `Using ${ms} ms. It could not be saved just now.`;
+  });
+  renderDelay();
 }
 
 /* ═══ WIRING ═══ */
@@ -1245,13 +1402,21 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup', e => { const lane = keyLane(e.code); if (lane !== undefined) release(lane); });
 
-document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
-addEventListener('pagehide', () => { pause(); if (player) player.pause(); });
+function leave() {
+  pause();
+  if (tapTest.clicks.length) {                     // half a test says nothing
+    stopTest();
+    $('timing-note').textContent = 'Stopped, because the page was left. Press Start to try again.';
+  }
+  flush();
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) leave(); });
+addEventListener('pagehide', () => { leave(); if (player) player.pause(); });
 // the app can hide a page without closing it: a field nobody can see is paused
 let seen = false;
 new IntersectionObserver(entries => {
   const visible = entries[entries.length - 1].isIntersecting;
-  if (visible) seen = true; else if (seen) pause();
+  if (visible) seen = true; else if (seen) leave();
 }).observe(canvas);
 addEventListener('resize', layout);
 
@@ -1263,13 +1428,14 @@ $('quit').onclick = toList;
 $('res-songs').onclick = toList;
 const toSetup = async () => { show('setup'); await chartFor(kept.level); renderSetup(); useFresh(); };
 for (const b of $('levels').children) b.onclick = async () => {
-  kept.level = b.dataset.level; saveKept(); renderSetup();
+  chooseLevel(b.dataset.level); renderSetup();
   if (app.song && app.song.data && !app.song.error) { await chartFor(kept.level); renderSetup(); }
 };
 $('speed').addEventListener('input', e => { $('speed-val').textContent = `${e.target.value}%`; });
+$('repeat').onchange = () => sayRepeat('');
 $('start').onclick = startGame;
 $('again').onclick = () => { if (app.song.fresh) toSetup(); else startGame(); };
-$('next-level').onclick = () => { kept.level = game.chart.level === 'easy' ? 'normal' : 'hard'; saveKept(); toSetup(); };
+$('next-level').onclick = () => { chooseLevel(game.chart.level === 'easy' ? 'normal' : 'hard'); toSetup(); };
 $('pause-btn').onclick = pause;
 $('resume').onclick = resume;
 $('restart').onclick = startGame;
@@ -1285,8 +1451,9 @@ for (const b of document.querySelectorAll('.delay-less')) b.onclick = () => nudg
 for (const b of document.querySelectorAll('.delay-more')) b.onclick = () => nudge(0.01);
 
 layout();
-requestAnimationFrame(frame);
-(async () => { await loadKept(); renderDelay(); await loadTracks(); })();
+renderDelay();
+sync();                  // the list does not wait for it
+loadTracks();
 </script>
 </body>
 </html>
