@@ -105,6 +105,11 @@
     #buy-row { grid-area:buy; }
   }
 
+  /* no words at all: a small quiet line, and the picture takes the room */
+  #words.none #line-cur { font-size:15px; font-weight:600; color:rgba(232,238,247,.55); }
+  #words.none #line-next { display:none; }
+  @media (orientation:portrait), (min-height:561px) { #words.none { height:40px; } }
+
   /* ── settings: lies over the picture only, never over the words ── */
   #settings { position:absolute; inset:0; overflow-y:auto; background:rgba(7,11,18,.96); padding:12px var(--inset-x); display:flex; flex-direction:column; gap:12px; }
   #settings h2 { font-size:15px; }
@@ -201,9 +206,12 @@ const dancerCount = () => app.count || (weak ? 2 : 3);
 async function getJSON(url) {
   try { const r = await fetch(url, { cache: 'no-store', credentials: 'same-origin' }); return r.ok ? await r.json() : null; } catch (e) { return null; }
 }
-function saveSettings() {
-  fetch(SETTINGS, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ count: app.count, calm: app.calm }) }).catch(() => {});
+// only what the person changed is sent, and the server merges it: a read that failed can never wipe the rest
+const chosen = new Set();          // what was changed here, which the stored settings must not take back
+function saveSetting(field) {
+  chosen.add(field);
+  fetch(SETTINGS + '?merge=1', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ [field]: app[field] }) }).catch(() => {});
 }
 const quietTheApp = () => fetch('/api/music?action=stop', { credentials: 'same-origin' }).catch(() => {});
 function note(text) { $('stage-note').textContent = text || ''; }
@@ -318,6 +326,7 @@ function drawWords(t) {
       if (line.words) for (const w of line.words) { const s = document.createElement('span'); s.className = 'w'; s.textContent = w.w; cur.appendChild(s); cur.appendChild(document.createTextNode(' ')); }
       else cur.textContent = line.text;
     } else cur.textContent = app.kit || app.song ? 'No words for this song' : '';
+    $('words').classList.toggle('none', !line);
     const next = L[Math.max(0, i) + 1];
     $('line-next').textContent = next ? next.text : '';
     $('words').classList.toggle('one', !next);
@@ -612,6 +621,7 @@ function startStage() {
   if (app.stageReady) return;
   app.stageReady = createStage($('gl'), dancerCount()).then(stage => {
     app.stage = stage;
+    if (stage.count !== dancerCount()) stage.setCount(dancerCount());      // chosen or read while it was being made
     stage.run();
   }).catch(e => {
     app.stageError = 'This device cannot draw the 3D stage. The song still plays, with its words.';
@@ -792,7 +802,7 @@ function setCalm(on) {
   $('calm').classList.toggle('on', on);
   $('calm').setAttribute('aria-pressed', String(on));
 }
-$('calm').onclick = () => { setCalm(!app.calm); saveSettings(); };
+$('calm').onclick = () => { setCalm(!app.calm); saveSetting('calm'); };
 function renderCount() {
   const row = $('count-row');
   row.querySelectorAll('button').forEach(b => b.remove());
@@ -801,7 +811,7 @@ function renderCount() {
     b.textContent = String(n);
     b.setAttribute('aria-label', `${n} dancers`);
     b.onclick = () => {
-      app.count = n; saveSettings(); renderCount();
+      app.count = n; saveSetting('count'); renderCount();
       if (app.stage) { app.stage.setCount(n); if (app.song && app.player.duration) makeRoutine(); }
     };
     row.appendChild(b);
@@ -1591,13 +1601,17 @@ async function createStage(canvas, count) {
 (async function start() {
   setCalm(app.calm);
   renderCount();
+  const songs = loadSongs();          // the list does not wait for the settings
   const saved = await getJSON(SETTINGS);
   if (saved) {
-    if (saved.count >= 1 && saved.count <= 5) app.count = saved.count;
-    setCalm(!!saved.calm || reduced.matches);
+    if (!chosen.has('count') && saved.count >= 1 && saved.count <= 5) {
+      app.count = saved.count;
+      if (app.stage && app.stage.count !== app.count) { app.stage.setCount(app.count); if (app.song && app.player.duration) makeRoutine(); }
+    }
+    if (!chosen.has('calm')) setCalm(!!saved.calm || reduced.matches);
     renderCount();
   }
-  await loadSongs();
+  await songs;
 })();
 </script>
 </body>

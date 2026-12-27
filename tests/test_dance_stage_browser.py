@@ -29,7 +29,16 @@ LONG = dict(SHEET, hits=[], energy=[85] * (SECONDS * 2), sections=[{'t0': 0, 't1
 NAMES = ('clicks', 'long', 'bare', 'library')
 
 
+SETTINGS = 'dancestage/settings.json'
+
+
 class Stub(kit_test.Stub):
+    read = None            # None, 'fails', or an Event the settings read waits for
+
+    def reset(self):
+        super().reset()
+        self.read = None
+
     def kit(self, name):
         kit = super().kit(name)
         if kit['cue']:
@@ -51,6 +60,24 @@ class Stub(kit_test.Stub):
             return real()
 
         app.view_functions['suno'] = suno
+
+        # the settings file as the server keeps it, ?merge=1 too, with a read that can fail or be slow
+        data = app.view_functions['data']
+
+        def settings(path):
+            if path != SETTINGS:
+                return data(path)
+            if request.method == 'GET':
+                if self.read == 'fails':
+                    return jsonify(error='no'), 500
+                if self.read:
+                    self.read.wait(60)
+            elif request.args.get('merge') == '1':
+                self.saved[path] = dict(self.saved.get(path) or {}, **request.get_json())
+                return jsonify(ok=True)
+            return data(path)
+
+        app.view_functions['data'] = settings
 
         @app.route('/pages/dance-stage.html')
         def stage_page():
@@ -419,6 +446,53 @@ def test_a_browser_that_gives_few_frames_keeps_full_quality(make):
     p.open('Clicks', count=3)
     p.page.wait_for_timeout(14000)
     assert p.js('app.stage.probe.state().quality') == 0
+
+
+def choose(p, what):
+    p.page.click('#gear')
+    with p.page.expect_response(lambda r: SETTINGS in r.url and r.request.method == 'POST'):
+        p.page.click(what)
+
+
+def test_a_failed_settings_read_does_not_lose_the_stored_choices(make, stub):
+    stub.saved[SETTINGS] = {'count': 4, 'calm': True}
+    stub.read = 'fails'
+    p = make()
+    p.open('Clicks', play=False)
+    choose(p, '#count-row button:has-text("2")')
+    assert stub.saved[SETTINGS] == {'count': 2, 'calm': True}
+    p.page.click('#settings-close')
+    choose(p, '#calm')
+    assert stub.saved[SETTINGS]['count'] == 2
+
+
+def test_a_choice_made_before_the_settings_arrive_wins_over_them(make, stub):
+    stub.saved[SETTINGS] = {'count': 4, 'calm': True}
+    stub.read = threading.Event()
+    p = make()
+    p.open('Clicks', play=False)
+    choose(p, '#count-row button:has-text("2")')
+    assert not p.js('app.calm'), 'the stored settings have not arrived yet'
+    stub.read.set()
+    p.page.wait_for_function('app.calm')              # the rest of what was stored is taken
+    assert p.js('[app.count, app.stage.count]') == [2, 2]
+    assert stub.saved[SETTINGS] == {'count': 2, 'calm': True}
+
+
+def test_no_words_is_a_small_line_and_the_stage_gets_the_room(make):
+    for size in ('desktop', 'upright'):
+        p = make(size)
+        height = "document.getElementById('stage').clientHeight"
+        px = "parseFloat(getComputedStyle(document.getElementById('%s')).fontSize)"
+        p.open('Clicks')
+        with_words, next_size = p.js(height), p.js(px % 'line-next')
+        p.open('Bare')
+        assert p.page.inner_text('#line-cur') == 'No words for this song'
+        assert p.js(px % 'line-cur') <= next_size
+        assert p.js(height) >= with_words + 40, size
+        p.shot('no-words')
+        p.open('Clicks')
+        assert p.js(height) == with_words and p.js(px % 'line-cur') > next_size
 
 
 def test_a_mirrored_move_is_the_move_seen_in_a_mirror(make):
