@@ -12562,18 +12562,94 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
         // Global keyboard/mouse-button shortcut that activates PTT.
         // Independently of PTT mode toggle — always works while a call is active.
         // Side mouse buttons (back/forward thumb buttons) are supported.
+        // Kept on the server for the signed-in person (/hub/hotkey, same storage as /hub/appearance).
         window.PTTHotkey = {
             _hotkey:    null,    // { type:'key'|'mouse', code:string|number, label:string }
             _capturing: false,
             _held:      false,
+            _saveFailed: false,
+            _legacyKey: 'ptt_hotkey',
 
             init() {
-                const saved = localStorage.getItem('ptt_hotkey');
-                if (saved) {
-                    try { this._hotkey = JSON.parse(saved); } catch(e) {}
-                }
-                this._updateUI();
                 this._bindListeners();
+                this._load();
+            },
+
+            _validHotkey(h) {
+                if (!h || typeof h !== 'object' || Array.isArray(h)) return false;
+                if (!('type' in h) || !('code' in h) || !('label' in h)) return false;
+                for (const k in h) {
+                    if (k !== 'type' && k !== 'code' && k !== 'label') return false;
+                }
+                if (h.type === 'key') {
+                    if (typeof h.code !== 'string' || !h.code || h.code.length > 64) return false;
+                } else if (h.type === 'mouse') {
+                    if (!Number.isInteger(h.code) || h.code < 0 || h.code > 16) return false;
+                } else {
+                    return false;
+                }
+                return typeof h.label === 'string' && h.label.length > 0 && h.label.length <= 64;
+            },
+
+            _legacy() {
+                try {
+                    const raw = localStorage.getItem(this._legacyKey);
+                    if (!raw) return null;
+                    const parsed = JSON.parse(raw);
+                    return this._validHotkey(parsed) ? parsed : null;
+                } catch (e) { return null; }
+            },
+
+            _forgetLegacy() {
+                try { localStorage.removeItem(this._legacyKey); } catch (e) {}
+            },
+
+            async _load() {
+                const legacy = this._legacy();
+                let data = null;
+                try {
+                    const res = await fetch('/hub/hotkey', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+                    if (!res || !res.ok) throw new Error('hotkey load failed');
+                    data = await res.json();
+                    if (!data || typeof data !== 'object') throw new Error('hotkey load failed');
+                } catch (e) {
+                    if (legacy) this._hotkey = legacy;
+                    this._saveFailed = !!legacy;      // nothing chosen, nothing to say
+                    this._updateUI();
+                    return;
+                }
+                if (this._validHotkey(data.hotkey)) {
+                    this._hotkey = data.hotkey;
+                    this._saveFailed = false;
+                    this._forgetLegacy();
+                    this._updateUI();
+                    return;
+                }
+                if (legacy) {
+                    this._hotkey = legacy;
+                    const ok = await this._saveHotkey(legacy);
+                    this._saveFailed = !ok;
+                    if (ok) this._forgetLegacy();
+                    this._updateUI();
+                    return;
+                }
+                this._hotkey = null;
+                this._saveFailed = false;
+                this._updateUI();
+            },
+
+            async _saveHotkey(hotkey) {
+                try {
+                    const res = await fetch('/hub/hotkey', {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                        body: JSON.stringify({ hotkey }),
+                    });
+                    if (!res || !res.ok) return false;
+                    const data = await res.json();
+                    return !!(data && data.saved === true);
+                } catch (e) { return false; }
             },
 
             capture() {
@@ -12588,16 +12664,26 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
             clear() {
                 this._hotkey = null;
                 this._capturing = false;
-                localStorage.removeItem('ptt_hotkey');
+                this._forgetLegacy();
+                this._saveFailed = false;
                 this._updateUI();
+                this._saveHotkey(null).then((ok) => {
+                    this._saveFailed = !ok;
+                    this._updateUI();
+                });
                 console.log('[PTTHotkey] cleared');
             },
 
             _set(hotkey) {
                 this._capturing = false;
                 this._hotkey = hotkey;
-                localStorage.setItem('ptt_hotkey', JSON.stringify(hotkey));
+                this._forgetLegacy();
+                this._saveFailed = false;
                 this._updateUI();
+                this._saveHotkey(hotkey).then((ok) => {
+                    this._saveFailed = !ok;
+                    this._updateUI();
+                });
                 console.log('[PTTHotkey] set to:', hotkey.label);
             },
 
@@ -12608,9 +12694,12 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 const status = document.getElementById('ptt-hotkey-status');
                 const key = this._hotkey;
                 if (label)  label.textContent = key ? key.label : 'None';
-                if (setBtn) setBtn.textContent = key ? 'Change' : 'Set';
+                if (setBtn) setBtn.textContent = this._saveFailed ? 'Not saved' : (key ? 'Change' : 'Set');
                 if (clrBtn) clrBtn.style.display = key ? '' : 'none';
-                if (status) status.textContent  = key ? `Hold ${key.label} = PTT` : 'Hold hotkey = hold PTT button';
+                if (status) {
+                    if (key) status.textContent = this._saveFailed ? `Hold ${key.label} = PTT, not saved` : `Hold ${key.label} = PTT`;
+                    else status.textContent = this._saveFailed ? 'Not saved' : 'Hold hotkey = hold PTT button';
+                }
             },
 
             _press() {
