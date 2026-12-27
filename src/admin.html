@@ -3251,6 +3251,10 @@ const Connections={
       ?'<span style="font-size:10px;background:var(--panel3);color:var(--dim);padding:1px 6px;border-radius:3px;margin-left:4px">platform</span>'
       :'';
 
+    const removeBtn=c.removable
+      ?'<button class="btn btn-o btn-sm" data-a="'+esc(id)+'" data-n="'+esc(c.name)+'" onclick="Connections.askRemove(this)">Remove</button>'
+      :'';
+
     let body='';
     if(c.type==='oauth2'){
       // OAuth: connect/disconnect button
@@ -3279,10 +3283,11 @@ const Connections={
         (c.has_test?'<button class="btn btn-o btn-sm" data-a="'+esc(id)+'" onclick="Connections.test(this.dataset.a)">Test</button>':'')+
         '<span id="vault-status-'+id+'" style="font-size:11px;color:var(--dim);line-height:28px"></span>'+
       '</div></div>';
-      body='<div style="display:flex;gap:8px;align-items:center">'+
+      body='<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+
         (c.has_value?'<span style="font-size:12px;font-family:var(--mono);color:var(--dim)">'+esc(c.masked_value)+'</span>':'')+
         '<button class="btn btn-o btn-sm" data-a="'+esc(id)+'" onclick="Connections.toggleFields(this.dataset.a)">Configure</button>'+
         (c.has_test&&c.has_value?'<button class="btn btn-o btn-sm" data-a="'+esc(id)+'" onclick="Connections.test(this.dataset.a)">Test</button>':'')+
+        removeBtn+
         '<span id="vault-status-'+id+'" style="font-size:11px;color:var(--dim);line-height:28px"></span>'+
       '</div>'+body;
     }else{
@@ -3295,10 +3300,11 @@ const Connections={
           '<button class="btn btn-g btn-sm" data-a="'+esc(id)+'" onclick="Connections.saveKey(this.dataset.a)">Save</button>'+
         '</div>'+
       '</div>';
-      body='<div style="display:flex;gap:8px;align-items:center">'+
+      body='<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+
         (c.has_value?'<span style="font-size:12px;font-family:var(--mono);color:var(--dim)">'+esc(c.masked_value)+'</span>':'')+
         '<button class="btn btn-o btn-sm" data-a="'+esc(id)+'" onclick="Connections.toggleInput(this.dataset.a)">Configure</button>'+
         (c.has_test&&c.has_value?'<button class="btn btn-o btn-sm" data-a="'+esc(id)+'" onclick="Connections.test(this.dataset.a)">Test</button>':'')+
+        removeBtn+
         '<span id="vault-status-'+id+'" style="font-size:11px;color:var(--dim);line-height:28px"></span>'+
       '</div>'+body;
     }
@@ -3488,6 +3494,21 @@ const Connections={
       const d=await r.json();
       if(d.ok){toast('Disconnected','green');setTimeout(()=>this.load(),500)}
       else toast(d.error||'Failed','red');
+    }catch(e){toast(e.message,'red')}
+  },
+  askRemove(btn){
+    // asked in the row itself, in the status text beside the button
+    const st=btn.parentElement.querySelector('[id^="vault-status-"]');
+    if(st) st.innerHTML='Remove the '+esc(btn.dataset.n)+' login? Your agent can no longer use it. '+
+      '<button class="btn btn-o btn-sm" style="color:var(--warn);border-color:var(--warn)" data-a="'+esc(btn.dataset.a)+'" onclick="Connections.remove(this.dataset.a)">Yes, remove</button> '+
+      '<button class="btn btn-o btn-sm" onclick="this.parentElement.textContent=\'\'">Keep it</button>';
+  },
+  async remove(id){
+    try{
+      const r=await fetch('/api/vault/credentials/'+encodeURIComponent(id),{method:'DELETE'});
+      const d=await r.json();
+      toast(d.message||d.error||'Failed',d.removed?'green':d.ok?'yellow':'red');
+      setTimeout(()=>this.load(),500);
     }catch(e){toast(e.message,'red')}
   },
   showAddCustom(){

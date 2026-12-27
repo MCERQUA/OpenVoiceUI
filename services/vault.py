@@ -11,6 +11,7 @@ Architecture:
   - Sync engine pushes credentials to consumers (openclaw.json, plugin .env files, etc.)
 """
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -805,11 +806,14 @@ def set_credential(username: str, cred_id: str, value: str = None,
     """
     if not saves_as_one_setting(cred_id, value, fields):
         raise NotOneSetting(NOT_ONE_SETTING)
+    cat = next((c for c in get_merged_catalog() if c['id'] == cred_id), None)
     with _vault_lock(username):
         vault = read_vault(username)
         creds = vault.setdefault('credentials', {})
 
         entry = creds.get(cred_id, {})
+        if cat and source != 'platform':
+            _note_before(username, cat, entry, _env_vars_for_credential(cat, value or '', fields or {}))
         entry['updated'] = _now_iso()
         entry['source'] = source
         entry.pop('host_told', None)     # that was about the save before this one
@@ -827,7 +831,8 @@ def set_credential(username: str, cred_id: str, value: str = None,
             entry['validation'] = validation
         if meta:
             entry.update({k: v for k, v in meta.items()
-                          if k not in ('value', 'fields', 'validation', 'source', 'updated')})
+                          if k not in ('value', 'fields', 'validation', 'source', 'updated',
+                                       'env_undo', 'sent_to', 'host_wrote', 'platform_saved')})
 
         creds[cred_id] = entry
         _write_vault(username, vault)
@@ -858,6 +863,224 @@ def delete_credential(username: str, cred_id: str):
         notify_tools_list_changed(username, reason='credential_deleted', connector_id=cred_id)
     except Exception:
         pass
+
+
+# ---------------------------------------------------------------------------
+# Removing what the owner saved
+#
+# So that it can be taken back, an entry keeps: env_undo {consumer: {env name: {before: what the file said before the
+# first save here (None: nothing; absent: not known), sha: fingerprint of what was last written}}}, sent_to (add-ons
+# that took a value), host_wrote (consumers the host delivered to) and platform_saved (the platform's entry that a
+# save replaced).
+# ---------------------------------------------------------------------------
+def _has_saved(entry: dict) -> bool:
+    return bool(entry.get('value') or any((entry.get('fields') or {}).values()))
+
+
+def _removable(entry: dict) -> bool:
+    """Something the owner saved. What the platform put in the vault is not theirs to remove."""
+    written = any('sha' in r for records in (entry.get('env_undo') or {}).values() for r in records.values())
+    return bool(entry.get('custom') or _has_saved(entry) or written) and entry.get('source') != 'platform'
+
+
+def _sha(value) -> str:
+    return hashlib.sha256(str(value).encode()).hexdigest()
+
+
+def _unquoted(raw: str) -> str:
+    text = raw.strip()
+    return text[1:-1] if len(text) > 1 and text[0] == text[-1] and text[0] in '"\'' else text
+
+
+def _env_path(username: str, consumer: str) -> Path:
+    return _CLIENTS_DIR / username / 'compose' / _ENV_FILES[consumer]
+
+
+def _safe_is_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
+def _env_lines(path: Path) -> Optional[dict]:
+    """Env name -> what stands behind its '='. None when the file cannot be looked at (no folder, no right, a link)."""
+    if not _safe_is_dir(path.parent):
+        return None
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(os.dup(fd), 'r', newline='') as f:
+            text = f.read()
+    except (OSError, UnicodeError):
+        return None
+    finally:
+        os.close(fd)
+    pairs = (line.strip().split('=', 1) for line in text.replace('\r\n', '\n').split('\n')
+             if '=' in line and not line.strip().startswith('#'))
+    return {name.strip(): raw for name, raw in pairs}
+
+
+def _note_before(username: str, cat: dict, entry: dict, new_vars: dict):
+    """Before a save: note what each env file says under the names this save is about to write."""
+    theirs = entry.get('source') != 'platform'
+    old = _env_vars_for_credential(cat, entry.get('value', ''), entry.get('fields') or {})
+    if not theirs and _has_saved(entry):
+        entry.setdefault('platform_saved', {k: entry[k] for k in ('value', 'fields') if k in entry})
+    if not _has_saved(entry):
+        entry.setdefault('sent_to', [])
+    for consumer in (c for c in cat.get('consumers', {}) if c in _ENV_FILES):
+        records = entry.setdefault('env_undo', {}).setdefault(consumer, {})
+        lines = _env_lines(_env_path(username, consumer))
+        for name in new_vars:
+            if theirs and name in records:      # what the platform wrote is noted afresh
+                continue
+            if theirs and name in old:       # saved earlier with no note: what the file said first is not known
+                records[name] = {'sha': _sha(old[name])}
+            elif lines is not None:
+                records[name] = {'before': lines.get(name)}
+
+
+class NotRemovable(ValueError):
+    def __init__(self, message: str, status: int):
+        super().__init__(message)
+        self.status = status
+
+
+def _places(consumers) -> str:
+    return ' and '.join(sorted({_PLACES.get(c, 'one of your add-ons') for c in consumers}))
+
+
+def _still_running_with_it(changed) -> str:
+    """A file is read when a program starts: until the restart the running one has the old value."""
+    who = sorted({_PLACES[c.split('-', 1)[0]] for c in changed})
+    if not who:
+        return ''
+    one = len(who) == 1
+    text = ' and '.join(who)
+    return (f' {text[0].upper()}{text[1:]} still {"has" if one else "have"} the old value until '
+            f'{"it restarts" if one else "they restart"}, in about 15 seconds.')
+
+
+def remove_credential(username: str, cred_id: str) -> dict:
+    """Take back a login or key the owner saved: out of the vault and out of every env file it was written to, with
+    what stood there before put back. Only a line that still says what was saved here is touched.
+
+    Returns {ok, removed, message, restarting}. removed is False when some consumer may still hold the value: with
+    ok False nothing was taken out of the vault (try again), with ok True it is out of the vault but cannot be cleaned
+    from here. Raises NotRemovable when there is nothing of the owner's to remove."""
+    cat = next((c for c in get_merged_catalog() if c['id'] == cred_id), None)
+    failed, unreachable, cleaned, changed = [], [], {}, set()
+    same_as_before = before_unknown = False
+    with _vault_lock(username):
+        vault = read_vault(username)
+        creds = vault.get('credentials', {})
+        entry = creds.get(cred_id) or {}
+        if cat and cat.get('type') == 'oauth2':
+            raise NotRemovable('This is a sign-in. Use Disconnect to remove it.', 400)
+        if not cat and not entry:
+            raise NotRemovable('There is no login or key with that name.', 404)
+        if not _removable(entry):
+            raise NotRemovable('You have not saved anything here, so there is nothing to remove.', 404)
+
+        env_vars = {k: str(v) for k, v in _env_vars_for_credential(
+            cat or {}, entry.get('value', ''), entry.get('fields') or {}).items()}
+        missed = entry.get('not_delivered') or {}
+        undo = entry.get('env_undo') or {}
+        consumers = (cat or {}).get('consumers', {})
+        for consumer in sorted((set(consumers) | set(undo)) & set(_ENV_FILES)):
+            records = undo.get(consumer, {})
+            path = _env_path(username, consumer)
+            lines = _env_lines(path)
+            if lines is None:
+                if (consumer not in missed or consumer in entry.get('host_wrote', [])
+                        or any('sha' in r for r in records.values())):
+                    # no folder to look in: nothing to try again from here. A file that will not open may open later.
+                    (failed if _safe_is_dir(path.parent) else unreachable).append(consumer)
+                continue
+            edit = {}
+            for name in set(env_vars) | set(records):
+                if name not in lines:
+                    continue
+                now, record = _unquoted(lines[name]), records.get(name, {})
+                if now != env_vars.get(name) and _sha(now) != record.get('sha'):
+                    continue            # not what was saved here: the server's, leave it
+                before = record.get('before')
+                if before is not None and _unquoted(before) == now:
+                    same_as_before = True
+                    continue
+                before_unknown = before_unknown or 'before' not in record
+                edit[name] = before     # None takes the line out
+            written = _update_env_file(path, edit) if edit else False
+            if written is None:
+                failed.append(consumer)
+                continue
+            cleaned[consumer] = edit
+            if written:
+                changed.add(f'{consumer}-{username}')
+
+        sent = entry.get('sent_to')
+        for consumer, cfg in consumers.items():
+            if consumer not in _ENV_FILES and cfg.get('type') == 'env_file' and (
+                    consumer in sent if sent is not None else _named_by_installed_plugin(consumer)):
+                unreachable.append(consumer)
+        if not cat and not entry.get('custom') and not undo:
+            unreachable.append('unknown')
+
+        if not failed:
+            platform = entry.get('platform_saved')
+            if platform:
+                creds[cred_id] = {**platform, 'source': 'platform', 'updated': _now_iso()}
+            else:
+                del creds[cred_id]
+            # another login saved under the same env name may have noted this value as what stood there before
+            for other in creds.values():
+                for consumer, records in (other.get('env_undo') or {}).items():
+                    for name, record in records.items():
+                        if name in env_vars and record.get('before') is not None \
+                                and _unquoted(record['before']) == env_vars[name]:
+                            record['before'] = undo.get(consumer, {}).get(name, {}).get('before')
+            _write_vault(username, vault)
+
+    # This process was given its env file at start: say now what it will say after the restart.
+    for name, before in cleaned.get('openvoiceui', {}).items():
+        if os.environ.get(name) == env_vars.get(name):
+            if before:
+                os.environ[name] = _unquoted(before)
+            else:
+                os.environ.pop(name, None)
+
+    if not failed and entry.get('platform_saved'):
+        changed |= sync_credential(username, cred_id)
+    for container_name in changed:
+        _schedule_container_restart(container_name)
+
+    running = _still_running_with_it(changed)
+    if failed:
+        return {'ok': False, 'removed': False, 'restarting': sorted(changed),
+                'message': f'Not removed: {_places(failed + unreachable)} may still have it. Please try again, or ask '
+                           'whoever looks after your account.'}
+    try:
+        from services.mcp_connectors_proxy import notify_tools_list_changed
+        notify_tools_list_changed(username, reason='credential_deleted', connector_id=cred_id)
+    except Exception:
+        pass
+    if unreachable:
+        return {'ok': True, 'removed': False, 'restarting': sorted(changed),
+                'message': f'Taken out of your saved logins, but {_places(unreachable)} may still have it. Please ask '
+                           'whoever looks after your account to take it out there.' + running}
+    message = 'Removed.' + running
+    if same_as_before:
+        message += ' Your account already had this same value set up, and that stays.'
+    if before_unknown and (cat or {}).get('platform_default'):
+        message += ' The included one may not be back yet; please ask whoever looks after your account.'
+    return {'ok': True, 'removed': True, 'restarting': sorted(changed), 'message': message}
 
 
 def add_custom_credential(username: str, name: str, env_var: str, value: str,
@@ -1050,6 +1273,7 @@ def get_credentials_status(username: str) -> list[dict]:
             'platform_configured': _is_oauth_platform_configured(entry),
             'icon': entry.get('icon', ''),
             'unlocks': entry.get('unlocks', ''),
+            'removable': cred_type != 'oauth2' and _removable(vault_entry),
         }
 
         if cred_type == 'oauth2':
@@ -1109,6 +1333,7 @@ def get_credentials_status(username: str) -> list[dict]:
             'env_var': vault_entry.get('env_var', ''),
             'custom': True,
             'has_test': False,
+            'removable': True,
         })
 
     return result
@@ -1142,6 +1367,7 @@ def owner_logins(username: str, status: Optional[list] = None) -> list[dict]:
         validation = item.get('validation') or {}
         rows.append({
             'id': item['id'], 'name': item['name'], 'saved': saved, 'used': bool(item['consumers']),
+            'removable': item['removable'],
             # what a form needs; never a saved value, not even a masked one
             'type': item['type'], 'description': item['description'], 'docs_url': item['docs_url'],
             'fields': [{'id': f['id'], 'name': f.get('name') or f['id'], 'secret': f.get('secret') is not False,
@@ -1206,6 +1432,8 @@ def sync_credential(username: str, cred_id: str) -> set[str]:
 
     containers_to_restart: set[str] = set()
     missed: dict = {}           # consumer this value did not reach -> env names and their vault field
+    wrote: dict = {}            # env file consumer -> names it now says as saved
+    sent: list = []             # add-ons that took it
     names = _env_names(cat_entry, env_vars)
     for consumer_name, consumer_cfg in cat_entry.get('consumers', {}).items():
         try:
@@ -1221,6 +1449,8 @@ def sync_credential(username: str, cred_id: str) -> set[str]:
                 written = _update_env_file(env_path, env_vars)
                 if written is None:
                     missed[consumer_name] = names
+                else:
+                    wrote[consumer_name] = {k: _sha(val) for k, val in env_vars.items()}
                 if written:
                     containers_to_restart.add(f'{consumer_name}-{username}')
                     logger.info(f"Synced {cred_id} → {env_path.name} ({len(env_vars)} var(s))")
@@ -1244,6 +1474,7 @@ def sync_credential(username: str, cred_id: str) -> set[str]:
                         username, plugin_id, env_vars, consumer_cfg
                     )
                     if pushed:
+                        sent.append(plugin_id)
                         logger.info(
                             f"Synced {cred_id} → {plugin_id}-{username} via provision service"
                         )
@@ -1260,7 +1491,7 @@ def sync_credential(username: str, cred_id: str) -> set[str]:
             if consumer_name in _ENV_FILES or consumer_cfg.get('type') == 'env_file':
                 missed[consumer_name] = names
 
-    _note_delivery(username, cred_id, saved, missed)
+    _note_delivery(username, cred_id, saved, missed, wrote, sent)
     return containers_to_restart
 
 
@@ -1281,7 +1512,7 @@ def _env_names(cat_entry: dict, env_vars: dict) -> dict:
     return {name: '' for name in env_vars}
 
 
-def _note_delivery(username: str, cred_id: str, saved: str, missed: dict):
+def _note_delivery(username: str, cred_id: str, saved: str, missed: dict, wrote: dict, sent: list):
     """Keep on the vault entry which consumers the save did not reach, since when, and under which names."""
     with _vault_lock(username):
         vault = read_vault(username)
@@ -1289,13 +1520,20 @@ def _note_delivery(username: str, cred_id: str, saved: str, missed: dict):
         if entry is None or entry.get('updated') != saved:
             return      # saved again meanwhile: that save's own run notes it
         before = entry.get('not_delivered') or {}
+        was = json.dumps(entry, sort_keys=True)
+        for consumer, hashes in wrote.items():
+            records = entry.setdefault('env_undo', {}).setdefault(consumer, {})
+            for name, digest in hashes.items():
+                records.setdefault(name, {})['sha'] = digest
+        if sent:
+            entry['sent_to'] = sorted(set(entry.get('sent_to') or []) | set(sent))
         if missed:
             entry['not_delivered'] = {c: {'since': (before.get(c) or {}).get('since') or _now_iso(), 'names': names}
                                       for c, names in missed.items()}
         elif before:
             del entry['not_delivered']
             entry.pop('host_told', None)
-        else:
+        elif json.dumps(entry, sort_keys=True) == was:
             return
         _write_vault(username, vault)
 
@@ -1321,6 +1559,9 @@ def mark_delivered(username: str, cred_id: str, consumers: list, saved: str) -> 
         entry = vault.get('credentials', {}).get(cred_id)
         if entry is None or entry.get('updated') != saved:
             return None
+        came = set(consumers) & set(entry.get('not_delivered') or {})
+        if came:
+            entry['host_wrote'] = sorted(set(entry.get('host_wrote') or []) | came)
         left = {c: m for c, m in (entry.get('not_delivered') or {}).items() if c not in consumers}
         if left:
             entry['not_delivered'] = left
@@ -1461,7 +1702,7 @@ def _update_env_file(path: Path, updates: dict) -> Optional[bool]:
     Any key in `updates` that already exists gets its value replaced.
     Keys not present in the file are appended at the end.
     Writes atomically via tmp + rename.
-    A value that would become more than one setting is left out.
+    A value that would become more than one setting is left out. None takes the key's lines out.
     Returns True if the file was changed, False if it already said the same,
     None if nothing could be delivered (no folder, not writable, value refused).
     """
@@ -1515,6 +1756,9 @@ def _update_env_file(path: Path, updates: dict) -> Optional[bool]:
             k = stripped.split('=', 1)[0].strip()
             if k in updates:
                 new_val = updates[k]
+                if new_val is None:
+                    changed = True
+                    continue
                 new_line = f'{k}={new_val}'
                 if new_line != line:
                     changed = True
@@ -1524,7 +1768,7 @@ def _update_env_file(path: Path, updates: dict) -> Optional[bool]:
         new_lines.append(line)
 
     # Append any keys not already in the file
-    missing = [k for k in updates if k not in seen_keys]
+    missing = [k for k, v in updates.items() if k not in seen_keys and v is not None]
     if missing:
         if new_lines and new_lines[-1].strip():
             new_lines.append('')  # blank line separator
