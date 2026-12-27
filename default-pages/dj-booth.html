@@ -36,7 +36,7 @@
     /* what does not fit is scrolled to; the bar with the crossfader stays in sight */
     overflow-y:auto; overscroll-behavior:contain;
     grid-template-columns:minmax(0,1fr) minmax(0,1fr);
-    grid-template-rows:44px 44px minmax(min-content,1fr) auto;
+    grid-template-rows:minmax(30px,44px) minmax(30px,44px) minmax(min-content,1fr) auto;
     grid-template-areas:"wa wa" "wb wb" "da db" "bar bar";
   }
   #deck-A { grid-area:da; --tint:var(--a); }
@@ -120,7 +120,7 @@
     :root { --inset-x:max(48px, var(--app-side, 0px)); }
     #app {
       grid-template-columns:minmax(0,1fr);
-      grid-template-rows:minmax(min-content,1fr) minmax(44px,56px) minmax(44px,56px) minmax(min-content,1fr) auto;
+      grid-template-rows:minmax(min-content,1fr) minmax(30px,56px) minmax(30px,56px) minmax(min-content,1fr) auto;
       grid-template-areas:"da" "wa" "wb" "db" "bar";
     }
     #bar { flex-wrap:wrap; }
@@ -137,7 +137,7 @@
     .ov { flex-basis:56px; }
   }
   @media (max-height:430px) {
-    #app { gap:3px; grid-template-rows:44px 44px minmax(min-content,1fr) auto; }
+    #app { gap:3px; grid-template-rows:minmax(26px,40px) minmax(26px,40px) minmax(min-content,1fr) auto; }
     .deck { gap:3px; }
     .ov { flex-basis:46px; }
   }
@@ -147,7 +147,7 @@
   @media (min-width:900px) and (min-height:700px) {
     :root { --inset-x:max(56px, var(--app-side, 0px)); }
     body { font-size:14px; }
-    #app { gap:6px; grid-template-rows:minmax(44px,1fr) minmax(44px,1fr) minmax(min-content,auto) auto; }
+    #app { gap:6px; grid-template-rows:minmax(40px,1fr) minmax(40px,1fr) minmax(min-content,auto) auto; }
     .ov { flex-basis:58px; }
     .tabs { display:none; }
     .panels { flex:0 0 auto; min-height:0; display:grid; grid-template-columns:1fr 1fr; gap:8px; }
