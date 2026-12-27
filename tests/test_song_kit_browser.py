@@ -1011,6 +1011,87 @@ def test_the_timing_buttons_fit_the_phone(browser, stub, shape):
     s.context.close()
 
 
+def test_a_shift_on_word_timing_survives_going_to_my_timing_and_back(browser, stub):
+    words = [{'t0': 2, 't1': 3, 'words': [{'w': 'bought', 't0': 2, 't1': 3}]}]
+    stub.words.add('plain.mp3')
+    stub.saved[MAIN] = {'lines': words, 'source': 'suno', 'offset': 0.5}
+    stub.saved[OWN] = {'lines': MINE, 'source': 'manual', 'offset': 0}
+    s = Singer(browser, stub, list(SIZES)[0])
+    page = s.page
+    s.pick('Plain')
+    switch(s, 'own')
+    s.wake()
+    page.click('#nudge-back')
+    again(s)
+    assert page.evaluate(SHOWN) == ['manual', 'mine', -0.5]
+    switch(s, 'words')
+    assert page.evaluate(SHOWN) == ['suno', 'bought', 0.5]
+    switch(s, 'own')
+    assert page.evaluate(SHOWN) == ['manual', 'mine', -0.5]
+    s.context.close()
+
+
+SCREENS = {'lying': (844, 390), 'lying-small': (667, 375), 'upright': (390, 844), 'upright-small': (360, 640)}
+# boxes of the lyric lines and of everything else that is shown, with a name each
+BOXES = """() => {
+  const seen = e => { const b = e.getBoundingClientRect(), c = getComputedStyle(e);
+    return b.width > 0 && b.height > 0 && c.visibility !== 'hidden' && +c.opacity > 0.05; };
+  const box = e => { const b = e.getBoundingClientRect();
+    return [e.id || e.textContent.trim().slice(0, 20), b.left, b.top, b.right, b.bottom]; };
+  const all = q => [...document.querySelectorAll(q)].filter(seen).map(box);
+  // where the letters are, not the line's own box: text can spill out of that
+  const text = e => { const r = document.createRange(); r.selectNodeContents(e); const q = [...r.getClientRects()], b = e.getBoundingClientRect();
+    const clip = getComputedStyle(e).overflow === 'hidden';
+    return [e.id, Math.min(...q.map(x => x.left)), Math.max(clip ? b.top : -1e4, Math.min(...q.map(x => x.top))),
+      Math.max(...q.map(x => x.right)), Math.min(clip ? b.bottom : 1e4, Math.max(...q.map(x => x.bottom)))]; };
+  return { lyrics: [...document.querySelectorAll('.lyr-line:not(:empty)')].filter(seen).map(text),
+    others: all('#tp-title, #t-title, #timing-badge.show, #words-note, #hud button, #transport button, #transport input'),
+    rows: Math.round(document.getElementById('line-cur').offsetHeight / parseFloat(getComputedStyle(document.getElementById('line-cur')).lineHeight)) };
+}"""
+LONG = 'and we keep on singing this very long line until it has to take a second row'
+
+
+def overlaps(a, b):
+    return a[1] < b[3] - 1 and b[1] < a[3] - 1 and a[2] < b[4] - 1 and b[2] < a[4] - 1
+
+
+@pytest.mark.parametrize('saved', ['offer', 'back'])
+@pytest.mark.parametrize('screen', SCREENS)
+def test_nothing_lies_on_the_lyrics(browser, stub, screen, saved):
+    line = lambda t0, t1, text: {'t0': t0, 't1': t1, 'words': [{'w': w, 't0': t0, 't1': t1} for w in text.split()]}
+    stub.saved[MAIN] = {'lines': [line(0, 0.1, 'the line before'), line(0.1, 60, LONG), line(60, 70, 'the next line')],
+                        'source': 'manual', 'offset': 0}
+    stub.stems.add('plain.mp3')                   # the voice slider too: the practice row wraps
+    if saved == 'back':
+        stub.words.add('plain.mp3')               # words saved as well: the button back and forth
+    width, height = SCREENS[screen]
+    s = Singer(browser, stub, 'phone', reduced_motion='reduce')
+    page = s.page
+    page.set_viewport_size({'width': width, 'height': height})
+    s.pick('Plain')
+    s.wake()
+    page.wait_for_timeout(600)
+    got = page.evaluate(BOXES)
+    s.shot(f'{screen}-{saved}')
+    names = [b[0] for b in got['others']]
+    assert 'timing-badge' in names and ('t-title' in names) != ('tp-title' in names), names
+    assert ('btn-words' in names) == (saved == 'offer') and ('btn-timing' in names) == (saved == 'back'), names
+    assert len(got['lyrics']) >= 2 and got['rows'] >= 2, got
+    bad = [(a[0], b[0]) for a in got['lyrics'] for b in got['others'] if overlaps(a, b)]
+    bad += [(a[0], b[0]) for i, a in enumerate(got['others']) for b in got['others'][i + 1:] if overlaps(a, b)]
+    bad += [(b[0], 'off screen') for b in got['lyrics'] + got['others']
+            if b[1] < -1 or b[2] < -1 or b[3] > width + 1 or b[4] > height + 1]
+    assert not bad, bad
+    assert page.evaluate(SMALL) == []
+    # controls faded out: the lyrics have the whole height
+    page.wait_for_function("document.body.classList.contains('chrome-hidden')", timeout=8000)
+    page.wait_for_timeout(900)
+    free = page.evaluate("""() => { const e = document.getElementById('lyrics'), c = getComputedStyle(e);
+      return (e.clientHeight - parseFloat(c.paddingTop) - parseFloat(c.paddingBottom)) / innerHeight; }""")
+    assert free > 0.8 and 'timing-badge' not in [b[0] for b in page.evaluate(BOXES)['others']]
+    s.context.close()
+
+
 @pytest.mark.parametrize('size', SIZES)
 def test_songs_with_every_part_missing(browser, stub, size):
     s = Singer(browser, stub, size, reduced_motion='reduce')
