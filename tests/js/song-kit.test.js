@@ -51,6 +51,7 @@ async function ordering() {
   check('a script-made click: refused', await refused(kit.buy('stems', click('10 credits', false))), posts);
   check('a key event: refused', await refused(kit.buy('stems', { ...click('10 credits'), type: 'keydown' })), posts);
   check('price not on the button: refused', await refused(kit.buy('stems', click('Karaoke'))), posts);
+  check('a bigger price that ends the same: refused', await refused(kit.buy('stems', click('Karaoke 110 credits'))), posts);
   check('refusals sent nothing', posts.length === 0, posts);
 
   const one = click('Karaoke 10 credits');

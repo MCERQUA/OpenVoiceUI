@@ -32,6 +32,8 @@
   const options = { pollMs: 5000, pollTries: 120 };
   const list = a => (a && a.length ? a : null);
   const sleep = ms => new Promise(r => setTimeout(r, ms));
+  // the whole price: "110 credits" does not show "10 credits"
+  const shows = (text, label) => ` ${text}`.toLowerCase().split(label).slice(0, -1).some(before => !/[\d.,]$/.test(before));
 
   async function suno(body) {
     const r = await fetch('/api/suno', {
@@ -90,7 +92,7 @@
     const key = `${kit.filename}\n${part}`, price = kit.price(part);
     if (!price) return no(`${part} cannot be ordered for this song.`);
     const button = event.target && event.target.closest && event.target.closest('button, [role="button"]');
-    if (!button || !button.textContent.toLowerCase().includes(price.label)) return no(`the button does not show "${price.label}".`);
+    if (!button || !shows(button.textContent, price.label)) return no(`the button does not show "${price.label}".`);
     usedClicks.add(event);
     if (!inFlight.has(key)) inFlight.set(key, order(kit.filename, part).finally(() => inFlight.delete(key)));
     return inFlight.get(key);
