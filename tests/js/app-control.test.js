@@ -401,6 +401,67 @@ test('what changes during the camera check counts: switched off stays off, an op
     assert.strictEqual(a.log.filter((l) => l === 'microphone open').length, 1);
 });
 
+test('a call that began during the camera check is reported as open, also when the face is unknown', async () => {
+    const a = app({ camAuth: true, face: { name: 'unknown', confidence: 90 } });
+    a.window.during = () => { a.cm._voiceActive = true; };
+    assert.deepStrictEqual(await a.run('[WAKE]'), { ok: true, note: 'awake, the conversation is open', why: '' });
+    assert.ok(a.open() && !a.log.includes('call ended'), a.log.join());
+});
+
+test('SLEEP does not say asleep while the wake word is still waiting for the microphone', async () => {
+    const a = app({ ear: false, call: true });
+    a.detector.start = () => { a.detector.isListening = true; return new Promise(() => {}); };
+    const r = await a.run('[SLEEP]');
+    assert.strictEqual(r.ok, false);
+    assert.match(r.why, /conversation ended, but the wake word has not started yet/);
+    assert.ok(!a.open());
+});
+
+test('push-to-talk switched on during the camera check keeps the microphone off', async () => {
+    for (const held of [{ pttMode: true }, { _holding: true }, { _standalone: {} }]) {
+        const a = app({ face: { name: 'somebody', confidence: 80 } });
+        a.window.during = () => { Object.assign(a.window.PTTButton, held); };
+        const r = await a.run('[WAKE]');
+        assert.strictEqual(r.ok, false);
+        assert.match(r.why, /push-to-talk/);
+        assert.ok(!opened(a) && !a.open(), a.log.join());
+        const b = app({ face: { name: 'somebody', confidence: 80 } });
+        b.window.during = () => { Object.assign(b.window.PTTButton, held); };
+        await b.ctx.wakeUp();                                        // the heard word
+        assert.ok(!opened(b) && !b.open(), b.log.join());
+    }
+});
+
+test('SLEEP waits for an answer that is on its way, or a question that still waits', async () => {
+    for (const state of [{ _fetchAbortController: {} }, { _sending: true }, { _afterRun: [{}] }, { _heldSpeech: ['x'] }]) {
+        const a = app({ ear: false, call: true });
+        Object.assign(a.cm, state);
+        const r = await a.run('[SLEEP]');
+        assert.strictEqual(r.ok, true);
+        assert.match(r.note, /answer is on its way/);
+        assert.ok(a.open() && !a.log.length, 'the call ended: ' + a.log.join());
+        assert.strictEqual(a.window._sleepAfterResponse, true);
+    }
+});
+
+test('an answer without a voice still ends in sleep, once nothing is waiting', () => {
+    const at = APP.indexOf('Safety net: restarting STT (no audio played)');
+    const from = APP.lastIndexOf('setTimeout(() => {', at) + 'setTimeout('.length;
+    const body = APP.slice(from, APP.indexOf('}, 2000);', at) + 1);
+    const end = (sleep, over = {}) => {
+        const log = [];
+        const cm = { _voiceActive: true, stt: { resume: () => log.push('microphone') }, _soundsFor: () => 0,
+            callbacks: { onListening() {} }, ...over };
+        vm.runInNewContext(`(function () { return ${body}; })`, { window: { _sleepAfterResponse: sleep },
+            console: { log() {} }, clearTimeout() {}, goToSleep: () => log.push('sleep') }).call(cm)();
+        return log.join();
+    };
+    assert.strictEqual(end(true), 'sleep');
+    assert.strictEqual(end(false), 'microphone');
+    assert.strictEqual(end(true, { _afterRun: [{}] }), 'microphone');
+    assert.strictEqual(end(true, { _fetchAbortController: {} }), '');    // a newer turn: its own end decides
+});
+
 test('WAKE says what happened, not what was asked', async () => {
     assert.strictEqual((await app({ micFails: true }).run('[WAKE]')).why, 'the conversation did not open');
     const a = app();

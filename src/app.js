@@ -6570,6 +6570,11 @@ connectAiradio();
                     // is in flight — prevents restart after hang-up or greeting barge-in.
                     setTimeout(() => {
                         if (this._voiceActive && this.stt && !this._soundsFor() && !this._drainTimer && !this._fetchAbortController) {
+                            // Asked to sleep after this answer, and it had no voice whose end would do it.
+                            if (window._sleepAfterResponse && !this._sending && !this._afterRun?.length && !this._heldSpeech?.length) {
+                                goToSleep();
+                                return;
+                            }
                             console.log('🎤 Safety net: restarting STT (no audio played)');
                             this._ttsPlaying = false;
                             if (this._ttsGuardTimer) { clearTimeout(this._ttsGuardTimer); this._ttsGuardTimer = null; }
@@ -8913,6 +8918,7 @@ connectAiradio();
             if (identifyOnWake && camOn) {
                 StatusModule.update('thinking', 'IDENTIFYING...');
                 await camera.identifyFace().catch(() => {});
+                if (conversationOpen()) return 'open';      // a call began meanwhile: this face decides nothing about it
                 if (camAuth) {
                     const identity = camera.currentIdentity;
                     if (!identity || identity.name === 'unknown' || identity.confidence < 50) {
@@ -8928,9 +8934,11 @@ connectAiradio();
             // The face check takes a while. toggleVoice() would hang up a call that began meanwhile,
             // and nobody may be heard who has switched the wake word off meanwhile.
             if (conversationOpen()) return 'open';
-            if (!wakeModeOn()) {
+            const ptt = window.PTTButton;
+            const talkButton = !!(ptt?.pttMode || ptt?._holding || ptt?._standalone);
+            if (talkButton || !wakeModeOn()) {
                 StatusModule.update('idle', 'READY');
-                return 'off';
+                return talkButton ? 'talk button' : 'off';
             }
 
             // Show thinking immediately — user gets feedback before async startup
@@ -8980,6 +8988,8 @@ connectAiradio();
                 talkButton: () => !!(ptt?.pttMode || ptt?._holding || ptt?._standalone),
                 otherMode: () => mm?.currentMode === 'hume',
                 speaking: () => !!(cm?.isPlaying || cm?.audioQueue?.length),
+                // a question is being answered, or waits to be sent (again)
+                answering: () => !!(cm?._fetchAbortController || cm?._sending || cm?._afterRun?.length || cm?._heldSpeech?.length),
                 sleepLater: () => { window._sleepAfterResponse = true; },
                 sleep: goToSleep,
                 wake: wakeUp,
