@@ -253,7 +253,8 @@ def test_a_folder_the_app_cannot_reach_that_the_host_wrote_to_is_said(world):
     vault.mark_delivered(TENANT, 'demo', ['openclaw'], world.stored()['demo']['updated'])
     status, d = world.remove()
     assert status == 200 and d['ok'] and d['removed'] is False, d
-    assert d['message'].startswith('Taken out of your saved logins, but your agent may still have it.')
+    assert d['message'] == ('Removed from your saved logins. Your agent stops having it once the server has taken it out. '
+                            'Please ask whoever looks after your account to take it out.'), d
     assert 'demo' not in world.stored()
 
 

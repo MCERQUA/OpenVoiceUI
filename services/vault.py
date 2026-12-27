@@ -813,7 +813,9 @@ def set_credential(username: str, cred_id: str, value: str = None,
 
         entry = creds.get(cred_id, {})
         if cat and source != 'platform':
-            _note_before(username, cat, entry, _env_vars_for_credential(cat, value or '', fields or {}))
+            new_vars = _env_vars_for_credential(cat, value or '', fields or {})
+            _take_back(vault, cred_id, entry, new_vars)
+            _note_before(username, cat, entry, new_vars)
         entry['updated'] = _now_iso()
         entry['source'] = source
         entry.pop('host_told', None)     # that was about the save before this one
@@ -884,7 +886,8 @@ def _removable(entry: dict) -> bool:
 
 
 def _sha(value) -> str:
-    return hashlib.sha256(str(value).encode()).hexdigest()
+    """Fingerprint of a setting as a program reads it: without the one pair of quotes a line may have around it."""
+    return hashlib.sha256(_unquoted(str(value)).encode()).hexdigest()
 
 
 def _unquoted(raw: str) -> str:
@@ -938,13 +941,112 @@ def _note_before(username: str, cat: dict, entry: dict, new_vars: dict):
     for consumer in (c for c in cat.get('consumers', {}) if c in _ENV_FILES):
         records = entry.setdefault('env_undo', {}).setdefault(consumer, {})
         lines = _env_lines(_env_path(username, consumer))
-        for name in new_vars:
-            if theirs and name in records:      # what the platform wrote is noted afresh
-                continue
-            if theirs and name in old:       # saved earlier with no note: what the file said first is not known
-                records[name] = {'sha': _sha(old[name])}
-            elif lines is not None:
-                records[name] = {'before': lines.get(name)}
+        for name, new in new_vars.items():
+            had = theirs and name in old
+            if not (theirs and name in records):      # what the platform wrote is noted afresh
+                if had:                  # saved earlier with no note: what the file said first is not known
+                    records[name] = {'sha': _sha(old[name])}
+                elif lines is not None:
+                    records[name] = {'before': lines.get(name)}
+            if had and str(old[name]) != str(new):
+                # where the app cannot write, a file may hold any value that was saved here, not only the last
+                record = records.setdefault(name, {})
+                record['older'] = [*(s for s in record.get('older', []) if s != _sha(old[name])), _sha(old[name])][-8:]
+
+
+# ---------------------------------------------------------------------------
+# Where the app cannot reach an env file (a hosted container sees only the vault), the server has to take the value out.
+# The vault then keeps: not_removed {cred_id: {consumer: {since, told, names: {env name: {sha, older?, before?}}}}}
+# sha/older: fingerprints of what was saved here, never a value. before: what stood there before the first save, only
+# when that is known; it can be a secret and lies in the vault like every other value.
+# ---------------------------------------------------------------------------
+def _gone_shas(marks: dict) -> set:
+    """Fingerprints of everything a mark says was removed: not to be used or shown, wherever it still turns up."""
+    return {sha for mark in marks.values() for item in mark.get('names', {}).values()
+            for sha in (item.get('sha'), *item.get('older', [])) if sha}
+
+
+def _server_value(name: str, gone: set) -> str:
+    value = os.environ.get(name, '') if name else ''
+    return '' if value and gone and _sha(value) in gone else value
+
+
+def _leaving_note(marks: dict) -> str:
+    """What the owner reads while a removed value may still be in use. '' when there is no mark."""
+    if not marks:
+        return ''
+    who = sorted({_PLACES[c] for c in marks if c in _PLACES})
+    text = ' and '.join(who)
+    note = (f'Removed from your saved logins. {text[0].upper()}{text[1:]} {"stops" if len(who) == 1 else "stop"} having '
+            'it once the server has taken it out')
+    return note + ('; we are told.' if all(m.get('told') for m in marks.values())
+                   else '. Please ask whoever looks after your account to take it out.')
+
+
+def _take_back(vault: dict, cred_id: str, entry: dict, new_vars: dict):
+    """A new save before the server came: the names it writes are no longer to be taken out, and what was known
+    about them goes back onto the entry, so that what stood there first is not lost."""
+    marks = vault.get('not_removed', {}).get(cred_id)
+    if not marks:
+        return
+    for consumer, mark in list(marks.items()):
+        for name in set(mark['names']) & set(new_vars):
+            entry.setdefault('env_undo', {}).setdefault(consumer, {})[name] = mark['names'].pop(name)
+        if not mark['names']:
+            del marks[consumer]
+    if not marks:
+        del vault['not_removed'][cred_id]
+
+
+def _mark_not_removed(vault: dict, cred_id: str, away: dict):
+    marks = vault.setdefault('not_removed', {}).setdefault(cred_id, {})
+    for consumer, names in away.items():
+        left = marks.get(consumer, {}).get('names', {})
+        for name, item in names.items():
+            was = left.get(name)
+            if was:                  # still waiting from an earlier removal
+                older = {*item.get('older', []), *was.get('older', []), was['sha']} - {item['sha']}
+                item = {**was, **item, **({'older': sorted(older)} if older else {})}
+                if 'before' in was:
+                    item['before'] = was['before']
+            left[name] = item
+        marks[consumer] = {'since': _now_iso(), 'told': False, 'names': left}
+
+
+def _tell_host_not_removed(username: str, cred_id: str, consumers: list) -> bool:
+    since = {c: m['since'] for c, m in read_vault(username).get('not_removed', {}).get(cred_id, {}).items()
+             if c in consumers}
+    if not host_broker.report_key_not_removed(username, cred_id, sorted(consumers)):
+        return False
+    with _vault_lock(username):
+        vault = read_vault(username)         # again: the owner may have saved while the host was asked
+        for consumer, mark in vault.get('not_removed', {}).get(cred_id, {}).items():
+            if since.get(consumer) == mark['since']:
+                mark['told'] = True
+        _write_vault(username, vault)
+    return True
+
+
+def mark_removed(username: str, cred_id: str, gone: dict) -> Optional[list]:
+    """For the host, after it measured that these consumers no longer have the removed value: take their mark off.
+    `gone` is {consumer: the mark's since}. Returns the consumers still marked, or None (nothing changed) when none of
+    those marks is there any more in that state."""
+    with _vault_lock(username):
+        vault = read_vault(username)
+        marks = vault.get('not_removed', {}).get(cred_id, {})
+        done = [c for c, since in gone.items() if c in marks and marks[c]['since'] == since]
+        if not done:
+            return None
+        for consumer in done:
+            del marks[consumer]
+        left = sorted(marks)
+        if not marks:
+            del vault['not_removed'][cred_id]
+        path = _vault_creds_path(username)
+        mode = stat.S_IMODE(path.stat().st_mode)
+        _write_vault(username, vault)
+        os.chmod(path, mode)
+        return left
 
 
 class NotRemovable(ValueError):
@@ -968,6 +1070,26 @@ def _still_running_with_it(changed) -> str:
             f'{"it restarts" if one else "they restart"}, in about 15 seconds.')
 
 
+def _names_to_take_out(env_vars: dict, records: dict, platform_vars: dict) -> dict:
+    """For a file the app cannot look at: env name -> the fingerprints of what was saved here and what was there first."""
+    names = {}
+    for name in set(env_vars) | set(records):
+        record = records.get(name, {})
+        sha = _sha(env_vars[name]) if name in env_vars else record.get('sha')
+        if not sha:
+            continue
+        item = {'sha': sha}
+        older = sorted({*record.get('older', []), record.get('sha')} - {sha, None})
+        if older:
+            item['older'] = older
+        if 'before' in record:
+            item['before'] = record['before']
+        elif name in platform_vars:
+            item['before'] = str(platform_vars[name])
+        names[name] = item
+    return names
+
+
 def remove_credential(username: str, cred_id: str) -> dict:
     """Take back a login or key the owner saved: out of the vault and out of every env file it was written to, with
     what stood there before put back. Only a line that still says what was saved here is touched.
@@ -976,8 +1098,9 @@ def remove_credential(username: str, cred_id: str) -> dict:
     ok False nothing was taken out of the vault (try again), with ok True it is out of the vault but cannot be cleaned
     from here. Raises NotRemovable when there is nothing of the owner's to remove."""
     cat = next((c for c in get_merged_catalog() if c['id'] == cred_id), None)
-    failed, unreachable, cleaned, changed = [], [], {}, set()
+    failed, unreachable, cleaned, changed, away = [], [], {}, set(), {}
     same_as_before = before_unknown = False
+    hosted = bool(host_broker.tenant_token(username))     # a host that writes env files, and can be asked to
     with _vault_lock(username):
         vault = read_vault(username)
         creds = vault.get('credentials', {})
@@ -993,23 +1116,33 @@ def remove_credential(username: str, cred_id: str) -> dict:
             cat or {}, entry.get('value', ''), entry.get('fields') or {}).items()}
         missed = entry.get('not_delivered') or {}
         undo = entry.get('env_undo') or {}
+        platform_vars = _env_vars_for_credential(
+            cat or {}, (entry.get('platform_saved') or {}).get('value', ''),
+            (entry.get('platform_saved') or {}).get('fields') or {})
         consumers = (cat or {}).get('consumers', {})
         for consumer in sorted((set(consumers) | set(undo)) & set(_ENV_FILES)):
             records = undo.get(consumer, {})
             path = _env_path(username, consumer)
             lines = _env_lines(path)
             if lines is None:
-                if (consumer not in missed or consumer in entry.get('host_wrote', [])
+                # hosted: a value that "did not arrive" may have been put there by hand a moment ago, so always ask
+                if (hosted or consumer not in missed or consumer in entry.get('host_wrote', [])
                         or any('sha' in r for r in records.values())):
-                    # no folder to look in: nothing to try again from here. A file that will not open may open later.
-                    (failed if _safe_is_dir(path.parent) else unreachable).append(consumer)
+                    if _safe_is_dir(path.parent):
+                        failed.append(consumer)        # a file that will not open may open later: try again
+                        continue
+                    names = _names_to_take_out(env_vars, records, platform_vars)
+                    if names:
+                        away[consumer] = names
                 continue
             edit = {}
             for name in set(env_vars) | set(records):
                 if name not in lines:
                     continue
                 now, record = _unquoted(lines[name]), records.get(name, {})
-                if now != env_vars.get(name) and _sha(now) != record.get('sha'):
+                saved_here = {_sha(env_vars[name]) if name in env_vars else None, record.get('sha'),
+                              *record.get('older', [])}
+                if _sha(now) not in saved_here:
                     continue            # not what was saved here: the server's, leave it
                 before = record.get('before')
                 if before is not None and _unquoted(before) == now:
@@ -1044,13 +1177,18 @@ def remove_credential(username: str, cred_id: str) -> dict:
                 for consumer, records in (other.get('env_undo') or {}).items():
                     for name, record in records.items():
                         if name in env_vars and record.get('before') is not None \
-                                and _unquoted(record['before']) == env_vars[name]:
+                                and _sha(record['before']) == _sha(env_vars[name]):
                             record['before'] = undo.get(consumer, {}).get(name, {}).get('before')
+            if away:
+                _mark_not_removed(vault, cred_id, away)
             _write_vault(username, vault)
 
     # This process was given its env file at start: say now what it will say after the restart.
+    for name in away.get('openvoiceui', {}) if not failed else ():
+        if not _server_value(name, _gone_shas({'openvoiceui': {'names': away['openvoiceui']}})):
+            os.environ.pop(name, None)
     for name, before in cleaned.get('openvoiceui', {}).items():
-        if os.environ.get(name) == env_vars.get(name):
+        if name in env_vars and os.environ.get(name) == _unquoted(env_vars[name]):
             if before:
                 os.environ[name] = _unquoted(before)
             else:
@@ -1071,6 +1209,14 @@ def remove_credential(username: str, cred_id: str) -> dict:
         notify_tools_list_changed(username, reason='credential_deleted', connector_id=cred_id)
     except Exception:
         pass
+    if away:
+        _tell_host_not_removed(username, cred_id, list(away))
+        message = _leaving_note(read_vault(username).get('not_removed', {}).get(cred_id, {}))
+        if unreachable:
+            who = _places(unreachable)
+            message += (f' {who[0].upper()}{who[1:]} may also still have it; please ask whoever looks after your '
+                        'account to take it out there.')
+        return {'ok': True, 'removed': False, 'restarting': sorted(changed), 'message': message + running}
     if unreachable:
         return {'ok': True, 'removed': False, 'restarting': sorted(changed),
                 'message': f'Taken out of your saved logins, but {_places(unreachable)} may still have it. Please ask '
@@ -1147,7 +1293,7 @@ def _current_validation(vault_entry: dict, resolved_fields: dict) -> dict:
             'checked_at': None, 'checks': []}
 
 
-def _resolved_fields(cat_entry: dict, vault_entry: dict) -> dict:
+def _resolved_fields(cat_entry: dict, vault_entry: dict, gone: set = frozenset()) -> dict:
     """Field values as consumers see them: vault first, env var fallback."""
     out = {}
     fields = (vault_entry or {}).get('fields', {}) or {}
@@ -1155,7 +1301,7 @@ def _resolved_fields(cat_entry: dict, vault_entry: dict) -> dict:
         fid = f['id']
         val = fields.get(fid, '')
         if not val and f.get('env_var'):
-            val = os.environ.get(f['env_var'], '')
+            val = _server_value(f['env_var'], gone)
         if val:
             out[fid] = val
     return out
@@ -1199,6 +1345,8 @@ def get_credentials_status(username: str) -> list[dict]:
         cred_id = entry['id']
         seen_ids.add(cred_id)
         vault_entry = vault_creds.get(cred_id, {})
+        leaving = vault.get('not_removed', {}).get(cred_id, {})
+        gone = _gone_shas(leaving)
 
         cred_type = entry.get('type', 'api_key')
         has_value = False
@@ -1232,7 +1380,7 @@ def get_credentials_status(username: str) -> list[dict]:
                 fid = f['id']
                 fval = fields.get(fid, '')
                 if not fval and f.get('env_var'):
-                    fval = os.environ.get(f['env_var'], '')
+                    fval = _server_value(f['env_var'], gone)
                 if fval:
                     resolved[fid] = fval
             has_value = all(resolved.get(f['id']) for f in field_defs)
@@ -1244,7 +1392,7 @@ def get_credentials_status(username: str) -> list[dict]:
             raw_val = vault_entry.get('value', '')
             # Also check env var as fallback
             if not raw_val and entry.get('env_var'):
-                raw_val = os.environ.get(entry['env_var'], '')
+                raw_val = _server_value(entry['env_var'], gone)
             has_value = bool(raw_val)
             masked_value = _mask_key(raw_val)
 
@@ -1309,6 +1457,8 @@ def get_credentials_status(username: str) -> list[dict]:
         pending = save_state(cred_id, vault_entry, catalog=catalog)
         if pending:
             item.update(not_active=pending['message'], stored_only=pending['message'] == STORED_ONLY)
+        if leaving and not _has_saved(vault_entry):
+            item['not_removed'] = _leaving_note(leaving)
 
         result.append(item)
 
@@ -1351,7 +1501,8 @@ def owner_logins(username: str, status: Optional[list] = None) -> list[dict]:
     Left out: the model and voice keys, keys the platform provides (its own default, or a value the server
     already holds that the owner never saved) and credentials the owner named themselves."""
     catalog = {c['id']: c for c in get_merged_catalog()}
-    entries = read_vault(username).get('credentials', {})
+    vault = read_vault(username)
+    entries, marks = vault.get('credentials', {}), vault.get('not_removed', {})
     rows = []
     for item in (get_credentials_status(username) if status is None else status):
         cat, entry = catalog.get(item['id']), entries.get(item['id']) or {}
@@ -1362,12 +1513,13 @@ def owner_logins(username: str, status: Optional[list] = None) -> list[dict]:
         saved = bool(entry.get('value') or any((entry.get('fields') or {}).values()))
         secrets = [f.get('env_var') for f in cat.get('fields', []) if f.get('secret') is not False] \
             if item['type'] != 'api_key' else [cat.get('env_var')]
-        if not saved and any(os.environ.get(name) for name in secrets if name):
+        leaving = '' if saved else _leaving_note(marks.get(item['id'], {}))
+        if not saved and not leaving and any(os.environ.get(name) for name in secrets if name):
             continue
         validation = item.get('validation') or {}
         rows.append({
             'id': item['id'], 'name': item['name'], 'saved': saved, 'used': bool(item['consumers']),
-            'removable': item['removable'],
+            'removable': item['removable'], 'leaving': leaving,
             # what a form needs; never a saved value, not even a masked one
             'type': item['type'], 'description': item['description'], 'docs_url': item['docs_url'],
             'fields': [{'id': f['id'], 'name': f.get('name') or f['id'], 'secret': f.get('secret') is not False,
@@ -1997,7 +2149,7 @@ def test_credential(username: str, cred_id: str) -> dict:
     cred_type = cat_entry.get('type', 'api_key')
     key_value = vault_entry.get('value', '')
     if not key_value and cat_entry.get('env_var'):
-        key_value = os.environ.get(cat_entry['env_var'], '')
+        key_value = _server_value(cat_entry['env_var'], _gone_shas(vault.get('not_removed', {}).get(cred_id, {})))
 
     if not key_value and cred_type not in ('basic_auth', 'multi_field'):
         return {'ok': False, 'message': 'No key configured'}
@@ -2080,7 +2232,7 @@ def _test_with_validator(username: str, cred_id: str, cat_entry: dict) -> dict:
     from services.connectors import validation_record
     vault = read_vault(username)
     vault_entry = vault.get('credentials', {}).get(cred_id, {}) or {}
-    fields = _resolved_fields(cat_entry, vault_entry)
+    fields = _resolved_fields(cat_entry, vault_entry, _gone_shas(vault.get('not_removed', {}).get(cred_id, {})))
     start = time.time()
     v = _validator_for(cat_entry)(fields)
     latency = int((time.time() - start) * 1000)

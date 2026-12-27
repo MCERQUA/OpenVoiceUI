@@ -161,6 +161,7 @@
             saved: l.saved === true,
             complete: l.complete === true,
             removable: l.removable === true,
+            leaving: String(l.leaving || ''),
             used: l.used === true,
             verdict: String(l.verdict || ''),
             pending: String(l.pending || ''),
@@ -889,6 +890,7 @@
                     '<div style="min-width:0;">' +
                     '<div class="cm-leaf-name">' + escapeHtml(item.name) + '</div>' +
                     '<div class="cm-leaf-meta">' + escapeHtml(meta) + '</div>' +
+                    (item.leaving ? '<div class="cm-leaf-meta" style="white-space:normal;">' + escapeHtml(item.leaving) + '</div>' : '') +
                     '</div></div>' +
                     '<div class="cm-leaf-actions">' + actionHtml + '</div></div>';
             },
@@ -1083,6 +1085,7 @@
                     (item.description ? '<p class="cm-card-desc">' + escapeHtml(item.description) + '</p>' : '') +
                     (item.used ? '' : '<div class="cm-notice warn">This is only stored. Your agent cannot use it yet.</div>') +
                     (item.pending && item.used ? '<div class="cm-notice warn">' + escapeHtml(item.pending) + '</div>' : '') +
+                    (item.leaving && !note ? '<div class="cm-notice warn" role="status">' + escapeHtml(item.leaving) + '</div>' : '') +
                     '<form class="cc-form" method="post" data-cm-login="' + escapeHtml(item.id) + '">' +
                     item.fields.map((f) => '<label class="cc-field"><span>' + escapeHtml(f.name) + '</span><input type="' + (f.secret ? 'password' : 'text') +
                         '" data-cm-field="' + escapeHtml(f.id) + '" autocomplete="' + (f.secret ? 'new-password' : 'off') +
@@ -1109,7 +1112,8 @@
                         '<div class="cm-card-sub">' + escapeHtml(item.category) + '</div></div></div>' +
                         '<span class="cm-status-pill ' + (item.verdict === 'fail' ? 'guided' : 'available') + '">' + (item.saved ? 'Saved' : 'Not added') + '</span></div>' +
                         '<p class="cm-card-desc" style="margin-top:9px;">' + escapeHtml(item.description) + '</p>' +
-                        '<div class="cm-card-sub" style="margin-top:8px;">' + escapeHtml(loginStatus(item)) + '</div></div>' +
+                        '<div class="cm-card-sub" style="margin-top:8px;">' + escapeHtml(loginStatus(item)) + '</div>' +
+                        (item.leaving ? '<div class="cm-card-sub" style="margin-top:4px;white-space:normal;">' + escapeHtml(item.leaving) + '</div>' : '') + '</div>' +
                         '<div class="cm-card-footer"><button type="button" class="cm-btn primary" data-cm-detail="' + escapeHtml(key) + '">' +
                         (item.saved ? 'Change' : 'Add') + '</button></div></article>';
                 }

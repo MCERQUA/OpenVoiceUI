@@ -252,3 +252,39 @@ def test_the_admin_row_removes_after_it_asked(browser, server, size, monkeypatch
     page.get_by_text('Your agent still has the old value until it restarts').wait_for()
     app.picture('admin-removed')
     app.context.close()
+
+
+@pytest.mark.parametrize('size', WIDTHS)
+def test_a_removal_the_server_has_still_to_finish_is_noted_on_the_row(browser, server, size, monkeypatch):
+    monkeypatch.setattr(vault.host_broker, 'tenant_token', lambda tenant: 'made-up-token')
+    monkeypatch.setattr(vault.host_broker, '_post', lambda *a, **k: {'ok': True})
+    vault.ensure_vault('pilot')
+    vault.set_credential('pilot', 'netlify', value='demo-value-not-real')       # no compose folder here
+    app = Menu(browser, server.url, size)
+    app.open_menu()
+    app.tap('[data-cm-detail="login:netlify"]')
+    app.page.locator('[data-cm-remove]').wait_for()
+    app.page.wait_for_function("!ConnectorsMenu.loading")
+    app.page.wait_for_timeout(400)
+    app.tap('[data-cm-remove]')
+    app.tap('[data-cm-remove-yes]')
+    note = ('Removed from your saved logins. Your agent stops having it once the server has taken it out; '
+            'we are told.')
+    drawer = app.page.locator('.cm-drawer-body')
+    app.page.wait_for_function("document.querySelector('.cm-drawer-body').innerText.includes('Not added yet')")
+    assert drawer.inner_text().count(note) == 1
+    app.picture('leaving-form')
+
+    app.tap('[data-cm-close-modal]')
+    menu = app.open_menu()
+    row = menu.locator('.cm-leaf', has_text='Netlify')
+    assert row.locator('button').inner_text() == '+ Add' and note in row.inner_text()
+    app.picture('leaving-menu')
+
+    left = vault.read_vault('pilot')['not_removed']['netlify']
+    assert vault.mark_removed('pilot', 'netlify', {'openclaw': left['openclaw']['since']}) == []
+    app.page.evaluate('ConnectorsMenu.refresh()')
+    app.page.wait_for_function("!ConnectorsMenu.loading")
+    assert note not in app.page.locator('#cm-popover').inner_text()
+    assert not app.errors
+    app.context.close()

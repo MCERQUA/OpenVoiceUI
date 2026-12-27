@@ -313,6 +313,12 @@ async function run() {
   check('yes removes through the vault route', gone === true && rmCalls.some(([v, u]) => v === 'DELETE' && u === '/api/vault/credentials/agencyzoom'), JSON.stringify(rmCalls));
   check('and the form says not added', /Not added yet/.test(drawn('agencyzoom')) && !/data-cm-remove/.test(drawn('agencyzoom')), drawn('agencyzoom'));
 
+  const note = 'Removed from your saved logins. Your agent stops having it once the server has taken it out; we are told.';
+  m = await menuFor({ connectors: [], logins: [login({ leaving: note })] });
+  m.c.drawerKey = 'login:agencyzoom';
+  check('a removal the server has still to finish: not added, with the note on the row and the form', /Not added yet/.test(m.menu) &&
+    m.menu.includes(note) && m.c._renderDetailDrawer().includes(note) && !/data-cm-remove/.test(m.c._renderDetailDrawer()), m.menu);
+
   m = await menuFor({ connectors: [], can_create: true });
   check('a vault key: the connector part with the button to create one', /Create a connector/.test(m.menu) && /Nothing connected yet/.test(m.menu) && !TECH.test(m.all), m.menu);
   m = await menuFor({ connectors: [svc('github')], can_create: false });
