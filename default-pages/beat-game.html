@@ -228,8 +228,9 @@ function hash(text) {
 /* The one place that enforces what a person can play. cands: {t, w (keep first when close), lane (0..3), end?, stem} */
 function tidy(cands, level, duration) {
   const L = LEVELS[level], kept = [];
+  const round = x => +x.toFixed(4);        // once, here: every later "same moment" test compares these numbers
   const order = cands.filter(c => Number.isFinite(c.t) && c.t >= 0.3 && c.t < duration - 0.2)
-    .map(c => ({ t: c.t, w: c.w, end: c.end || 0, stem: c.stem, lane: Math.min(L.lanes - 1, c.lane) }))
+    .map(c => ({ t: round(c.t), w: c.w, end: round(c.end || 0), stem: c.stem, lane: Math.min(L.lanes - 1, c.lane) }))
     .sort((a, b) => b.w - a.w || a.t - b.t || a.lane - b.lane);
   const at = t => { let lo = 0, hi = kept.length; while (lo < hi) { const m = (lo + hi) >> 1; if (kept[m].t < t) lo = m + 1; else hi = m; } return lo; };
   for (const c of order) {
@@ -261,7 +262,7 @@ function tidy(cands, level, duration) {
       }
       if (end - n.t < 0.45) end = 0; else holdEnd = end;
     }
-    out.push({ t: +n.t.toFixed(4), lane: n.lane, end: +end.toFixed(4), stem: n.stem });
+    out.push({ t: n.t, lane: n.lane, end: round(end), stem: n.stem });
   }
   return out;
 }
@@ -811,10 +812,7 @@ function go(position) {
   g.from = position;
   const start = context.currentTime + 0.05;
   g.clicks = [0, 1, 2].map(k => click(start + k * period, k === 0 ? 1320 : 880));
-  const lead = player._lead;            // the constructor's `lead`, lengthened for this one start
-  player._lead = 0.05 + 3 * period;
-  player.play();
-  player._lead = lead;
+  player.play({ lead: 0.05 + 3 * period });
   g.raw = player.time;
   show('play');
 }
@@ -996,7 +994,7 @@ function layout() {
   const lane = width / lanes, r = Math.min(lane * 0.34, 36);
   const fine = matchMedia('(pointer: fine)').matches;
   view = { W, H, dpr, lanes, x: (W - width) / 2, width, lane, r, fine,
-    top: Math.min(150, H * 0.2), line: H - clamp(H * 0.17, 96, 170),
+    top: Math.min(150, H * 0.2), bar: Math.min(H * 0.2, 100), line: H - clamp(H * 0.17, 96, 170),
     notes: LANE_COLORS.map((_, i) => sprite(i, r, dpr, false)), rings: LANE_COLORS.map((_, i) => sprite(i, r, dpr, true)),
     glow: document.createElement('canvas'), glowFor: '' };
   if (!game) drawIdle();
@@ -1073,7 +1071,19 @@ function draw(u, now) {
   ink.fillRect(v.x - 6, v.line - 1.5, v.width + 12, 3);
   for (let i = 0; i < v.lanes; i++) {
     put(v.rings[i], cx(i), v.line, 1 + g.lit[i] * 0.12);
+    if (g.lit[i] > 0.05) {                           // the target itself lights up
+      ink.globalAlpha = Math.min(1, g.lit[i] * 1.3);
+      put(v.notes[i], cx(i), v.line, 1.08);
+      ink.globalAlpha = 1;
+    }
     if (v.fine) text(['D', 'F', 'J', v.lanes === 3 ? '' : 'K'][i], cx(i), v.line + v.r + 30, 18, 'rgba(226,232,240,.6)', 700);
+  }
+  g.pops = g.pops.filter(p => now - p.at < 260);    // drawn before the notes: a ring never covers the next one
+  for (const p of g.pops) {
+    const k = (now - p.at) / 260;
+    ink.globalAlpha = 1 - k;
+    put(v.rings[p.lane], cx(p.lane), v.line, 1 + k * (calm.matches ? 0.2 : p.big ? 1.1 : 0.5));
+    ink.globalAlpha = 1;
   }
   for (let i = g.first; i < g.notes.length; i++) {
     const n = g.notes[i], head = y(n.t);
@@ -1096,39 +1106,34 @@ function draw(u, now) {
     put(v.notes[n.lane], x, at);
     ink.globalAlpha = 1;
   }
-  g.pops = g.pops.filter(p => now - p.at < 260);
-  for (const p of g.pops) {
-    const k = (now - p.at) / 260;
-    ink.globalAlpha = 1 - k;
-    put(v.rings[p.lane], cx(p.lane), v.line, 1 + k * (calm.matches ? 0.2 : p.big ? 0.9 : 0.5));
-    ink.globalAlpha = 1;
-  }
   g.flash *= 0.85;
   ink.restore();
 
-  // numbers and words: the shade keeps them readable over falling notes
-  ink.fillStyle = 'rgba(3,5,10,.72)';
-  ink.fillRect(0, 0, v.W, Math.min(v.top, 108));
+  // all numbers and words stay in the top bar: nothing lies over a note on its way to the line
+  ink.fillStyle = 'rgba(3,5,10,.86)';
+  ink.fillRect(0, 0, v.W, v.bar);
   const length = g.loop ? g.loop.b - g.loop.a : player.duration;
   const done = g.loop ? (g.raw - g.loop.a) / length : g.raw / length;
   ink.fillStyle = 'rgba(148,163,184,.25)'; ink.fillRect(0, 0, v.W, 4);
   ink.fillStyle = '#3b82f6'; ink.fillRect(0, 0, v.W * clamp(done, 0, 1), 4);
-  text(String(g.score), v.W / 2, 40, 40, '#f0f6ff');
-  text(`${g.perfect + g.good + g.miss ? accuracy(g) : 100}%${g.loop || g.rate !== 1 ? ' · practice' : ''}`, v.W / 2, 74, 16, 'rgba(226,232,240,.75)', 700);
-  if (g.combo > 1) text(`${g.combo} in a row`, v.W / 2, v.top + 14, 22, '#f0f6ff');
+  const low = v.bar - 18, wait = (g.from - eye) / g.rate;
+  if (wait > 0.02) {                                 // the count-in takes the score's place
+    const big = Math.min(52, v.bar * 0.52);
+    text(String(clamp(Math.ceil(wait / g.period), 1, 3)), v.W / 2, 8 + big / 2, big, '#f0f6ff');
+    text('Tap when a shape reaches the line', v.W / 2, low, Math.min(17, v.W * 0.044), '#e2e8f0', 700);
+    return;
+  }
+  const score = String(g.score);
+  text(score, v.W / 2, 34, score.length > 4 ? 32 : 40, '#f0f6ff');
+  text(`${g.perfect + g.good + g.miss ? accuracy(g) : 100}%${g.loop || g.rate !== 1 ? ' · practice' : ''}`, v.W / 2, low, 15, 'rgba(226,232,240,.75)', 700);
+  const beside = v.W / 2 + Math.min(180, v.W / 2 - 96);      // to the right of the score
   const age = now - g.wordAt;
-  if (g.word && age < 500) {
-    ink.globalAlpha = 1 - Math.max(0, age - 250) / 250;
-    text(g.word, v.W / 2, v.top + (v.line - v.top) * 0.55, 34, g.word === 'PERFECT' ? '#f0f6ff' : g.word === 'GOOD' ? '#93c5fd' : '#f87171');
+  if (g.word && age < 600) {
+    ink.globalAlpha = 1 - Math.max(0, age - 350) / 250;
+    text(g.word, beside, 34, g.word === 'PERFECT' ? 19 : 18, g.word === 'PERFECT' ? '#f0f6ff' : g.word === 'GOOD' ? '#93c5fd' : '#f87171');
     ink.globalAlpha = 1;
   }
-  const wait = (g.from - eye) / g.rate;
-  if (wait > 0.02) {
-    ink.fillStyle = 'rgba(3,5,10,.82)';
-    ink.beginPath(); ink.arc(v.W / 2, v.H * 0.4, 72, 0, 7); ink.fill();
-    text(String(clamp(Math.ceil(wait / g.period), 1, 3)), v.W / 2, v.H * 0.4, 110, '#f0f6ff');
-    text('Tap when a shape reaches the line', v.W / 2, v.H * 0.4 + 82, Math.min(19, v.W * 0.045), '#e2e8f0', 700);
-  }
+  if (g.combo > 1) text(`${g.combo} in a row`, beside, low, 14, '#fbbf24', 700);
 }
 
 function frame(now) {
@@ -1184,7 +1189,7 @@ function tapAlong(stamp) {
   setTimeout(() => $('tap-pad').classList.remove('hit'), 90);
   if (!tapTest.clicks.length) return;
   // the player's own reading of "what is being heard now", so the test and the game use one clock
-  const heard = player._heard() - clamp((performance.now() - stamp) / 1000 || 0, 0, 0.1);
+  const heard = player.heard - clamp((performance.now() - stamp) / 1000 || 0, 0, 0.1);
   let off = Infinity;
   for (const c of tapTest.clicks) { const d = heard - c.at; if (d >= -0.2 && d < PERIOD - 0.2) off = d; }
   if (off !== Infinity) tapTest.taps.push(off);

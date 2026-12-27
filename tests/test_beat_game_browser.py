@@ -149,10 +149,19 @@ def make(browser, stub):
 EARS = """async () => {
   await context.audioWorklet.addModule('/rec.js');
   const rec = new AudioWorkletNode(context, 'clicks', { channelCount: 2, channelCountMode: 'explicit', outputChannelCount: [2] });
-  const mute = context.createGain(); mute.gain.value = 0;
-  player._out.connect(rec); rec.connect(mute); mute.connect(context.destination);
-  window.clicks = [];
-  rec.port.onmessage = e => { if (e.data[0] === 0) window.clicks.push(e.data[1]); };
+  rec.connect(context.destination);
+  player.output = rec;
+  window.clicks = []; window.astray = [];
+  rec.port.onmessage = e => {
+    if (e.data[0] !== 0) return;
+    window.clicks.push(e.data[1]);
+    // how far from a click's place the player says it is when this one sounds: what slowing moved in the audio
+    const at = player.positionAt(e.data[1]);
+    window.astray.push((at - Math.round(at * 2) / 2) / player.rate);
+  };
+  window.volumes = {};
+  const set = player.setVolume.bind(player);
+  player.setVolume = (name, v) => { window.volumes[name] = v; set(name, v); };
 }"""
 
 # taps `late` seconds after every click it hears, on the lane of the note that is due
@@ -160,7 +169,7 @@ ROBOT = """late => {
   window.late = late;
   let done = 0;
   const tick = () => {
-    const heard = player._heard();
+    const heard = player.heard;
     while (done < window.clicks.length && heard >= window.clicks[done] + window.late) {
       const after = heard - (window.clicks[done] + window.late);
       done++;
@@ -191,38 +200,30 @@ EYES = """() => {
     const lane = view.notes.indexOf(s);
     if (lane < 0 || Math.abs(y - view.line) < 2 || y > view.line + 60) return;
     const speed = (view.line - view.top) / LEVELS[game.chart.level].look;      // pixels per second
-    const heard = player._heard(), ahead = (view.line - y) / speed;
-    let note = player.time - kept.offset * game.rate + ahead * game.rate;    // the song time this note is for
-    if (game.loop && note >= game.loop.b) note -= game.loop.b - game.loop.a;
-    window.seen.push([heard + ahead, note]);
+    window.seen.push(player.heard + (view.line - y) / speed);
   };
-}"""
-
-# Slowing at the same pitch (song-kit) puts some clicks a little off their place. Per beat: seconds off, in the
-# stretched audio the player really plays.
-STRETCHED = """() => {
-  const t = player._tracks[0], out = {};
-  if (!t.slow) return out;
-  const data = t.slow.getChannelData(0), sr = t.slow.sampleRate;
-  let last = -sr;
-  for (let i = 0; i < data.length; i++) if (Math.abs(data[i]) > 0.25) {
-    if (i - last > sr * 0.2) { const k = Math.round(i / sr * player.rate * 2); out[k] = i / sr - k * 0.5 / player.rate; }
-    last = i;
-  }
-  return out;
 }"""
 
 SCORE = '({perfect: game.perfect, good: game.good, miss: game.miss, stray: game.stray})'
 
 
 def nearest(seen, clicks):
-    """(seconds from the click to the drawn crossing, beat) for every drawing near a click."""
+    """(seconds from the click to the drawn crossing, which click) for every drawing near a click."""
     out = []
-    for t, note in seen:
-        d = min((abs(t - c), t - c) for c in clicks)
-        if d[0] < 0.2:
-            out.append((d[1], round(note * 2)))
+    for t in seen:
+        d, i = min((abs(t - c), i) for i, c in enumerate(clicks))
+        if d < 0.2:
+            out.append((t - clicks[i], i))
     return out
+
+
+def timing(page, since=0):
+    """(worst and mean drawn crossing against the click, worst of the audio itself, worst of the page, drawings)"""
+    got = page.evaluate('({seen: window.seen, clicks: window.clicks, astray: window.astray})')
+    found = nearest(got['seen'], got['clicks'])
+    error = [e for e, _ in found]
+    return (max(map(abs, error)), sum(error) / len(error), max(map(abs, got['astray'][since:])),
+            max(abs(e + got['astray'][i]) for e, i in found), len(error))
 
 
 def ready(p, stub, name='Clicks', level='normal', speed=None, repeat=None):
@@ -249,13 +250,11 @@ def test_notes_cross_the_line_with_the_click_for_a_minute_and_after_a_pause(make
     assert page.evaluate('player.time') == held and not page.evaluate('player.playing')
     page.click('#resume')
     page.wait_for_timeout(33000)
-    got = page.evaluate('({seen: window.seen, clicks: window.clicks})')
     score = page.evaluate(SCORE)
-    error = [e for e, _ in nearest(got['seen'], got['clicks'])]
-    worst = max(abs(e) for e in error)
+    worst, mean, _, _, drawings = timing(page)
     print(f'\n  63 s with one pause: drawn crossing against the click: worst {worst * 1000:.1f} ms, '
-          f'mean {sum(error) / len(error) * 1000:+.1f} ms over {len(error)} drawings; robot {score}')
-    assert len(error) > 2000 and len(got['clicks']) > 110
+          f'mean {mean * 1000:+.1f} ms over {drawings} drawings; robot {score}')
+    assert drawings > 2000 and page.evaluate('window.clicks.length') > 110
     assert worst < 0.010
     assert score['miss'] == 0 and score['good'] == 0 and score['perfect'] > 100
     assert p.errors == []
@@ -272,17 +271,13 @@ def test_a_repeated_part_and_a_slower_speed_keep_time(make, stub, speed):
     page.evaluate(EYES)
     page.evaluate(ROBOT, 0)
     page.wait_for_timeout(int(27000 / speed * 100 / 1.25))
-    got = page.evaluate('({seen: window.seen, clicks: window.clicks, pass: game.pass, rate: player.rate})')
+    got = page.evaluate('({pass: game.pass, rate: player.rate})')
     score = page.evaluate(SCORE)
-    moved = {int(k): v for k, v in page.evaluate(STRETCHED).items()}
-    found = nearest(got['seen'], got['clicks'])
-    error = [e for e, _ in found]
-    worst = max(abs(e) for e in error)
-    own = max(abs(e + moved.get(beat, 0)) for e, beat in found)
+    worst, mean, audio, own, drawings = timing(page)
     print(f'\n  speed {speed}%, part repeated {got["pass"]} times: crossing against the click: worst '
-          f'{worst * 1000:.1f} ms, mean {sum(error) / len(error) * 1000:+.1f} ms; of that the stretched audio itself '
-          f'{max(map(abs, moved.values()), default=0) * 1000:.1f} ms, the page {own * 1000:.1f} ms; robot {score}')
-    assert got['pass'] >= 2 and got['rate'] == speed / 100 and len(error) > 500
+          f'{worst * 1000:.1f} ms, mean {mean * 1000:+.1f} ms; of that the stretched audio itself '
+          f'{audio * 1000:.1f} ms, the page {own * 1000:.1f} ms; robot {score}')
+    assert got['pass'] >= 2 and got['rate'] == speed / 100 and drawings > 500
     # the page keeps the player's clock; slowed at the same pitch, song-kit moves some sounds away from that clock
     assert own < 0.010
     assert worst < (0.010 if speed == 100 else 0.030)
@@ -326,12 +321,63 @@ def test_a_missed_note_ducks_a_stem_and_it_comes_back(make, stub):
     p = make()
     ready(p, stub, level='easy')
     page = p.page
-    gains = 'player._tracks.map(t => +t.gain.gain.value.toFixed(2)).sort()'
+    gains = 'player.names.map(n => window.volumes[n]).sort()'
     assert page.evaluate(gains) == [1, 1]
     page.wait_for_function('game.miss > 0 && game.duck', timeout=15000)
     assert page.evaluate(gains) == [0.1, 1]
     page.click('#pause-btn')
     assert page.evaluate(gains) == [1, 1]
+    assert p.errors == []
+
+
+@pytest.mark.parametrize('size', SIZES)
+def test_slow_speed_pause_going_back_and_starting_again(make, stub, size):
+    p = make(size)
+    ready(p, stub, speed=70)
+    page = p.page
+    page.evaluate(EYES)
+    page.evaluate(ROBOT, 0)
+
+    def stretch_of_play(what, seconds):
+        since = page.evaluate('() => { window.seen = []; return window.clicks.length; }')   # the robot counts on them
+        page.wait_for_timeout(int(seconds * 1000))
+        worst, mean, audio, own, drawings = timing(page, since)
+        score = page.evaluate(SCORE)
+        clicks = page.evaluate('window.clicks.length') - since
+        print(f'\n  {size} 70%, {what}: {clicks} clicks, worst {worst * 1000:.1f} ms (audio {audio * 1000:.1f}, '
+              f'page {own * 1000:.1f}); {score}')
+        assert clicks >= 4 and drawings > 100
+        assert own < 0.010 and worst < 0.030
+        assert score['miss'] == 0 and score['good'] == 0 and score['perfect'] >= 3
+
+    stretch_of_play('from the start', 9)
+
+    # pause in the middle: silence, and the song stays where it was
+    page.click('#pause-btn')
+    held = page.evaluate('player.time')
+    page.wait_for_timeout(300)
+    silent_from = page.evaluate('window.clicks.length')
+    page.wait_for_timeout(2000)
+    assert page.evaluate('window.clicks.length') == silent_from and page.evaluate('player.time') == held
+
+    # resume goes back onto the beat before
+    page.click('#resume')
+    assert page.evaluate('game.from') <= held
+    stretch_of_play('after a pause', 8)
+
+    # going back a long way, paused and started again there as the page does (count-in first)
+    page.evaluate('() => { player.pause(); window.holding = []; for (const n of game.notes) if (n.t >= 3.2) { n.state = 0; n.missed = n.broken = false; }'
+                  ' game.first = game.notes.findIndex(n => n.t >= 3.2); go(3.2); }')
+    assert page.evaluate('player.time') < 3.2
+    stretch_of_play('after going back to 0:03', 8)
+
+    # start again from the pause screen, in the middle of the song
+    page.click('#pause-btn')
+    page.click('#restart')
+    page.wait_for_function('app.screen === "play" && player.playing')
+    assert page.evaluate('player.time') < 0 and page.evaluate(SCORE)['perfect'] == 0
+    stretch_of_play('after start again', 9)
+
     assert p.errors == []
 
 
@@ -353,7 +399,7 @@ def test_the_timing_test_finds_the_delay_and_keeps_it(make, stub):
     page.click('#timing-start')
     page.evaluate("""() => { let i = 0; const tick = () => {
       if (!tapTest.clicks.length) return;
-      const heard = player._heard(), c = tapTest.clicks[i];
+      const heard = player.heard, c = tapTest.clicks[i];
       if (c && heard >= c.at + 0.18) { tapAlong(performance.now() - (heard - c.at - 0.18) * 1000); i++; }
       setTimeout(tick, 3); }; tick(); }""")
     p.shot('timing')
@@ -439,6 +485,97 @@ def test_no_pile_of_candidates_can_break_the_limits(make, stub):
           }}
           return out.slice(0, 6); }}""")
         assert bad == [], (level, bad)
+
+
+# Random charts through the whole chain of each source, with times as a real song has them: many decimals.
+RANDOM = """async ([source, level, runs]) => {
+  let s = 11;
+  const r = () => (s = (s * 48271) % 2147483647) / 2147483647;
+  const out = { bad: 0, first: [], made: 0 };
+  for (let run = 0; run < runs; run++) {
+    const data = { name: `random-${run}`, duration: 60, midi: null, sheet: null, onsets: async () => [] };
+    if (source === 'cue') {
+      const beat = 0.3 + r() * 0.35, beats = [];
+      for (let t = r(); t < 59; t += beat * (0.97 + r() * 0.06)) beats.push(t);
+      data.sheet = { beats, downbeat: (r() * 4) | 0, energy: Array.from({ length: 120 }, () => (r() * 100) | 0),
+        hits: Array.from({ length: 8 }, () => r() * 58).sort((a, b) => a - b),
+        sections: [{ t0: 0, t1: 20, kind: 'intro' }, { t0: 20, t1: 40, kind: 'verse' }, { t0: 40, t1: 60, kind: 'hook' }] };
+    } else {
+      const times = Array.from({ length: 140 }, () => r() * 59);
+      const notes = times.concat(times.filter(() => r() < 0.5));       // many sound at the very same moment
+      if (source === 'midi') {
+        const note = start => ({ start, pitch: 36 + ((r() * 40) | 0), velocity: r(), end: start + (r() < 0.3 ? r() * 3 : 0.1) });
+        data.midi = [{ name: run % 2 ? 'Lead Vocal' : 'Drums', notes: notes.map(note) }, { name: 'Piano', notes: notes.slice(0, 90).map(note) }];
+      } else data.onsets = async () => notes.map(t => ({ t, strength: r(), centre: r() * 200, held: r() < 0.3 ? r() * 3 : 0 }));
+    }
+    const chart = await makeChart(data, level);
+    if (chart.source !== source) continue;
+    out.made++;
+    const bad = (CHECK)([chart, LEVELS[level]]);
+    if (bad.length) { out.bad++; if (out.first.length < 3) out.first.push(`run ${run}: ${bad[0]}`); }
+  }
+  return out;
+}"""
+
+
+@pytest.mark.parametrize('source', ['cue', 'midi', 'audio'])
+def test_random_charts_from_every_source_keep_the_limits(make, stub, source):
+    page = make().page
+    script = RANDOM.replace('(CHECK)', f'({CHECK})')
+    for level in ('easy', 'normal', 'hard'):
+        got = page.evaluate(script, [source, level, 150])
+        print(f"\n  {source} {level}: {got['made']} random charts, {got['bad']} break a limit {got['first']}")
+        assert got['made'] > 100 and got['bad'] == 0, got
+
+
+@pytest.mark.parametrize('name,screen', [('phone', (390, 844)), ('landscape', (844, 390)), ('desktop', (1280, 800))])
+def test_nothing_lies_over_a_note_on_its_way(make, stub, name, screen):
+    p = make('desktop' if name == 'desktop' else 'phone')
+    page = p.page
+    page.set_viewport_size({'width': screen[0], 'height': screen[1]})
+    ready(p, stub, name='Lively', level='hard')
+    # every word, with the box it takes, and the order in which rings and notes are painted
+    page.evaluate("""() => { window.words = []; window.order = [];
+      const write = text, paint = put;
+      text = (s, x, y, size, color, weight) => { write(s, x, y, size, color, weight);
+        const w = ink.measureText(s).width; window.words.push([s, x - w / 2, y - size * 0.4, x + w / 2, y + size * 0.4]); };
+      put = (s, x, y, scale) => { paint(s, x, y, scale);
+        window.order.push(view.notes.includes(s) && Math.abs(y - view.line) > 2 ? 'note' : view.rings.includes(s) && scale > 1.15 ? 'ring' : '-'); };
+      const d = draw; draw = (u, now) => { window.order.push('frame'); d(u, now); }; }""")
+    page.wait_for_timeout(600)
+    if os.environ.get('SHOTS'):
+        page.screenshot(path=f"{os.environ['SHOTS']}/{name}-count.png")
+    page.evaluate(ROBOT, 0)
+    page.wait_for_function('game.combo >= 6 && game.word === "PERFECT" && performance.now() - game.wordAt < 120', timeout=60000)
+    if os.environ.get('SHOTS'):
+        page.screenshot(path=f"{os.environ['SHOTS']}/{name}-playing.png")
+    page.wait_for_timeout(3000)
+    bar, line, width = page.evaluate('[view.bar, view.line, view.W]')
+    words = page.evaluate('window.words')
+    said = {w[0] for w in words}
+    assert 'PERFECT' in said and 'Tap when a shape reaches the line' in said and any(w.endswith(' in a row') for w in said)
+    # no two different words take the same place in one frame
+    frames_of_words = page.evaluate("""() => { const out = []; let now = [];
+      for (const w of window.words) { if (now.some(o => o[0] === w[0])) { out.push(now); now = []; } now.push(w); }
+      return out; }""")
+    clash = [(a[0], b[0]) for f in frames_of_words for i, a in enumerate(f) for b in f[i + 1:]
+             if a[1] < b[3] and b[1] < a[3] and a[2] < b[4] - 1 and b[2] < a[4] - 1
+             and ('Tap when' in a[0] + b[0]) == (a[0].isdigit() and len(a[0]) == 1 or b[0].isdigit() and len(b[0]) == 1)]
+    assert not clash, clash[:3]
+    over = [w for w in words if w[4] > bar + 1 and w[2] < line]
+    assert not over, f'over the notes (bar ends {bar:.0f}, line {line:.0f}): {over[:4]}'
+    assert all(w[1] >= 0 and w[3] <= width for w in words)
+    # words in the bar do not run into each other or the pause button
+    button = page.evaluate("(() => { const r = $('pause-btn').getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; })()")
+    crowd = [w for w in words if w[1] < button[2] and w[3] > button[0] and w[2] < button[3] and w[4] > button[1]]
+    assert not crowd, crowd[:3]
+    score = [w for w in words if w[0].isdigit() and abs((w[1] + w[3]) / 2 - width / 2) < 2]
+    right = [w for w in words if w[0] in ('PERFECT', 'GOOD', 'MISS') or w[0].endswith(' in a row')]
+    assert max(w[3] for w in score) <= min(w[1] for w in right)
+    painted = ' '.join(page.evaluate('window.order')).split('frame')
+    assert any('ring' in f for f in painted)
+    assert not [f for f in painted if 'note' in f and 'ring' in f[f.index('note'):]], 'a ring painted over a note'
+    assert p.errors == []
 
 
 def test_songs_that_cannot_be_played_say_so(make, stub):
