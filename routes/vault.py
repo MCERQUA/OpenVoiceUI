@@ -251,13 +251,15 @@ def _validate_before_save(username: str, cred_id: str, fields: dict):
     None when the credential has no validator, else {verdict, message, checks,
     fields (possibly normalized), record, note}."""
     from services.vault import (get_catalog_credential, read_vault, _has_validator,
-                                _resolved_fields, validate_credential_fields)
+                                _resolved_fields, _gone_shas, validate_credential_fields)
     from services.connectors import validation_record
     cat = get_catalog_credential(cred_id)
     if not cat or not _has_validator(cat):
         return None
-    vault_entry = read_vault(username).get('credentials', {}).get(cred_id, {}) or {}
-    merged = {**_resolved_fields(cat, vault_entry), **fields}
+    vault = read_vault(username)
+    vault_entry = vault.get('credentials', {}).get(cred_id, {}) or {}
+    gone = _gone_shas(vault.get('not_removed', {}).get(cred_id, {}))
+    merged = {**_resolved_fields(cat, vault_entry, gone), **fields}
     v = validate_credential_fields(cred_id, merged) or {}
     fields = dict(fields)
     # Save the URL the check actually used (dashboard link / trailing /rest/v1 removed)

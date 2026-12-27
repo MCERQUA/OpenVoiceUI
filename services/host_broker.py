@@ -248,6 +248,19 @@ def report_key_not_active(tenant: str, cred_id: str, consumers: list) -> bool:
     return True
 
 
+def report_key_not_removed(tenant: str, cred_id: str, consumers: list) -> bool:
+    """Ask the host to take a removed key out of where `consumers` load it: the catalog id and those names, never a
+    value. True only when the broker answers that the host has it; a broker without this route answers no."""
+    if not tenant_token(tenant):
+        return False
+    try:
+        _post(tenant, f"/key-not-removed/{tenant}", {"id": cred_id, "consumers": consumers}, timeout=10)
+    except Exception as exc:        # the key is out of the vault; telling must never fail the removal
+        logger.warning("[host-broker] host NOT told about a removed key (%s): %s", cred_id, exc)
+        return False
+    return True
+
+
 def queue_mesh_task_legacy(tenant: str, to: str, subject: str, body: str) -> bool:
     """Legacy (docker exec) twin of queue_mesh_task; same rules as queue_vision_task_legacy."""
     return queue_vision_task_legacy(tenant, subject, body, to=to)
