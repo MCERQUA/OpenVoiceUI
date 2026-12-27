@@ -27,6 +27,8 @@ GET /hub/<path>          a static file of the vendored app (its scripts and styl
 POST /hub/client-log     authenticated, size-capped, PII-scrubbed client error log (server log only, 204)
 GET  /hub/appearance     the signed-in person's light / dark choice {theme, saved}
 POST /hub/appearance     save it: {"theme": "system" | "light" | "dark"} and nothing else
+GET  /hub/hotkey         the signed-in person's push-to-talk hotkey {hotkey, saved}
+POST /hub/hotkey         save it: {"hotkey": null | {"type", "code", "label"}} and nothing else
 GET /shared/jamdash.css  stamped JamDash design tokens stylesheet served same-origin (public static CSS, zero tenant data)
 """
 from __future__ import annotations
@@ -66,6 +68,7 @@ _SEGMENT = re.compile(r'^[A-Za-z0-9_][A-Za-z0-9_.-]{0,100}$')
 _REFUSED_TOP = ('data',)          # the fixture folder: never served on a business's host
 
 _APPEARANCE_MAX_BYTES = 256
+_HOTKEY_MAX_BYTES = 512
 _CLIENT_LOG_MAX_BYTES = 2048
 _CLIENT_LOG_KINDS = frozenset({'shape', 'unreachable', 'render_error', 'error', 'http', 'timeout'})
 _CLIENT_LOG_KEY_RE = re.compile(r'^[A-Za-z0-9._:-]{1,64}$')
@@ -314,6 +317,34 @@ def hub_appearance_save():
         logger.warning('hub: appearance not saved (%s)', type(exc).__name__)
         return _no_store(jsonify({'error': 'Not saved', 'code': 'not_saved'})), 503
     return _no_store(jsonify({'theme': body['theme'], 'saved': True}))
+
+
+@hub_bp.get('/hub/hotkey')
+def hub_hotkey():
+    person, refused = _appearance_person()
+    if refused is not None:
+        return refused
+    hotkey, saved = appearance.read_hotkey(person)
+    return _no_store(jsonify({'hotkey': hotkey, 'saved': saved}))
+
+
+@hub_bp.post('/hub/hotkey')
+def hub_hotkey_save():
+    person, refused = _appearance_person()
+    if refused is not None:
+        return refused
+    if (request.content_length or 0) > _HOTKEY_MAX_BYTES:
+        return _no_store(jsonify({'error': 'Payload too large', 'code': 'payload_too_large'})), 413
+    body = request.get_json(silent=True)           # application/json only
+    if (not isinstance(body, dict) or set(body) != {'hotkey'}
+            or (body['hotkey'] is not None and not appearance.valid_hotkey(body['hotkey']))):
+        return _no_store(jsonify({'error': 'Send only hotkey: null or a key/mouse hotkey', 'code': 'bad_hotkey'})), 400
+    try:
+        appearance.save_hotkey(person, body['hotkey'])
+    except Exception as exc:                       # noqa: BLE001 -- the page keeps the hotkey and says so
+        logger.warning('hub: hotkey not saved (%s)', type(exc).__name__)
+        return _no_store(jsonify({'error': 'Not saved', 'code': 'not_saved'})), 503
+    return _no_store(jsonify({'hotkey': body['hotkey'], 'saved': True}))
 
 
 @hub_bp.get('/hub/<path:rel>')
