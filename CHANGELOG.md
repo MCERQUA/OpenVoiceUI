@@ -9,7 +9,8 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 - Voice: an agent can put the open app to sleep (wake-word mode) and wake it, without a turn that started in the app:
   `[SLEEP]` and `[WAKE]`. An outside command never opens a microphone that was switched off: `[WAKE]` works only out of
-  wake-word mode. A heard wake word no longer hangs up a call that began during the camera check.
+  wake-word mode. A heard wake word no longer hangs up a call that began during the camera check. The answer to `[SLEEP]`
+  waits until the wake word has really started.
 - Music (Suno): new actions for extending your own audio, mashups, cover pictures, recovering audio links, removing effects,
   MIDI, speech and a new voice check phrase, and `song_kit`, one answer with everything saved for a song. All stems of a
   split are now kept, and so is the second take of each generation. The new actions are not yet run against the real API.

@@ -401,6 +401,22 @@ test('what changes during the camera check counts: switched off stays off, an op
     assert.strictEqual(a.log.filter((l) => l === 'microphone open').length, 1);
 });
 
+test('a call that began during the camera check is reported as open, also when the face is unknown', async () => {
+    const a = app({ camAuth: true, face: { name: 'unknown', confidence: 90 } });
+    a.window.during = () => { a.cm._voiceActive = true; };
+    assert.deepStrictEqual(await a.run('[WAKE]'), { ok: true, note: 'awake, the conversation is open', why: '' });
+    assert.ok(a.open() && !a.log.includes('call ended'), a.log.join());
+});
+
+test('SLEEP does not say asleep while the wake word is still waiting for the microphone', async () => {
+    const a = app({ ear: false, call: true });
+    a.detector.start = () => { a.detector.isListening = true; return new Promise(() => {}); };
+    const r = await a.run('[SLEEP]');
+    assert.strictEqual(r.ok, false);
+    assert.match(r.why, /conversation ended, but the wake word has not started yet/);
+    assert.ok(!a.open());
+});
+
 test('WAKE says what happened, not what was asked', async () => {
     assert.strictEqual((await app({ micFails: true }).run('[WAKE]')).why, 'the conversation did not open');
     const a = app();
