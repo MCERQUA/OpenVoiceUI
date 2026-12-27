@@ -7,6 +7,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Sing-along: on short and lying-down phones the controls, song title and timing label no longer lie on the words; a long line gets smaller letters.
+- Sing-along: ordered word timing no longer throws away timing a person pasted or shifted. A copy is kept, and "My timing" switches back to it.
+- Sing-along: a song with saved lyric lines but no word timing now gets its "Word timing" button.
 - New page: DJ booth (`[CANVAS:dj-booth]`). Two decks with EQ, filter, crossfader and a limiter; tempo and one-tap
   sync; waveforms with beats and parts; loops and jumps; voice or music off per deck when stems are saved (ordering them
   shows the credits before the click); auto mix, which blends into the next song and can keep going; four sound pads.
