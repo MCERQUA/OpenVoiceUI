@@ -101,6 +101,10 @@
       "type": "string",
       "label": "The post this one was copied from (reuse / repost / remix)"
     },
+    "ai_answers": {
+      "type": "object",
+      "label": "AI answers filled in later, per picture (its file or address): ai_real, ai_source, ai_by"
+    },
     "released_at": {
       "type": "datetime",
       "label": "Sent to Postiz by a person (final click)"
