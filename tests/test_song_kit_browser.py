@@ -58,6 +58,9 @@ class Stub:
         tone(folder / 'mix.mp3', True, True)
         tone(folder / 'vocal.mp3', True, False)
         tone(folder / 'instrumental.mp3', False, True)
+        for name, expr in (('sine', '0.5*sin(2*PI*440*t)'), ('noise', 'random(0)*0.6-0.3')):
+            subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', f"aevalsrc='{expr}':s=48000:d={SECONDS}",
+                            str(folder / f'{name}.wav')], check=True)
         self.reset()
 
     def reset(self):
@@ -197,18 +200,20 @@ def blank(browser, stub):
 # ── where the sound really is ───────────────────────────────────────────────
 
 OFFLINE = """async keepPitch => {
-  const sr = 48000, off = new OfflineAudioContext(2, sr * 40, sr);
-  const player = new SongKit.Player({ context: off });
+  const sr = 48000, told = [];
+  const acts = {
+    5: p => p.seek(20),
+    10: p => p.setRate(0.7, { keepPitch }),
+    20: p => p.setRate(1, { keepPitch }),
+    25: p => p.setLoop(40, 42),
+  };
+  const { player, run } = await offline(40, async (p, now, t) => {
+    if ([3, 7, 15, 22, 24, 30, 36].includes(t)) told.push([now, p.time]);
+    if (acts[t]) await acts[t](p);
+  });
   await player.load({ vocal: '/stems/vocal.mp3', instrumental: '/stems/instrumental.mp3' });
   player.play();
-  const told = [];
-  const at = (t, fn) => off.suspend(t).then(async () => { await fn(); off.resume(); });
-  for (const t of [3, 7, 15, 22, 24, 30, 36]) at(t, () => told.push([off.currentTime, player.time]));
-  at(5, () => player.seek(20));
-  at(10, () => player.setRate(0.7, { keepPitch }));
-  at(20, () => player.setRate(1, { keepPitch }));
-  at(25, () => player.setLoop(40, 42));
-  const sound = await off.startRendering();
+  const sound = await run();
   return [told, ...[0, 1].map(ch => {
     const data = sound.getChannelData(ch), found = [];
     let last = -sr;
@@ -262,6 +267,7 @@ def expected_clicks(keep_pitch):
 @pytest.mark.parametrize('keep_pitch', [False, True], ids=['varispeed', 'same-pitch'])
 def test_stems_stay_together_and_where_the_clock_says(browser, stub, keep_pitch):
     page = blank(browser, stub)
+    page.evaluate(HELP)
     told, left, right = page.evaluate(OFFLINE, keep_pitch)
     clock = max(abs(song - song_time(plan(keep_pitch), t)) for t, song in told)
     page.close()
@@ -322,6 +328,320 @@ def test_a_minute_of_real_play(browser, stub):
     assert apart < 0.001
     assert drift < 0.004                    # one audio block is 2.7 ms
     assert len(got['calls']) >= 118 and max(own) < 0.03 and max(heard) < 0.05
+
+
+# ── slowed with the same pitch: made in pieces ──────────────────────────────
+
+# renders offline, stopping eight times a second so the player's timers can run
+HELP = """() => {
+window.offline = async (seconds, ops, step = 0.125) => {
+  const off = new OfflineAudioContext(2, 48000 * seconds, 48000), resume = off.resume.bind(off);
+  off.resume = () => Promise.resolve();               // only this loop lets the rendering go on
+  const player = new SongKit.Player({ context: off }), chunks = [], schedule = player._schedule;
+  player._schedule = function (chunk) {
+    chunks.push({ from: this._at + chunk.m / 48000, to: this._at + (chunk.m + chunk.n) / 48000 });
+    schedule.call(this, chunk);
+  };
+  const run = async () => {
+    for (let t = step; t < seconds; t += step) {
+      off.suspend(t).then(async () => {
+        await ops(player, off.currentTime, t);
+        await new Promise(r => setTimeout(r, 25));
+        resume();
+      });
+    }
+    return off.startRendering();
+  };
+  return { off, player, chunks, run };
+};
+}"""
+JOINS = """async url => {
+  const sr = 48000, { off, player, chunks, run } = await offline(40, () => {});
+  await player.load({ vocal: url });
+  await player.setRate(0.8, { keepPitch: true });
+  player.play();
+  const sound = (await run()).getChannelData(0);
+  const source = await off.decodeAudioData(await (await fetch(url)).arrayBuffer());
+  const channels = [...Array(source.numberOfChannels).keys()].map(c => source.getChannelData(c));
+  const [whole] = await SongKit.stretch(channels, 0.8);
+  const first = Math.round(chunks[0].from * sr);
+  let differs = 0;
+  for (let i = first; i < sound.length; i++) differs = Math.max(differs, Math.abs(sound[i] - whole[i - first]));
+  const borders = chunks.slice(1).map(c => Math.round(c.from * sr)).filter(b => b < sound.length - sr);
+  const level = at => { let e = 0; for (let i = at - 2048; i < at + 2048; i++) e += sound[i] ** 2; return 10 * Math.log10(e / 4096 + 1e-12); };
+  const near = new Set(borders.flatMap(b => Array.from({ length: 129 }, (_, i) => b - 64 + i)));
+  let atBorder = 0, elsewhere = 0;
+  for (let i = first + 1; i < sound.length; i++) {
+    const jump = Math.abs(sound[i] - sound[i - 1]);
+    if (near.has(i)) atBorder = Math.max(atBorder, jump); else elsewhere = Math.max(elsewhere, jump);
+  }
+  const middles = borders.map(b => level(b + sr / 2));
+  const mean = middles.reduce((a, b) => a + b, 0) / middles.length;
+  return { borders: borders.length, differs, atBorder, elsewhere, off: Math.max(...borders.map(b => Math.abs(level(b) - mean))),
+    spread: Math.max(...middles.map(m => Math.abs(m - mean))) };
+}"""
+
+
+@pytest.mark.parametrize('signal', ['vocal.mp3', 'sine.wav', 'noise.wav'])
+def test_the_pieces_join_without_a_mark(browser, stub, signal):
+    page = blank(browser, stub)
+    page.evaluate(HELP)
+    got = page.evaluate(JOINS, f'/stems/{signal}')
+    page.close()
+    print(f"\n  {signal}: {got['borders']} joins; differs from the whole song slowed at once by {got['differs']:.1e}; "
+          f"level at a join {got['off']:.2f} dB off (mid-piece {got['spread']:.2f}); largest sample step at a join "
+          f"{got['atBorder']:.3f}, elsewhere {got['elsewhere']:.3f}")
+    assert got['borders'] >= 18
+    assert got['differs'] < 1e-6
+    assert got['atBorder'] <= got['elsewhere'] * 1.001
+    if signal != 'vocal.mp3':                                  # a click track is silence between clicks
+        assert got['off'] < 1
+
+
+LOOPS = """async () => {
+  const sr = 48000, ended = [], acts = {
+    6: p => p.seek(30),
+    12: p => p.setLoop(33, 34),                        // shorter than a piece
+    18: p => p.setLoop(33, 40),                        // longer than a piece
+    30: p => p.setLoop(null),
+    36: p => p.setRate(0.7, { keepPitch: true }),
+    42: p => p.pause(), 43: p => p.play(),
+    50: p => p.seek(70),                               // runs into the end
+  };
+  const { player, run } = await offline(64, async (p, now, t) => {
+    if (acts[t]) await acts[t](p);
+  });
+  await player.load({ vocal: '/stems/vocal.mp3', instrumental: '/stems/instrumental.mp3' });
+  await player.setRate(0.8, { keepPitch: true });
+  player.onended = () => ended.push([player.time, player.playing]);
+  player.play();
+  // what the player says, asked between the acts
+  const ask = [], say = player._pump.bind(player);
+  player._pump = () => { say(); if (player.playing) ask.push([player.context.currentTime, player.time, player.rate, player.loop]); };
+  const sound = await run();
+  const clicks = [0, 1].map(ch => {
+    const data = sound.getChannelData(ch), found = [];
+    let last = -sr;
+    for (let i = 0; i < data.length; i++) if (Math.abs(data[i]) > 0.25) { if (i - last > sr * 0.2) found.push(i); last = i; }
+    return found;
+  });
+  return { clicks, ask, ended, held: player._chunks.length };
+}"""
+ACTS = (6, 12, 18, 30, 36, 42, 43, 50)
+
+
+def test_slowed_stems_through_loops_seeks_and_the_end(browser, stub):
+    page = blank(browser, stub)
+    page.evaluate(HELP)
+    got = page.evaluate(LOOPS)
+    page.close()
+    left, right = got['clicks']
+    assert len(left) == len(right) and len(left) > 80
+    apart = max(abs(a - b) for a, b in zip(left, right))
+    errors = []
+    for sample in left:
+        t = sample / 48000
+        near = [a for a in got['ask'] if t - 0.6 < a[0] <= t and not any(a[0] - 0.1 <= x <= t + 0.1 for x in ACTS)]
+        if not near:
+            continue
+        at, pos, rate, loop = near[-1]
+        pos += (t - at) * rate
+        if loop and pos >= loop['b'] - 0.02:
+            pos = loop['a'] + (pos - loop['a']) % (loop['b'] - loop['a'])
+        errors.append(abs(pos - round(pos * 2) / 2))
+    gaps = [(b - a) / 48000 for a, b in zip(left, left[1:]) if not any(a / 48000 - 1 <= x <= b / 48000 for x in ACTS)]
+    print(f'\n  slowed, 60 s with loops and seeks: offset between stems {apart} samples over {len(left)} clicks; '
+          f'click against player.time worst {max(errors) * 1000:.1f} ms ({len(errors)} checked); '
+          f'click spacing {min(gaps):.3f} to {max(gaps):.3f} s')
+    assert apart == 0
+    assert len(errors) > 60 and max(errors) < 0.016
+    assert 0.55 < min(gaps) and max(gaps) < 0.74
+    assert got['ended'] == [[75, False]] and got['held'] == 0
+    assert 56 < left[-1] / 48000 < 57.2, 'silent once the song is over'
+
+
+LIVE_SLOW = """async ({ late }) => {
+  const context = new AudioContext();
+  await context.audioWorklet.addModule('/rec.js');
+  const recorder = new AudioWorkletNode(context, 'clicks', { channelCount: 2, channelCountMode: 'explicit', outputChannelCount: [2] });
+  recorder.connect(context.destination);
+  const clicks = [[], []];
+  recorder.port.onmessage = e => clicks[e.data[0]].push(e.data[1]);
+  const player = new SongKit.Player({ context, output: recorder }), sr = context.sampleRate;
+  await player.load({ vocal: '/stems/vocal.mp3', instrumental: '/stems/instrumental.mp3' });
+  await context.resume();
+  const chunks = [], schedule = player._schedule, render = player._render;
+  player._schedule = function (chunk) {
+    chunks.push({ at: this._at, pos: this._pos, rate: this._rate, from: this._at + chunk.m / sr, to: this._at + (chunk.m + chunk.n) / sr });
+    schedule.call(this, chunk);
+  };
+  for (const name of ['_stop', '_replan']) {       // what was scheduled and then taken back says nothing
+    const real = player[name];
+    player[name] = function (...args) {
+      for (const c of chunks) c.to = Math.min(c.to, context.currentTime + 0.03);
+      return real.apply(this, args);
+    };
+  }
+  let slowPieces = 0;
+  player._render = function (seconds) {             // a phone that needs longer for a piece than the piece lasts
+    const chunk = render.call(this, seconds);
+    if (slowPieces > 0 && seconds > 1) { slowPieces--; const until = performance.now() + 2700; while (performance.now() < until); }
+    return chunk;
+  };
+  const wait = s => new Promise(r => setTimeout(r, s * 1000));
+  const took = async fn => { const a = performance.now(); await fn(); return performance.now() - a; };
+  player.play(); await wait(1);
+  slowPieces = late;
+  const rateMs = await took(() => player.setRate(0.8, { keepPitch: true }));
+  const times = [];
+  const watch = setInterval(() => times.push(player.time), 50);
+  await wait(late ? 12 : 4);
+  clearInterval(watch);
+  const seekMs = await took(() => player.seek(20)); await wait(3);
+  player.setLoop(22, 24); await wait(4);
+  player.setLoop(null); await wait(2);
+  player.pause(); await wait(0.3); player.play(); await wait(2);
+  const heardUntil = context.currentTime - 0.2;
+  player.pause();
+  return { clicks, chunks, times, rateMs, seekMs, heardUntil };
+}"""
+
+
+def judge(got):
+    """Every slowed click against the piece it came from; how often a piece did not follow the one before."""
+    left, right = got['clicks']
+    assert len(left) == len(right)
+    apart = max(abs(a - b) for a, b in zip(left, right))
+    errors = []
+    for t in left:
+        inside = [c for c in got['chunks'] if c['from'] + 0.03 <= t < c['to'] - 0.03]
+        if inside and t < got['heardUntil']:
+            c = inside[-1]
+            pos = c['pos'] + (t - c['at']) * c['rate']
+            if 21.9 < pos < 24.1 or pos >= 24:                  # in or after the loop: the same beats round again
+                pos = pos % 0.5
+                errors.append(min(pos, 0.5 - pos))
+            else:
+                errors.append(abs(pos - round(pos * 2) / 2))
+    back = [a - b for a, b in zip(got['times'], got['times'][1:])]
+    return apart, errors, max(back + [0])
+
+
+def test_a_piece_that_is_not_ready_waits_and_the_clock_stays_true(browser, stub):
+    page = blank(browser, stub)
+    got = page.evaluate(LIVE_SLOW, {'late': 3})
+    page.close()
+    apart, errors, back = judge(got)
+    holes = [b['from'] - a['to'] for a, b in zip(got['chunks'], got['chunks'][1:]) if 0.001 < b['from'] - a['to'] < 3]
+    print(f'\n  late pieces: {len(holes)} waits up to {max(holes):.2f} s; offset between stems {apart * 1000:.2f} ms; '
+          f'click against the clock worst {max(errors) * 1000:.1f} ms ({len(errors)}); largest step back of the clock {back * 1000:.1f} ms')
+    assert len(holes) >= 2 and apart == 0
+    assert len(errors) > 10 and max(errors) < 0.025
+    assert back < 0.005
+
+
+def test_slowed_on_a_cpu_six_times_slower(browser, stub):
+    page = blank(browser, stub)
+    page.context.new_cdp_session(page).send('Emulation.setCPUThrottlingRate', {'rate': 6})
+    got = page.evaluate(LIVE_SLOW, {'late': 0})
+    page.close()
+    apart, errors, back = judge(got)
+    print(f'\n  CPU 6x slower: setRate {got["rateMs"]:.0f} ms, seek {got["seekMs"]:.0f} ms; offset between stems '
+          f'{apart * 1000:.2f} ms; click against the clock worst {max(errors) * 1000:.1f} ms ({len(errors)})')
+    assert apart == 0 and len(errors) > 10 and max(errors) < 0.025 and back < 0.005
+    assert got['rateMs'] < 600
+
+
+# ── the names pages use ─────────────────────────────────────────────────────
+
+BRAKE = """async ({ rate, keepPitch, loop }) => {
+  const sr = 48000, done = [];
+  let from, length = 1.2, ahead, after;
+  const { player, run } = await offline(10, async (p, now, t) => {
+    if (t === 3) ahead = [p.positionAt(now + 1), p.positionAt(now)];
+    if (t === 4) after = p.positionAt(now);
+    if (t === 5.5) { from = [now, p.positionAt(Math.ceil((now + 0.06) * sr) / sr)]; p.brake(length).then(() => done.push(p.time)); }
+  });
+  await player.load({ vocal: '/stems/vocal.mp3', instrumental: '/stems/instrumental.mp3' });
+  await player.setRate(rate, { keepPitch });
+  if (loop) player.setLoop(...loop);
+  player.play();
+  const sound = (await run()).getChannelData(0), clicks = [];
+  let last = -sr;
+  for (let i = 0; i < sound.length; i++) if (Math.abs(sound[i]) > 0.25) { if (i - last > sr * 0.2) clicks.push(i / sr); last = i; }
+  return { from, clicks, ahead, after, done, time: player.time, playing: player.playing,
+    loud: sound.slice(Math.ceil((from[0] + 1.3) * sr)).reduce((m, v) => Math.max(m, Math.abs(v)), 0) };
+}"""
+
+
+@pytest.mark.parametrize('rate,keep_pitch,loop', [
+    (1.0, False, None), (0.8, False, None), (0.8, True, None), (0.8, True, [2, 4.5]), (1.0, False, [2, 4.5])],
+    ids=['full-speed', 'varispeed', 'slowed', 'slowed-loop', 'loop'])
+def test_brake_stops_like_a_record_and_the_clock_knows_where(browser, stub, rate, keep_pitch, loop):
+    page = blank(browser, stub)
+    page.evaluate(HELP)
+    got = page.evaluate(BRAKE, {'rate': rate, 'keepPitch': keep_pitch, 'loop': loop})
+    page.close()
+    wrap = lambda p: loop[0] + (p - loop[0]) % (loop[1] - loop[0]) if loop and p >= loop[1] else p
+    start, song = got['from'][0] + 0.06, got['from'][1]
+    stop = wrap(song + rate * 0.6)
+    # during the braking the song has run rate * (t - t * t / 2.4) seconds after t seconds
+    errors = []
+    for click in [c for c in got['clicks'] if start < c < start + 1.2]:
+        t = click - start
+        pos = wrap(song + rate * (t - t * t / 2.4))
+        errors.append(abs(pos - round(pos * 2) / 2))
+    print(f"\n  brake at speed {rate}: stopped at {got['time']:.3f} s (expected {stop:.3f}), {len(errors)} click(s) while "
+          f"braking, worst {max(errors, default=0) * 1000:.1f} ms")
+    assert not got['playing'] and got['done'] == [got['time']]
+    assert abs(got['time'] - stop) < 0.005
+    assert got['loud'] < 0.01, 'silent once stopped'
+    assert errors and max(errors) < (0.02 if keep_pitch else 0.006)
+    assert abs(got['ahead'][0] - got['after']) < 0.001, 'positionAt a second ahead is where the song then is'
+
+
+NAMES = """async () => {
+  const peaks = [], out = {};
+  let other;
+  const { off, player, run } = await offline(6, async (p, now, t) => {
+    if (t === 1) { out.atHeard = [p.positionAt(p.heard), p.time, now - p.heard]; }
+    if (t === 2) { other = p.context.createGain(); other.gain.value = 0.5; other.connect(p.context.destination); p.output = other; out.output = p.output === other; }
+    if (t === 4) { p.pause(); p.seek(10); p.play({ lead: 0.7 }); out.at = now; }
+  });
+  out.first = player.output === off.destination;
+  await player.load({ vocal: '/stems/vocal.mp3', instrumental: '/stems/instrumental.mp3' });
+  out.names = player.names;
+  out.buffers = Object.entries(player.buffers).map(([n, b]) => [n, b.constructor.name, Math.round(b.duration), b === player._tracks.find(t => t.name === n).buffer]);
+  player.play();
+  const sound = (await run()).getChannelData(0);
+  const peak = (a, b) => sound.slice(a * 48000, b * 48000).reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+  out.peaks = [peak(0, 2), peak(2.1, 4)];
+  out.firstAfter = sound.findIndex((v, i) => i > (out.at + 0.01) * 48000 && Math.abs(v) > 0.1) / 48000;
+  out.lead = player._lead;
+  out.old = [typeof player._position, typeof player._heard, typeof player._volumes, player._sources.length, player._out.constructor.name, player._tracks.length];
+  player.unload();
+  out.gone = [player.names, Object.keys(player.buffers)];
+  return out;
+}"""
+
+
+@pytest.mark.parametrize('lead', [0.7])
+def test_the_public_names(browser, stub, lead):
+    page = blank(browser, stub)
+    page.evaluate(HELP)
+    got = page.evaluate(NAMES)
+    page.close()
+    assert got['names'] == ['vocal', 'instrumental']
+    assert got['buffers'] == [['vocal', 'AudioBuffer', 75, True], ['instrumental', 'AudioBuffer', 75, True]]
+    assert got['gone'] == [[], []]
+    assert got['first'] and got['output']
+    assert abs(got['peaks'][1] / got['peaks'][0] - 0.5) < 0.05, 'the sound goes through the new node'
+    at_heard, now, latency = got['atHeard']
+    assert at_heard == now and 0 <= latency < 0.1
+    # song time 10 is on a beat: the click there is the first sound of the new start
+    assert abs(got['firstAfter'] - (got['at'] + lead)) < 0.005, got
+    assert got['lead'] == 0.05, 'the lead was for one start'
+    assert got['old'] == ['function', 'function', 'object', 2, 'GainNode', 2]
 
 
 # ── the page ────────────────────────────────────────────────────────────────
@@ -391,7 +711,7 @@ def test_saved_stems_voice_speed_lines(browser, stub, size):
 
     page.click('#btn-practice')
     page.fill('#speed', '70')
-    page.wait_for_function('stems.rate === 0.7 && stems._tracks.every(t => t.slow)')
+    page.wait_for_function('stems.rate === 0.7 && stems._chunks.length > 0')
     assert page.evaluate(SMALL) == []
     page.wait_for_timeout(400)
     s.shot('practice')
