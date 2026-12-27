@@ -401,8 +401,8 @@ def test_the_pieces_join_without_a_mark(browser, stub, signal):
 LOOPS = """async () => {
   const sr = 48000, ended = [], acts = {
     6: p => p.seek(30),
-    12: p => p.setLoop(33, 34),                        // shorter than a piece
-    18: p => p.setLoop(33, 40),                        // longer than a piece
+    12: p => p.setLoop(33.2, 34.4),                    // shorter than a piece; not a whole number of beats
+    18: p => p.setLoop(33.2, 40.4),                    // longer than a piece
     30: p => p.setLoop(null),
     36: p => p.setRate(0.7, { keepPitch: true }),
     42: p => p.pause(), 43: p => p.play(),
@@ -417,7 +417,12 @@ LOOPS = """async () => {
   player.play();
   // what the player says, asked between the acts
   const ask = [], say = player._pump.bind(player);
-  player._pump = () => { say(); if (player.playing) ask.push([player.context.currentTime, player.time, player.rate, player.loop]); };
+  let most = 0;                                      // seconds of slowed sound held at once
+  player._pump = () => {
+    say();
+    most = Math.max(most, player._chunks.reduce((a, c) => a + c.sources[0].buffer.duration, 0));
+    if (player.playing) ask.push([player.context.currentTime, player.time, player.rate, player.loop]);
+  };
   const sound = await run();
   const clicks = [0, 1].map(ch => {
     const data = sound.getChannelData(ch), found = [];
@@ -425,7 +430,7 @@ LOOPS = """async () => {
     for (let i = 0; i < data.length; i++) if (Math.abs(data[i]) > 0.25) { if (i - last > sr * 0.2) found.push(i); last = i; }
     return found;
   });
-  return { clicks, ask, ended, held: player._chunks.length };
+  return { clicks, ask, ended, most, held: player._chunks.length };
 }"""
 ACTS = (6, 12, 18, 30, 36, 42, 43, 50)
 
@@ -436,7 +441,7 @@ def test_slowed_stems_through_loops_seeks_and_the_end(browser, stub):
     got = page.evaluate(LOOPS)
     page.close()
     left, right = got['clicks']
-    assert len(left) == len(right) and len(left) > 80
+    assert len(left) == len(right) and len(left) > 70
     apart = max(abs(a - b) for a, b in zip(left, right))
     errors = []
     for sample in left:
@@ -455,9 +460,10 @@ def test_slowed_stems_through_loops_seeks_and_the_end(browser, stub):
           f'click spacing {min(gaps):.3f} to {max(gaps):.3f} s')
     assert apart == 0
     assert len(errors) > 60 and max(errors) < 0.016
-    assert 0.55 < min(gaps) and max(gaps) < 0.74
+    assert 0.3 < min(gaps) and max(gaps) < 0.9
     assert got['ended'] == [[75, False]] and got['held'] == 0
     assert 56 < left[-1] / 48000 < 57.2, 'silent once the song is over'
+    assert 18 < got['most'] < 25, 'seconds of slowed sound held at once'
 
 
 LIVE_SLOW = """async ({ late }) => {
@@ -642,6 +648,37 @@ def test_the_public_names(browser, stub, lead):
     assert abs(got['firstAfter'] - (got['at'] + lead)) < 0.005, got
     assert got['lead'] == 0.05, 'the lead was for one start'
     assert got['old'] == ['function', 'function', 'object', 2, 'GainNode', 2]
+
+
+CUT_SHORT = """async keepPitch => {
+  const ended = [], done = [], out = {};
+  const { player, run } = await offline(8, async (p, now, t) => {
+    if (t === 1) p.brake(2).then(() => done.push('paused'));
+    if (t === 1.5) { p.pause(); out.paused = [p.playing, p.time]; }
+    if (t === 2) { p.play(); p.brake(2).then(() => done.push('played')); }
+    if (t === 2.5) { p.play(); out.on = p.playing; }
+    if (t === 4) { p.seek(74.8); p.brake(2).then(() => done.push('ran out')); }
+    if (t === 7) out.end = [p.playing, p.time];
+  });
+  await player.load({ vocal: '/stems/vocal.mp3', instrumental: '/stems/instrumental.mp3' });
+  await player.setRate(0.8, { keepPitch });
+  player.onended = () => ended.push(player.time);
+  player.play();
+  await run();
+  return { ...out, ended, done };
+}"""
+
+
+@pytest.mark.parametrize('keep_pitch', [False, True], ids=['varispeed', 'slowed'])
+def test_braking_cut_short(browser, stub, keep_pitch):
+    page = blank(browser, stub)
+    page.evaluate(HELP)
+    got = page.evaluate(CUT_SHORT, keep_pitch)
+    page.close()
+    assert got['done'] == ['paused', 'played', 'ran out'], got
+    assert got['paused'][0] is False and 0.8 < got['paused'][1] < 1.3
+    assert got['on'] is True
+    assert got['ended'] == [75] and got['end'] == [False, 75]
 
 
 # ── the page ────────────────────────────────────────────────────────────────
