@@ -116,5 +116,45 @@ class LinkBoundaryTests(unittest.TestCase):
             self.assertEqual(privacy.mask_spoken(normal, "Check your password"), normal)
 
 
+class EstimateTests(unittest.TestCase):
+    def test_estimate_text_survives_intact(self):
+        lines = [
+            "OPEN CELL FOAM 6\n1450\nEXTERIOR WALL",
+            "CUSTOMER ESTIMATE 0015550102020\r\nTOTAL",
+            "A FULL LEVEL AND CLOSED 3 AND 5 IN",
+            "6 INCHES OF OPEN CELL",
+            "WALL 1200 ROOF 1600",
+            "OPEN-CELL-FOAM-2-INCHES",
+            "CALL 416-555-0136 FOR 1250 SQUARE FEET AT 3 INCHES",
+            "TOTAL PRICE $4,350.00 PLUS TAX",
+            "MATERIAL 2X4 1200 SQUARE FEET",
+            "KEY\n123456\nCUSTOMER",
+            "A1B2C3D4\r\nE5F6G7H8",
+            "A1B2C3D4\u2028E5F6G7H8",
+        ]
+        for text in lines + ["\n".join(lines)]:
+            with self.subTest(text=text):
+                self.assertEqual(privacy.safe_turn(text), text)
+
+    def test_music_and_design_lists(self):
+        ref = "a57e" * 8
+        for text in ("minor key 123", "MAJOR  KEY 987", "D minor key 1234",
+                     "ID " + ref, "Screen ID: " + ref, "ID " + "17" * 16):
+            self.assertEqual(privacy.safe_turn(text), text)
+        self.assertEqual(privacy.mask_spoken("minor key 123, token 234"),
+                         "minor key 123, token " + privacy.MARK)
+        self.assertEqual(privacy.mask_spoken("ID " + ref + "\n" + ref),
+                         "ID " + ref + "\n" + privacy.MARK)
+
+    def test_credentials_still_masked(self):
+        ref = "a57e" * 8
+        for code in (ref, " ".join(ref), "a57e8b12 491b210a",
+                     "A ONE B TWO C THREE D FOUR E FIVE F SIX G SEVEN H EIGHT",
+                     "ABCD-5678-EFGH-1234"):
+            for prefix in ("", "here is the key "):
+                self.assertEqual(privacy.mask_spoken(prefix + code), prefix + privacy.MARK)
+        self.assertEqual(privacy.mask_spoken("key 123\n456"), "key " + privacy.MARK + "\n456")
+
+
 if __name__ == "__main__":
     unittest.main()

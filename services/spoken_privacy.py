@@ -99,23 +99,32 @@ def _link_value(link):
     return _PARAM.sub(parameter, _AUTH.sub(lambda m: m[1] + MARK + "@", link))
 
 
+_MUSIC = re.compile(r"\b(?:major|minor)\s+$", re.I)
+_DESIGN_ID = re.compile(r"\bid\s*[:#=-]?\s*$", re.I)
+_SEPARATOR = re.compile(r"[-_+/=–—]|\b(?:dash|hyphen|underscore)\b", re.I)
+
+
 def _mixed(text, ids):
     # Only trust an internal JSON id when it also occurs in a filename.
     protected = {m.span(1) for m in _PACKET_ID.finditer(text) if m[1] in ids}
     spans = []
-    start = end = letters = digits = pieces = 0
-    labelled = False
+    start = end = letters = digits = pieces = digit_blocks = 0
+    kind = None
 
     def finish():
-        if not letters or not digits:
+        if not letters or not digits or (start, end) in protected:
             return
-        if not labelled and (letters + digits < 16 or letters < 3):
-            return
-        if labelled and letters + digits < 4:
-            return
-        if not labelled and _POLICY.search(text[max(0, start - 60):start]):
-            return
-        if (start, end) in protected:
+        before = text[max(0, start - 60):start]
+        label = _LABEL.search(before)
+        labelled = label and not _MUSIC.search(before[:label.start()])
+        if not labelled:
+            if letters + digits < 16 or letters < 3 or _POLICY.search(before):
+                return
+            if end - start == 32 and _DESIGN_ID.search(before):
+                return
+            if kind == "joined" and digit_blocks < 2 and digits < 4:
+                return
+        elif letters + digits < 4:
             return
         spans.append((start, end))
 
@@ -124,34 +133,29 @@ def _mixed(text, ids):
         if word.lower() in ("dash", "hyphen", "underscore"):
             continue
         gap = text[end:part.start()]
-        numeric = word.isdigit()
-        mixed = not numeric and not word.isalpha()
         spelled = word.lower() in _DIGIT_WORDS
-        # Ordinary prose breaks the run. Only join all-letter blocks when
-        # they look like a dictated code, not a series of normal words.
-        adjacent_numbers = (
-            2 <= len(word) <= 8 and word.isalpha()
-            and re.match(r"[ -]+[0-9]{3,8}\b", text[part.end():part.end()+12])
-            and (pieces or re.match(
-                r"[ -]+[0-9]{3,8}[ -]+[a-zA-Z]{2,8}[ -]+[0-9]{3,8}\b",
-                text[part.end():part.end()+34],
-            ))
-        )
-        chunk = adjacent_numbers or mixed or numeric or len(word) == 1 or spelled or (
-            word.isupper() and len(word) <= 8 and word not in {"KEY", "SECRET", "TOKEN", "PASSWORD", "API"}
-        )
-        if not chunk or not _JOIN.fullmatch(gap):
+        numeric = word.isdigit()
+        # Spaces join like-shaped pieces only. An uppercase word does not
+        # become a code block just because an estimate is in capitals.
+        if numeric or spelled or len(word) == 1:
+            current = "dictated"
+        elif not word.isalpha():
+            current = "mixed"
+        else:
+            current = "word"
+        linked = bool(pieces and _JOIN.fullmatch(gap))
+        if linked and _SEPARATOR.search(gap):
+            current = "joined"
+        elif not linked or current != kind or current == "word":
             finish()
-            pieces = letters = digits = 0
-        if not chunk:
-            end = part.end()
-            continue
-        if not pieces:
+            pieces = letters = digits = digit_blocks = 0
             start = part.start()
-            labelled = bool(_LABEL.search(text[max(0, start - 60):start]))
+        kind = current
         pieces += 1
         end = part.end()
-        digits += 1 if spelled else sum(c.isdigit() for c in word)
+        count = 1 if spelled else sum(c.isdigit() for c in word)
+        digits += count
+        digit_blocks += int(count > 0)
         letters += 0 if spelled else sum(c.isalpha() for c in word)
     finish()
     out, last = [], 0
@@ -162,9 +166,20 @@ def _mixed(text, ids):
     return "".join(out)
 
 
-def _plain(text, ids):
+def _line(text, ids):
     clean = _mixed(text, ids)
-    return _CUE.sub(lambda m: m.group()[:m.start("value") - m.start()] + MARK, clean)
+
+    def replace(m):
+        if m[0][:3].lower() == "key" and _MUSIC.search(clean[:m.start()]):
+            return m[0]
+        return m[0][:m.start("value") - m.start()] + MARK
+
+    return _CUE.sub(replace, clean)
+
+
+def _plain(text, ids):
+    # Keep line endings byte-for-byte and prevent cues or runs crossing rows.
+    return "".join(_line(line, ids) for line in text.splitlines(keepends=True))
 
 
 def mask_spoken(text: str, previous_answer: str = "") -> str:

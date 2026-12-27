@@ -167,3 +167,36 @@ def test_session_cue_covers_request_before_logging(client, monkeypatch, caplog):
             conv._conversation_inner()
     assert MARK in caplog.text
     assert word not in caplog.text
+
+
+def test_uppercase_estimate_reaches_each_writer_intact(client, tmp_path, monkeypatch):
+    estimate = (
+        'CUSTOMER ESTIMATE 4032\n'
+        'OPEN CELL FOAM 5 INCHES ON WALLS AND 8 INCHES ON ROOF\n'
+        '2640 SQUARE FEET\n'
+        'CALL 202-555-0168 FOR SITE VISIT\n'
+        'TOTAL PRICE $6,360.00\n'
+        'ID ' + '9071' * 8
+    )
+    assert conv._mask_incoming('session_1700000000001_qwe123', estimate) == estimate
+    spoken = conv.clean_for_tts(estimate)
+    assert 'redacted' not in spoken.lower() and '2640' in spoken and 'FOAM' in spoken
+    result = client.post('/api/transcripts/save', json={'text': estimate})
+    assert result.status_code == 200
+    path = tmp_path / result.json['date'] / result.json['filename']
+    assert path.read_text().endswith(estimate + '\n')
+    turn = transcripts.save_conversation_turn(estimate, estimate)
+    data = json.loads((tmp_path / turn.split('/', 1)[1]).read_text())
+    assert data['user'] == data['assistant'] == estimate
+
+    events = tmp_path / 'events.jsonl'
+    db = tmp_path / 'conversation.db'
+    monkeypatch.setattr(conv, 'DB_PATH', db)
+    monkeypatch.setattr(conv, 'BRAIN_EVENTS_PATH', events)
+    with sqlite3.connect(db) as conn:
+        conn.execute('CREATE TABLE conversation_log '
+                     '(session_id, role, message, tts_provider, voice, created_at)')
+        conv.log_conversation('user', estimate)
+        conv._flush_db_writes()
+        assert conn.execute('SELECT message FROM conversation_log').fetchone() == (estimate,)
+    assert json.loads(events.read_text())['message'] == estimate
