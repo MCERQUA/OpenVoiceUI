@@ -5300,7 +5300,10 @@ connectAiradio();
             // data.heard(ok, why), when asked for: once the voice has started, or once it is clear it will not now.
             async _handleProactiveMessage(data) {
                 const rawText = data.text || '';
-                if (!rawText.trim()) return;
+                if (!rawText.trim()) {
+                    data.heard?.(false, 'the message has no words');
+                    return;
+                }
                 console.log('📣 Proactive message from agent:', rawText.substring(0, 120));
                 ActionConsole.addEntry('system', '✅ Background task complete — agent update');
 
@@ -7000,32 +7003,36 @@ connectAiradio();
                 return btoa(bin);
             }
 
-            async _schedulePcmChunk(base64Pcm, sampleRate = 24000) {
+            // piece: when the chunk came, whose push it is and who wants to know whether it was heard.
+            async _schedulePcmChunk(base64Pcm, sampleRate = 24000, piece = { at: Date.now() }) {
                 // Sample-accurate WebAudio scheduling for raw s16le PCM streaming chunks.
                 // Falls back cleanly to buffered WAV playback if AudioContext is unavailable
                 // or errors so audio is never silently dropped.
                 if (!this._audioCtx) {
                     const wavB64 = this._pcmBase64ToWavBase64(base64Pcm, sampleRate);
-                    this.playAudio(wavB64, 'wav');
+                    this.playAudio(wavB64, 'wav', undefined, piece.heard, piece.push);
                     return;
                 }
                 try {
                     if (this._audioCtx.state === 'suspended') {
-                        const since = Date.now();   // resume() can stay unanswered until a touch
-                        try { await this._audioCtx.resume(); } catch (_) {}
-                        if (this._audioCtx.state === 'running' && this._tooOld({ at: since })) {
-                            this._dropPieces([{}], 'old');
+                        try { await this._audioCtx.resume(); } catch (_) {}   // can stay unanswered until a touch
+                        if (this._audioCtx.state === 'running' && this._tooOld(piece)) {
+                            this._dropPieces([piece], 'old');
                             return;
                         }
                     }
                     if (this._audioCtx.state !== 'running') {
                         const wavB64 = this._pcmBase64ToWavBase64(base64Pcm, sampleRate);
-                        this._showAudioBlockedBanner(wavB64, 'wav');
+                        piece.heard?.(false, this._blockedWhy());
+                        this._showAudioBlockedBanner(wavB64, 'wav', piece);
                         return;
                     }
                     const bytes = this._pcmBase64ToBytes(base64Pcm);
                     const numSamples = Math.floor(bytes.byteLength / 2);
-                    if (numSamples === 0) return;
+                    if (numSamples === 0) {
+                        piece.heard?.(false, 'the voice is empty');
+                        return;
+                    }
 
                     const view = new DataView(bytes.buffer, bytes.byteOffset, numSamples * 2);
                     const audioBuffer = this._audioCtx.createBuffer(1, numSamples, sampleRate);
@@ -7065,12 +7072,14 @@ connectAiradio();
                         }
                     };
                     source.start(startAt);
+                    piece.heard?.(true);
                 } catch (err) {
                     console.warn('[ClawdBot] PCM chunk scheduling failed, falling back to WAV:', err);
                     try {
                         const wavB64 = this._pcmBase64ToWavBase64(base64Pcm, sampleRate);
-                        this.playAudio(wavB64, 'wav');
+                        this.playAudio(wavB64, 'wav', undefined, piece.heard, piece.push);
                     } catch (fbErr) {
+                        piece.heard?.(false, 'the voice could not be played');
                         console.error('[ClawdBot] PCM->WAV fallback failed:', fbErr);
                     }
                 }
@@ -7101,7 +7110,7 @@ connectAiradio();
                                 clearTimeout(this._drainTimer);
                                 this._drainTimer = null;
                             }
-                            this._schedulePcmChunk(base64Audio, sampleRate);
+                            this._schedulePcmChunk(base64Audio, sampleRate, { at: Date.now(), heard, push });
                             return;
                         }
                         if (!this._audioCtx) {
@@ -7130,6 +7139,7 @@ connectAiradio();
                     }
                 } catch (error) {
                     console.error('Failed to queue audio:', error);
+                    heard?.(false, 'the voice could not be played');
                 }
             }
 
@@ -7198,10 +7208,10 @@ connectAiradio();
                 const { base64, format, sampleRate, heard } = piece;
                 if (format === 'pcm_s16le') {
                     // Drain any consecutive queued PCM chunks onto the WebAudio schedule
-                    this._schedulePcmChunk(base64, sampleRate || 24000);
+                    this._schedulePcmChunk(base64, sampleRate || 24000, piece);
                     while (this.audioQueue.length > 0 && this.audioQueue[0].format === 'pcm_s16le') {
                         const nextPcm = this.audioQueue.shift();
-                        this._schedulePcmChunk(nextPcm.base64, nextPcm.sampleRate || 24000);
+                        this._schedulePcmChunk(nextPcm.base64, nextPcm.sampleRate || 24000, nextPcm);
                     }
                     return;
                 }
@@ -7269,8 +7279,16 @@ connectAiradio();
                         return;
                     }
                     const mimeType = format === 'mp3' ? 'audio/mpeg' : 'audio/wav';
-                    const audioBlob = this.base64ToBlob(base64, mimeType);
-                    const audioUrl = URL.createObjectURL(audioBlob);
+                    let audioUrl;
+                    try {
+                        audioUrl = URL.createObjectURL(this.base64ToBlob(base64, mimeType));
+                    } catch (err) {              // damaged data: say so and go on with the next piece
+                        console.error('Audio data is damaged:', err);
+                        heard?.(false, 'the voice could not be played');
+                        this._showTTSErrorBanner('Audio playback error for this reply.');
+                        this.playNextAudio();
+                        return;
+                    }
                     const audio = new Audio(audioUrl);
                     audio.crossOrigin = 'anonymous';
 

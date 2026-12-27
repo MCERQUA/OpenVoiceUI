@@ -27,7 +27,7 @@ function method(name) {
   return m ? m[0] : '';        // absent on an app.js without the change
 }
 const METHODS = ['_blockedWhy', '_handleProactiveMessage', 'handleMessage', 'playAudio', 'playNextAudio', 'stopAudio', '_showAudioBlockedBanner',
-  '_playBlockedAudio', '_forgetBlockedAudio', '_tooOld', '_trimPushes', '_dropPieces'].map(method).join('');
+  '_playBlockedAudio', '_forgetBlockedAudio', '_tooOld', '_trimPushes', '_dropPieces', '_schedulePcmChunk', '_pcmBase64ToBytes'].map(method).join('');
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const settle = async () => { for (let i = 0; i < 30; i++) await tick(); };
@@ -79,7 +79,8 @@ function world() {
   const Mode = vm.runInContext(`(class { ${METHODS} })`, ctx);
   const cm = Object.assign(new Mode(), {
     audioQueue: [], isPlaying: false, callbacks: { onSpeaking() {}, onListening() {} },
-    base64ToBlob: (b64) => b64,
+    base64ToBlob: (b64) => { if (b64 === '*damaged*') throw new Error('not base64'); return b64; },
+    _pcmBase64ToWavBase64: (b64) => { if (b64 === '*damaged*') throw new Error('not base64'); return b64; },
     _holding: () => false, _quickEar: () => false, _voiceEnds() {}, _voiceLasts() {},
     _settleAfterReply() {}, _unlockAudio() {},
     config: {}, displayMessage() {}, _pushWakeGuard: () => ({ pause: () => false }),
@@ -228,6 +229,54 @@ async function blockedPair() {
     w.cm.isPlaying = true; await pushed(w, 'a', 'one');
     w.cm.stopAudio();
     same([w.drops, w.lines], [[], []], 'drops');
+  });
+  // Every message that asks gets an answer, also when nothing can be played.
+  const ask = async (w, audio, more = {}) => {
+    w.cm.handleMessage({ type: 'proactive_message', id: 'q', ack: true, text: 'words', audio, ...more });
+    await settle();
+  };
+  const PCM = { audio_format: 'pcm_s16le' };
+  function pcmWorld(state) {                     // a page with an AudioContext, as raw PCM needs one
+    const w = world();
+    w.ctx.atob = atob; w.started = 0;
+    w.cm._audioCtx = {
+      state, currentTime: 0, destination: {}, resume: async () => { if (w.allowed) w.cm._audioCtx.state = 'running'; },
+      createBuffer: (c, n) => ({ duration: 0, getChannelData: () => new Float32Array(n) }),
+      createBufferSource: () => ({ connect() {}, start() { w.started++; } }),
+    };
+    return w;
+  }
+  await check('a push without words is answered', async () => {
+    const w = world();
+    await ask(w, 'one', { text: ' ' });
+    same(w.acks, [{ ok: false, why: 'the message has no words' }], 'answers');
+  });
+  await check('damaged audio is answered and does not stop the next words', async () => {
+    const w = world(); w.allowed = true;
+    await ask(w, '*damaged*'); await ask(w, 'two');
+    same(w.acks.map((a) => a.ok), [false, true], 'answers');
+    same(w.played, ['two'], 'played');
+  });
+  await check('damaged PCM is answered, without and with an AudioContext', async () => {
+    const w = world(); w.allowed = true;
+    await ask(w, '*damaged*', PCM);
+    same(w.acks.map((a) => a.ok), [false], 'without');
+    const v = pcmWorld('running');
+    await ask(v, '*damaged*', PCM);
+    same(v.acks.map((a) => a.ok), [false], 'with');
+  });
+  await check('PCM that starts is answered as heard', async () => {
+    const w = pcmWorld('running');
+    await ask(w, 'AAAAAA==', PCM);
+    same([w.started, w.acks], [1, [{ ok: true }]], 'started, answers');
+  });
+  await check('blocked PCM is answered: it waits, and it keeps its age and its push', async () => {
+    const w = pcmWorld('suspended');
+    await ask(w, 'AAAAAA==', PCM);
+    same(w.acks.length, 1, 'answers');
+    same([w.acks[0].ok, /do not send them again/.test(w.acks[0].why)], [false, true], 'answer');
+    w.now += 11 * MINUTE; await w.touch();
+    same(w.drops, ['q old'], 'told the server');
   });
   process.exit(failed ? 1 : 0);
 })();
