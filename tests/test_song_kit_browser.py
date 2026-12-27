@@ -816,6 +816,33 @@ def test_nothing_is_ordered_without_the_price_and_a_click(browser, stub, size):
     s.context.close()
 
 
+OLD_TIMING = [(source, synced) for source in ('estimated', 'aligned', 'manual', 'lrc') for synced in (False, True)]
+
+
+@pytest.mark.parametrize('source,synced', OLD_TIMING, ids=[f"{a}-{'synced' if b else 'unsynced'}" for a, b in OLD_TIMING])
+def test_bought_words_are_the_ones_on_the_page(browser, stub, source, synced):
+    s = Singer(browser, stub, list(SIZES)[0])
+    page = s.page
+    s.pick('Plain')
+    # timing saved after the page asked for the song: somebody shifted it, or pasted words
+    old = [{'t0': 9, 't1': 10, 'words': [{'w': 'old', 't0': 9, 't1': 10}]}]
+    stub.saved['singalong/lyrics-plain.json'] = {'lines': old, 'source': source, 'offset': 1.5}
+    page.evaluate(f'state.current.has_word_sync = {str(synced).lower()}')
+    s.wake()
+    page.evaluate('SongKit.options.pollMs = 100')
+    page.click('#btn-words')
+    page.wait_for_function("document.getElementById('btn-words').classList.contains('hidden')", timeout=10000)
+    shown = "[state.timingSource, state.lines.map(l => l.words.map(w => w.w).join(' ')).join('/'), state.offset]"
+    want = ['suno', 'bought', 1.5 if source == 'aligned' else 0]
+    assert page.evaluate(shown) == want
+    assert stub.saved['singalong/lyrics-plain.json']['source'] == 'suno'
+    s.pick('Clicks')
+    s.pick('Plain')
+    assert page.evaluate(shown) == want, 'and again when the song is picked anew'
+    assert stub.posts == ['timestamped_lyrics']
+    s.context.close()
+
+
 @pytest.mark.parametrize('size', SIZES)
 def test_songs_with_every_part_missing(browser, stub, size):
     s = Singer(browser, stub, size, reduced_motion='reduce')
