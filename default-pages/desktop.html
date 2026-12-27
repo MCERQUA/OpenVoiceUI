@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026.12.27-clear-of-app-buttons -->
+<!-- openvoiceui-version: 2026.12.27-start-menu-name-from-profile -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -958,6 +958,7 @@ let _manifestTimer = null;
 let wallpaperUrl = null;   // server URL of custom desktop wallpaper
 let savedPageCategories = {}; // { pageId: catId } — persists drag-to-folder assignments across fetchManifest cycles
 let recentPages = []; // most-recently-opened page ids, newest first — Start Menu shows the last 2
+let startMenuUserName = 'You'; // start-menu header name: the active profile's `name` when there is one, 'You' otherwise (see loadProfileName). Server is the source of truth — the page never caches it in localStorage.
 
 // Breakpoint helpers
 function getBreakpoint() {
@@ -2527,6 +2528,24 @@ function toggleStartMenu() {
   startMenuOpen = true;
 }
 
+// Start-menu header name comes from the server (the source of truth), not from
+// a cached copy: GET /api/profiles/active returns the profile object, and its
+// `name` is what the header shows. A profile with no `name` — or an unreadable
+// server — leaves the 'You' default, per host 2026-12-27: the name from the
+// client's own profile, "You" when there is none.
+async function loadProfileName() {
+  try {
+    const resp = await fetch('/api/profiles/active');
+    if (resp.ok) {
+      const data = await resp.json();
+      const name = data?.name?.trim();
+      if (name) startMenuUserName = name;
+    } else {
+      console.warn('[desktop] active profile fetch failed:', resp.status);
+    }
+  } catch(e) { console.warn('[desktop] loadProfileName error:', e); }
+}
+
 /* ── Start Menu category flyouts (real Windows-style nested submenus) ──
    Reuses the existing .ctx-submenu hover-flyout look (see CONTEXT MENU
    section) but appended to #app instead of nested in the row, because
@@ -2647,7 +2666,7 @@ function buildStartMenu() {
 
   let html = '';
   if (isXP) {
-    html += `<div class="sm-header"><div class="sm-avatar" style="background:linear-gradient(135deg,#4a9eff,#1a5276)"></div><div class="sm-user">Mike</div></div>`;
+    html += `<div class="sm-header"><div class="sm-avatar" style="background:linear-gradient(135deg,#4a9eff,#1a5276)"></div><div class="sm-user">${startMenuUserName}</div></div>`;
   }
 
   html += '<div class="sm-body">';
@@ -3728,6 +3747,7 @@ function buildWallpaperSection() {
    INIT
    ══════════════════════════════════════════════════════════════ */
 async function init() {
+  await loadProfileName(); // before loadState: the start-menu header name is the active profile's `name`
   await loadState();
   currentBreakpoint = getBreakpoint();
   await fetchManifest();
