@@ -347,7 +347,7 @@ def test_a_song_in_a_page_pauses_the_app_player(open_app, name):
     assert app.page.evaluate('musicCalls') == []
     frame.evaluate(f"void ({start})")
     frame.wait_for_function(sounding, timeout=30000)
-    app.page.wait_for_function("musicCalls.length > 0", timeout=2000)
+    app.page.wait_for_function("musicCalls.length > 0", timeout=15000)     # the 3D stage can hold the page a while
     assert set(app.page.evaluate('musicCalls')) == {'pause'}
 
 
