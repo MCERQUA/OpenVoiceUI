@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026.12.27-start-menu-welcome -->
+<!-- openvoiceui-version: 2026.12.27-start-menu-own-name -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -2588,6 +2588,15 @@ function hideStartFlyoutNow() {
   clearTimeout(_smFlyoutHideTimer);
 }
 
+/* The signed-in person's own name, the one the app's chat shows. "You" when there is none: no sign-in on this
+   installation, or the page is open by itself. */
+function startMenuName() {
+  try {
+    const user = (window.parent.AuthModule || {}).user;
+    return (user && (user.firstName || user.username)) || 'You';
+  } catch (e) { return 'You'; }
+}
+
 function buildStartMenu() {
   const menu = document.getElementById('start-menu');
   const isXP = currentTheme === 'xp';
@@ -2636,7 +2645,7 @@ function buildStartMenu() {
 
   let html = '';
   if (isXP) {
-    html += `<div class="sm-header"><div class="sm-avatar" style="background:linear-gradient(135deg,#4a9eff,#1a5276)"></div><div class="sm-user">Welcome</div></div>`;
+    html += `<div class="sm-header"><div class="sm-avatar" style="background:linear-gradient(135deg,#4a9eff,#1a5276)"></div><div class="sm-user">${_escHtml(startMenuName())}</div></div>`;
   }
 
   html += '<div class="sm-body">';
