@@ -13,8 +13,10 @@
  * await player.setRate(r, {keepPitch}); setVolume(name, 0..1); player.volume; time; duration; playing; rate; loop
  * player.onended
  * play({lead}): this one start waits `lead` seconds, not the constructor's.
- * await player.brake(seconds): slows to a stop like a record, then paused; time is where it stopped. A seek, loop,
- *   speed change, pause or play during it ends the braking there first.
+ * await player.brake(seconds): slows to a stop like a record, then paused; time is where it stopped. seek, setLoop or
+ *   setRate during it ends the braking there and leaves the song paused, as pause does; play goes on from there.
+ * With keepPitch a start, a seek and each new lap of a loop begin with the song itself from that point, after a fade
+ *   of 1 ms: nothing from before the point is heard.
  * player.positionAt(contextTime): song position at that moment of the audio clock.
  * player.heard: the moment on the audio clock being heard now (output latency taken off); time is the position then.
  * player.names: the loaded tracks; player.buffers: {name: AudioBuffer} as decoded, for reading only.
@@ -185,14 +187,22 @@
   // The slowed song is cut in steps of `hop` output samples, and a step needs only where the one before was cut
   // (`seed`): any stretch of it can be made on its own and joins the next without a mark.
   const HOP = 1024, SEEK = 384;
+  const IN = 48, OUT = 96;          // samples of fade where a run starts and a lap ends, so neither clicks
   const FADE = Float32Array.from({ length: 2 * HOP }, (_, i) => 0.5 - 0.5 * Math.cos(Math.PI * i / HOP));
   let guide = new Float32Array(0);
 
-  // Writes slowed samples v0 .. v0+n of every channel to outs[c] from `to` on. seed null: a fresh start.
-  function render(channels, outs, to, v0, n, rate, seed) {
+  // Writes slowed samples v0 .. v0+n of every channel to outs[c] from `to` on. `join` is {floor} for a fresh start
+  // at source sample `floor` (a seek, a new lap): nothing before it is read, so it cannot be heard. The source is
+  // copied as it is for at least half a step, then blended into the stretch. Else `join` is joinAt() of the piece
+  // before. All the state a step needs is in `join`, so any stretch of one run can be made on its own.
+  function render(channels, outs, to, v0, n, rate, join) {
     const k0 = Math.floor(v0 / HOP), k1 = Math.floor((v0 + n - 1) / HOP);
     const nominal = k => Math.max(0, Math.round((k + 1) * HOP * rate - HOP));
-    const piece = { v0, n, k0, seed: seed === null ? nominal(k0) - HOP : seed, cuts: [] };
+    const fresh = join.seed === undefined, floor = join.floor;
+    const head = fresh ? v0 : join.head;                                     // where the run began, for its fade in
+    const hold = fresh ? Math.floor((v0 + HOP / 2 - 1) / HOP) : join.hold;   // the last step that only copies
+    const seed = fresh ? floor - (v0 - k0 * HOP) - HOP : join.seed;
+    const piece = { v0, n, k0, seed, floor, head, hold, cuts: [] };
     // the channels summed, for as much of the song as these steps can look at
     const lo = Math.min(piece.seed + HOP, nominal(k0) - SEEK - 4);
     const hi = Math.max(piece.seed + 2 * HOP, nominal(k1) + SEEK + 4 + 2 * HOP);
@@ -206,12 +216,22 @@
     };
     let prev = piece.seed;
     for (let k = k0; k <= k1; k++) {
-      const want = nominal(k), ref = prev + HOP;
-      let at = want, best = score(ref, want, 4);
-      for (let d = -SEEK; d <= SEEK; d += 4) { const s = score(ref, want + d, 4); if (s > best) { best = s; at = want + d; } }
-      const coarse = at;
-      best = score(ref, coarse, 2);
-      for (let d = -3; d <= 3; d++) { const s = score(ref, coarse + d, 2); if (s > best) { best = s; at = coarse + d; } }
+      const want = Math.max(floor, nominal(k)), ref = prev + HOP;
+      let at = ref;
+      if (k > hold) {
+        let best = score(ref, want, 4);
+        at = want;
+        for (let d = -SEEK; d <= SEEK; d += 4) {
+          if (want + d < floor) continue;
+          const s = score(ref, want + d, 4); if (s > best) { best = s; at = want + d; }
+        }
+        const coarse = at;
+        best = score(ref, coarse, 2);
+        for (let d = -3; d <= 3; d++) {
+          if (coarse + d < floor) continue;
+          const s = score(ref, coarse + d, 2); if (s > best) { best = s; at = coarse + d; }
+        }
+      }
       const from = Math.max(v0, k * HOP), end = Math.min(v0 + n, (k + 1) * HOP);
       for (let c = 0; c < channels.length; c++) {
         const src = channels[c], out = outs[c];
@@ -223,19 +243,20 @@
       piece.cuts.push(at);
       prev = at;
     }
+    for (let v = v0; v < Math.min(v0 + n, head + IN); v++) for (const out of outs) out[to + v - v0] *= (v - head) / IN;
     return piece;
   }
-  // the cut before slowed sample v, when `piece` runs up to or across v
-  const seedAt = (piece, v) => {
+  // what carries `piece` on at slowed sample v, when it runs up to or across v: the cut before, and its start
+  const joinAt = (piece, v) => {
     const i = Math.floor(v / HOP) - 1 - piece.k0;
-    return i < 0 ? piece.seed : piece.cuts[i];
+    return { seed: i < 0 ? piece.seed : piece.cuts[i], floor: piece.floor, head: piece.head, hold: piece.hold };
   };
 
   async function stretch(channels, rate) {
     const outLen = Math.ceil(Math.max(...channels.map(c => c.length)) / rate);
     const outs = channels.map(() => new Float32Array(outLen));
     for (let v = 0, piece = null; v < outLen; v += piece.n) {
-      piece = render(channels, outs, v, v, Math.min(256 * HOP, outLen - v), rate, piece && seedAt(piece, v));
+      piece = render(channels, outs, v, v, Math.min(256 * HOP, outLen - v), rate, piece ? joinAt(piece, v) : { floor: 0 });
       await sleep(0);
     }
     return outs;
@@ -416,8 +437,11 @@
         }
         const v = Math.round(song / rate * sr) + at - start;
         count = Math.min(stop - at, n - done);
-        const seed = last && !(lap && at === start) && last.v0 + last.n + 2 >= v && last.v0 <= v ? seedAt(last, v) : null;
-        last = render(src, outs, done, v, count, rate, seed);
+        const join = last && !(lap && at === start) && last.v0 + last.n + 2 >= v && last.v0 <= v
+          ? joinAt(last, v) : { floor: Math.round(song * sr + (at - start) * rate) };
+        last = render(src, outs, done, v, count, rate, join);
+        // the end of a lap fades out: the next one starts somewhere else in the song
+        for (let j = Math.max(done, stop - OUT - m); j < done + count; j++) for (const out of outs) out[j] *= (stop - 1 - m - j) / OUT;
         last.m = at;
         this._last = last;
         pieces.push(last);

@@ -70,6 +70,46 @@ async function ordering() {
   check('a refusal of the server reaches the page', why === 'stem_ids_missing' && !kit.buying('stems'), why);
 }
 
+// slowed: where a lap or a seek starts
+function joins() {
+  const sr = 48000, rate = 0.8, A = 2.013, B = 4.5, a = Math.round(A * sr);
+  class Gain { constructor() { this.gain = { value: 1 }; } connect() {} disconnect() {} }
+  class Buf { constructor(c, n) { this.numberOfChannels = c; this.length = n; this.duration = n / sr; this.d = Array.from({ length: c }, () => new Float32Array(n)); } getChannelData(c) { return this.d[c]; } }
+  const context = { sampleRate: sr, currentTime: 0, destination: new Gain(), createGain: () => new Gain(), createBuffer: (c, n) => new Buf(c, n) };
+  const play = (song, pos, loop, pieces) => {
+    const p = new SongKit.Player({ context }), b = new Buf(1, 6 * sr), out = [];
+    b.d[0].set(Float32Array.from({ length: b.length }, (_, i) => song(i)));
+    Object.assign(p, { _tracks: [{ name: 'x', buffer: b, gain: new Gain() }], duration: 6, _pos: pos, _rate: rate, _keep: true, _loop: loop, _made: 0, _last: null });
+    for (const s of pieces) { const c = p._render(s); for (const v of c.buffers[0].d[0]) out.push(v); p._made = c.m + c.n; }
+    return out;
+  };
+  const loop = { a: A, b: B };
+  const lap = k => Math.round((B - 1) / rate * sr + k * (B - A) / rate * sr);
+  const peak = (x, from, n) => x.slice(from, from + n).reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+  const step = (x, from, to) => { let m = 0; for (let i = from + 1; i < to; i++) m = Math.max(m, Math.abs(x[i] - x[i - 1])); return m; };
+  const whole = [16], cut = [1.2, 0.2, 2, (lap(1) + 10 - lap(0)) / sr, 0.001, 2, 2, 2];
+
+  const before = i => (i < a ? (i * 7919 % 1000) / 1000 - 0.5 : 0);        // noise up to the point, silence from it
+  let out = play(before, 1, loop, cut);
+  check('slowed: no lap starts with sound from before the loop', [0, 1, 2].every(k => peak(out, lap(k), 4096) === 0), [0, 1, 2].map(k => peak(out, lap(k), 4096)));
+  check('slowed: nor does a seek', peak(play(before, A, null, [1.2]), 0, 4096) === 0);
+
+  const hit = i => (i >= a && i < a + 480 ? 0.8 * Math.sin(2 * Math.PI * 1000 * (i - a) / sr) : 0);
+  const worst = (x, from) => { let w = 0; for (let i = 48; i < 480; i++) w = Math.max(w, Math.abs(x[from + i] - hit(a + i))); return w; };
+  out = play(hit, 1, loop, cut);
+  check('slowed: a hit on the loop point comes whole and on time', [0, 1, 2].every(k => worst(out, lap(k)) < 1e-4), [0, 1, 2].map(k => worst(out, lap(k))));
+  check('slowed: and after a seek', worst(play(hit, A, null, [1.2]), 0) < 1e-4);
+
+  const sine = i => 0.5 * Math.sin(2 * Math.PI * 440 * i / sr);
+  out = play(sine, 1, loop, cut);
+  const usual = step(out, 3000, lap(0) - 3000);
+  check('slowed: a lap join does not click', [0, 1, 2].every(k => step(out, lap(k) - 200, lap(k) + 4096) < 1.1 * usual), [0, 1, 2].map(k => step(out, lap(k) - 200, lap(k) + 4096) / usual));
+  const sought = play(sine, 1.0037, null, [1.2]);
+  check('slowed: a seek does not click', Math.max(Math.abs(sought[0]), step(sought, 0, 4096)) < 1.1 * usual, sought[0]);
+  const one = play(sine, 1, loop, whole);
+  check('slowed: laps are the same however the pieces are cut', out.every((v, i) => v === one[i]), out.findIndex((v, i) => v !== one[i]));
+}
+
 async function nothingThere() {
   for (const [name, fetch] of [
     ['the network is down', async () => { throw new Error('offline'); }],
@@ -146,7 +186,7 @@ async function speed() {
 }
 
 (async () => {
-  await ordering(); await nothingThere(); await time(); await speed();
+  await ordering(); await nothingThere(); joins(); await time(); await speed();
   console.log(failed ? `${failed} FAILED` : 'all passed');
   process.exit(failed ? 1 : 0);
 })();
