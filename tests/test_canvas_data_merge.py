@@ -139,3 +139,35 @@ def test_a_numbered_request_that_arrives_late_changes_nothing(store):
     post({'_seq': {'p2': 1}, 'marks': {'b': {'note': 'another page'}}})   # each page counts for itself
     post({'_seq': {'p1': 3}, 'marks': {'a': {'note': 'newest'}}})
     assert json.loads(path.read_text()) == {'_seq': {'p1': 3, 'p2': 1}, 'marks': {'a': {'note': 'newest'}, 'b': {'note': 'another page'}}}
+
+
+def backups(path):
+    return sorted(p.name for p in (path.parent / '.backups').glob('*'))
+
+
+@pytest.mark.parametrize('body', [{}, {'marks': {}}, {'marks': {'a': {'verdict': 'good'}}}], ids=['empty', 'empty-part', 'the-same'])
+def test_a_merge_that_changes_nothing_writes_nothing(store, body):
+    client, path = store
+    path.parent.mkdir()
+    path.write_text('{"marks":{"a":{"verdict":"good"}}}')         # as a person wrote it
+    os.utime(path, (1000, 1000))
+    reply = client.post(URL + '?merge=1', json=body)
+    assert reply.status_code == 200 and reply.get_json() == {'marks': {'a': {'verdict': 'good'}}}
+    assert path.stat().st_mtime == 1000 and path.read_text() == '{"marks":{"a":{"verdict":"good"}}}'
+    assert backups(path) == []
+
+
+def test_an_empty_merge_with_no_file_creates_none(store):
+    client, path = store
+    reply = client.post(URL + '?merge=1', json={})
+    assert reply.status_code == 200 and reply.get_json() == {}
+    assert not path.exists() and not (path.parent / '.backups').exists()
+
+
+def test_a_real_change_is_still_written_and_backed_up(store):
+    client, path = store
+    send(client, {'a': {'n': 1}})
+    os.utime(path, (1000, 1000))
+    send(client, {'a': {'n': True}})                             # equal to 1 in Python, not in the file
+    assert path.stat().st_mtime != 1000 and json.loads(path.read_text())['marks']['a']['n'] is True
+    assert len(backups(path)) == 1

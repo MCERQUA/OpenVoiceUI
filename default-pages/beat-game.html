@@ -495,7 +495,8 @@ let readOk = false;         // nothing is written before the file has been read 
    best: {"song|level": {"score": [accuracy, stars]}}}. Times and scores are keys, and the server joins objects key by
    key: two tabs, or two saves that arrive in the wrong order, only ever add. The latest time and the highest score count.
    It is read by joining nothing into it: that answers with what is stored, {} when there is no file, and an error
-   when the file is there but cannot be read. A plain GET answers {} to both, and saving on that would lose it all. */
+   when the file is there but cannot be read. A plain GET answers {} to both, and saving on that would lose it all.
+   Nothing is pruned: the file grows by one short key for each change of a setting once it has settled. */
 async function exchange(changes) {
   const r = await fetch(keptPath, { method: 'POST', headers: { 'Content-Type': 'application/json' },
     credentials: 'same-origin', cache: 'no-store', keepalive: true, body: JSON.stringify(changes), signal: AbortSignal.timeout(15000) });

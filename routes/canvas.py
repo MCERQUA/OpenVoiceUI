@@ -3271,7 +3271,8 @@ def _canvas_data_merge(target, data):
     worker processes, cannot each write over what the other just saved (a folder needs no lock
     file, so there is nothing whose owner or mode could shut a writer out). A stored file that
     cannot be read or parsed is left exactly as it is: treating it as empty would throw it away.
-    A numbered request that is out of date (_stale_write) changes nothing.
+    A numbered request that is out of date (_stale_write) changes nothing, and a merge that
+    leaves the object as it is writes nothing: pages merge {} to read and be told of a bad file.
     """
     if not isinstance(data, dict):
         return jsonify({'error': 'merge needs a JSON object'}), 400
@@ -3303,15 +3304,20 @@ def _canvas_data_merge(target, data):
             if not isinstance(stored, dict):
                 logger.error(f'canvas_data merge: {target.name} is not a JSON object; left alone')
                 return jsonify({'error': 'the stored file is damaged; nothing was changed'}), 409
+        if _stale_write(stored, data):
+            return jsonify(stored)
+        merged = _merge_keys(stored, data)
+        # compared as JSON text: to Python 1, 1.0 and True are equal, in the file they are not
+        unchanged = json.dumps(merged, sort_keys=True) == json.dumps(stored, sort_keys=True)
+        if unchanged and (raw is not None or not data):
+            return jsonify(stored)
+        if raw is not None:
             try:                                     # at most one copy an hour, none ever removed
                 backup = Anchored(target.root, f'{parent_rel}/.backups/{target.stem}.merge-{datetime.now():%Y%m%dT%H}.json')
                 if not backup.exists():
                     backup.atomic_write_bytes(raw, create_dirs=True)
             except OSError as exc:
                 logger.warning(f'canvas_data merge backup failed (non-fatal): {exc}')
-        if _stale_write(stored, data):
-            return jsonify(stored)
-        merged = _merge_keys(stored, data)
         # atomic (a reader never sees half a file) and 0666 like canvas pages, so the agent,
         # another uid, can still edit it in place
         atomic_write_beneath(target.root, target.rel, json.dumps(merged, indent=2).encode('utf-8'),
