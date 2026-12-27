@@ -99,7 +99,11 @@ def world(monkeypatch):
     assert sorted(n.name for n in nodes) == sorted(WANT)
     for n in nodes:
         n.decorator_list = []
+    # the real filter, not a stand-in: ordinary words must reach the agent unchanged
+    privacy = _load(ROOT / "services" / "spoken_privacy.py", "spoken_privacy_real")
     space = {
+        "mask_spoken": privacy.mask_spoken,
+        "safe_turn": privacy.safe_turn,
         "request": types.SimpleNamespace(get_json=lambda silent=False: state.body),
         "jsonify": lambda d: d,
         "logger": logging.getLogger("interject-test"),
