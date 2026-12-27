@@ -231,6 +231,9 @@ app.register_blueprint(audio_clips_bp)
 from routes.voice_tool import voice_tool_bp  # voices as an agent tool (2026-12-08)
 app.register_blueprint(voice_tool_bp)
 
+from routes.own_words import own_words_bp  # the assistant words a fact itself; no fixed spoken sentences
+app.register_blueprint(own_words_bp)
+
 from routes.pi import pi_bp
 app.register_blueprint(pi_bp)
 

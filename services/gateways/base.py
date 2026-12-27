@@ -28,6 +28,12 @@ stream_to_queue() must put dicts onto event_queue in this order:
    'actions': list}
   {'type': 'error', 'error': str}            on failure instead of text_done
 
+Optional flag on a failed turn — 'not_accepted': True
+  Set it (on text_done with 'error', or on an error event) only when it is
+  certain that the message was refused before it was accepted: no run, no tool,
+  no text. Only then may a "busy" turn be sent again by itself. In doubt leave
+  it out: the person is told and can send again.
+
 Optional text_done flag — 'deferred': True
   Set it, with response '' (or None), when the gateway ends the turn ON
   PURPOSE with nothing to say yet: the agent still holds the words and will

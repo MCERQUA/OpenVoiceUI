@@ -50,7 +50,7 @@ function cut(src, marker, open, after = 0) {
     return src.slice(at, closing(src, src.indexOf(open, at)));
 }
 const LISTEN = "window.addEventListener('message'";
-const method = (name) => cut(SRC, `async ${name}() {`, '{');
+const method = (name, args = '') => cut(SRC, `async ${name}(${args}) {`, '{');
 const CAMERA = SRC.indexOf('const CAMERA_OWNER_NONE');
 const CODE = {
     actions: cut(SRC, 'window.__canvasAction = (() => {', '{') + ')();',
@@ -59,7 +59,7 @@ const CODE = {
     camera: '(function () {' + SRC.slice(CAMERA, SRC.indexOf(LISTEN, CAMERA)) + cut(SRC, LISTEN, '(', CAMERA) + ';})();',
     resolve: cut(SRC, 'function resolveCanvasUrl(url) {', '{'),
     auth: `window.AuthModule = { _uploadGrantAt: 0, _refreshUploadGrant() {},
-        ${method('_pushAuthTokenToCanvas')}, ${method('refreshSessionCookie')}, ${method('_syncSessionCookie')} };`,
+        ${method('_pushAuthTokenToCanvas', 'asker')}, ${method('refreshSessionCookie')}, ${method('_syncSessionCookie')} };`,
 };
 
 // ── a window: it has an address and a window around it, and takes a message only when the target fits ──
@@ -271,6 +271,35 @@ async function test(name, fn) {
             await w.say(from, { type: 'canvas-action', action: 'request-auth-token' }, how);
             assert.deepStrictEqual(w.did, [], name);
             assert.deepStrictEqual(w.page.got, [], name);
+            assert.deepStrictEqual(from.got, [], name);
+        }
+    });
+
+    await test('our own page inside our own page gets the pass it asks for, and only it', async () => {
+        const w = world();
+        const inner = makeWindow(APP, w.page);
+        await w.say(inner, { type: 'canvas-action', action: 'request-auth-token' });
+        assert.deepStrictEqual(inner.got.map((m) => [m.type, m.token]), [['auth-token', 'pass-1']]);
+        assert.deepStrictEqual(w.page.got, []);
+    });
+
+    await test('a page of ours that asks learns when nobody is signed in', async () => {
+        const w = world();
+        const inner = makeWindow(APP, w.page);
+        w.app.Clerk = { loaded: true, session: null };
+        await w.say(inner, { type: 'canvas-action', action: 'request-auth-token' });
+        assert.deepStrictEqual(inner.got.map((m) => m.type), ['auth-signed-out']);
+        await w.app.AuthModule._pushAuthTokenToCanvas();          // nobody asked: nothing to say
+        assert.deepStrictEqual(w.page.got, []);
+    });
+
+    await test('while the sign-in is still being read, or cannot be renewed, nothing is said', async () => {
+        const w = world();
+        for (const clerk of [{ loaded: false }, { loaded: true, session: { getToken: async () => null } },
+            { loaded: true, session: { getToken: async () => { throw new Error('offline'); } } }]) {
+            w.app.Clerk = clerk;
+            await w.say(w.page, { type: 'canvas-action', action: 'request-auth-token' });
+            assert.deepStrictEqual(w.page.got, []);
         }
     });
 

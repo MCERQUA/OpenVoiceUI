@@ -7,6 +7,18 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Voice: what the app says on its own (a song is ready or did not go through, work still running) is one sentence in the
+  active assistant's own manner, asked from the quick model; with no answer only the screen says it. A reply that is only
+  an action says nothing, and when no answer comes the screen offers "Try again" and the call keeps listening.
+- Voice: when the assistant's gateway is busy, nothing is spoken. Your words are sent again after 5, 15 and 30 seconds
+  only when the gateway refused them before anything was started; otherwise the screen says it is busy and you decide.
+  When it is down, the other model answers.
+- Connectors: an answer that carries words about an error is reported as a failed call.
+- Uploads and pages: the bulk uploader and the image splitter show a file as saved only when the server's answer says so;
+  website setup and the desktop say that a picture is going up; the sign-in message also fits a visitor who was not
+  signed in before.
+- Ready-made pages: every field, list and button has a name, some technical words are now plain ones, and on narrow
+  phones Download and Save stay inside their card.
 - The faces have new names: "JamBot Simple" (the eyes, before: AI Eyes), "JamBot Head" (before: AI Eyes Monitor) and "JamBot"
   (the full figure, before: AI Eyes Character). A face you chose stays chosen.
 - "JamBot Head" is the 3D character up close: his monitor head, his shoulders, suit and tie, with the same eyes, mouth and
@@ -16,6 +28,7 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - The main screen has its earlier look again: icon buttons at the sides, the call button on the left and the transcript
   button at the lower right. The call and microphone changes that came with the other look are out with it for now.
 - A page that is not there says which one is missing and offers a way on.
+- The edge around a canvas page has the page's own background colour, also when the active style has another one.
 - Saving a profile keeps every setting in its file, also those the profile page does not know (greeting persona, own voice).
 - Hub light and dark: the server now keeps each signed-in person's choice (System, Light or Dark) at `/hub/appearance`,
   so it follows them to another device, and the Hub page arrives already in it. The button in the Hub's top bar uses it.
@@ -156,6 +169,14 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - The list of saved voice recordings needs a sign-in or the agent's key, like the recordings themselves.
 - The app now gives its sign-in pass only to its own pages, and only they can ask it for something: an outside website shown
   in the canvas gets no pass and no answer. The server's own event file counts how often one is shown, by its domain only.
+- Where login is required, the desktop, the file explorer and the terminal need the same sign-in as a private page. When
+  the app's frame asks for one of them, or for any private page, a moment too early or just after a phone woke up, it
+  waits for the fresh sign-in and opens the page without a click, with its query and #... part; the whole app is no
+  longer loaded inside its own frame. Without login (the self-hosted default) nothing changes.
+- After the sign-in the app always stays on its own address.
+- A page inside a page gets the fresh sign-in too. "Please sign in again" is shown only when nobody is signed in; else the
+  waiting page offers "Try again". A program that comes with a key gets 401 on the desktop, the file explorer and the
+  terminal. Without a sign-in, `/pages/<name>` answers the same for every name that is not a public page.
 - Links to uploaded pictures and files carry the address people open the app on, also when the assistant made the upload.
 - A ready-made page that carries your own changes (an arranged desktop, a tool your agent improved) stays as it is
   when an update brings a new version; unchanged pages go on being updated. The platform admin can list the pages
