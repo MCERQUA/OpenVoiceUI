@@ -5066,9 +5066,11 @@ def _action_song_kit(_q, body: dict):
     cover = [f['url'] for f in made['cover_image']]
     wav = _existing_song_extra('wav_convert', filename)
     video = _existing_song_extra('music_video', filename)
+    # Lines alone are not word timing. Lines that came from Suno are: an order for them is answered from the saved copy.
+    timed = lyrics and (lyrics.get('words') or lyrics.get('source') == 'suno')
     missing = [{'part': part, 'action': action, 'note': note} for part, have, action, note in (
         ('cue', cue, '', 'made after a song is saved, by the server or the analysis job; no action'),
-        ('lyrics', lyrics, 'timestamped_lyrics', 'paid once, then saved; instrumentals have none'),
+        ('lyrics', timed, 'timestamped_lyrics', 'paid once, then saved; instrumentals have none'),
         ('stems', stems, 'stem_separate', 'paid: 10 credits vocal + instrumental, 50 all stems'),
         ('midi', made['midi'], 'midi', 'free; needs stems first'),
         ('cover_image', cover, 'cover_image', 'free; once per music task'),

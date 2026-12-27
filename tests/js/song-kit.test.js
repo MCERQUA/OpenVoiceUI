@@ -70,6 +70,34 @@ async function ordering() {
   check('a refusal of the server reaches the page', why === 'stem_ids_missing' && !kit.buying('stems'), why);
 }
 
+async function wordTiming() {
+  const lines = { lines: [{ t0: 1, t1: 2 }], source: 'manual' };
+  const linesOnly = { ...full, lyrics: lines, missing: [{ part: 'lyrics', action: 'timestamped_lyrics', note: 'paid once' }] };
+  const timed = { ...full, lyrics: { ...lines, words: [{ word: 'a', startS: 1, endS: 2 }] } };
+  let answer = linesOnly;
+  const posts = [];
+  global.fetch = async (url, init) => {
+    if (!init.method) return { json: async () => answer };
+    posts.push(JSON.parse(init.body));
+    await sleep(5);
+    answer = timed;
+    return { json: async () => ({ action: 'timestamped_lyrics' }) };
+  };
+  const kit = await SongKit.load('c.mp3');
+  check('lines are lyrics, not words', kit.has('lyrics') && !kit.has('words') && kit.price('lyrics').free, kit.price('lyrics'));
+  check('words have a price', kit.price('words') && kit.price('words').label === '0.5 credits', kit.price('words'));
+  await kit.buy('lyrics', click('free'));
+  check('lines already there: nothing ordered for them', posts.length === 0, posts);
+  check('words are not ordered as free', await refused(kit.buy('words', click('free'))), posts);
+  const order = kit.buy('words', click('Word timing: 0.5 credits'));
+  check('the order shows as running under both names', kit.buying('words') && kit.buying('lyrics'));
+  const got = await order;
+  check('words are really ordered, once', posts.length === 1 && posts[0].action === 'timestamped_lyrics' && got.has('words'), posts);
+  answer = { ...full, lyrics: { ...lines, source: 'suno' } };
+  const nothingMore = await SongKit.load('d.mp3');
+  check('nothing to add to these lines: no price', nothingMore.price('words') === null, nothingMore.price('words'));
+}
+
 async function nothingThere() {
   for (const [name, fetch] of [
     ['the network is down', async () => { throw new Error('offline'); }],
@@ -146,7 +174,7 @@ async function speed() {
 }
 
 (async () => {
-  await ordering(); await nothingThere(); await time(); await speed();
+  await ordering(); await wordTiming(); await nothingThere(); await time(); await speed();
   console.log(failed ? `${failed} FAILED` : 'all passed');
   process.exit(failed ? 1 : 0);
 })();
