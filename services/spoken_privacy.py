@@ -228,8 +228,40 @@ def _mixed(text, ids):
     return "".join(out)
 
 
+# Count spoken symbols, not characters. A modifier belongs to the following
+# letter, and a multi-digit street number is never a series of symbols.
+_SYMBOL = re.compile(
+    r"\b(?:(?:capital\s+)?([a-z])|[0-9]|zero|oh|one|two|three|four|five|six|seven|eight|nine)\b",
+    re.I,
+)
+_SPOKEN_GAP = re.compile(r"[\s,–—-]+")
+
+
+def _dictated(text):
+    out = []
+    cursor = start = end = size = digits = 0
+
+    def flush():
+        nonlocal cursor
+        if size >= 8 and 3 <= digits < size:
+            out.extend((text[cursor:start], MARK))
+            cursor = end
+
+    for symbol in _SYMBOL.finditer(text):
+        if not size or not _SPOKEN_GAP.fullmatch(text[end:symbol.start()]):
+            flush()
+            start = symbol.start()
+            size = digits = 0
+        end = symbol.end()
+        size += 1
+        digits += int(symbol[1] is None)
+    flush()
+    out.append(text[cursor:])
+    return "".join(out)
+
+
 def _line(text, ids):
-    clean = _mixed(text, ids)
+    clean = _mixed(_dictated(text), ids)
 
     def replace(m):
         if m[0][:3].lower() == "key" and _MUSIC.search(clean[:m.start()]):

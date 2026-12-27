@@ -201,5 +201,41 @@ class ActionAndNameTests(unittest.TestCase):
             self.assertEqual(privacy.mask_spoken(cue + "9123"), cue + privacy.MARK)
 
 
+class DictationTests(unittest.TestCase):
+    def test_dictated_codes(self):
+        for prefix, code in (
+            ("it is ", "A 7 X K 2 9 Q M 4 Z 8 R T"),
+            ("the password is ", "capital A seven x k two nine q m four"),
+            ("", "A seven X K 2 nine Q M"),
+            ("", "one two three four five six seven B"),
+            ("", "capital A, seven, capital X, k, two, nine, q, m"),
+            ("", "A-seven-X-K-two-nine-Q-M"),
+            ("", "a oh B zero c three D e"),
+        ):
+            with self.subTest(code=code):
+                text = prefix + code + ". Thanks."
+                expected = prefix + privacy.MARK + ". Thanks."
+                self.assertEqual(privacy.mask_spoken(text), expected)
+                self.assertEqual(privacy.mask_spoken(expected), expected)
+
+    def test_dictation_limits(self):
+        for text in (
+            "My name is J A C Q U E L I N E.",
+            "Call 4 1 6 5 5 5 0 1 2 3.",
+            "Call four one six five five five oh one two three.",
+            "The address is 1 2 3 4 Main Street.",
+            "The street number is one two three four five six seven eight.",
+            "A B C D E F 2 3",
+            "A 7 X K 2 9 Q",
+            "capital A seven x k two nine q",
+            "A 7 X K\n2 9 Q M",
+            "A 7 X K 234 9 Q M",
+            "A 7 X K then 2 9 Q M",
+            "[MUSIC_PLAY:A 7 X K 2 9 Q M]",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(privacy.safe_turn(text), text)
+
+
 if __name__ == "__main__":
     unittest.main()
