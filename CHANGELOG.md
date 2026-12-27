@@ -7,6 +7,7 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Sing-along: a song with saved lyric lines but no word timing now gets its "Word timing" button.
 - Sing-along: word timing that was just ordered now replaces older saved timing, instead of being left unused.
 - Music pages: a song slowed with its stems is now made a piece at a time, so it no longer holds the whole slowed song in
   memory. `song-kit.js` also names what pages need: `positionAt`, `heard`, `names`, `buffers`, `output`, `play({lead})`

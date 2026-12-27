@@ -76,11 +76,14 @@ class Stub:
         else:
             stems = {p: f'/stems/{p}.mp3' for p in ('vocal', 'instrumental')} if name in self.stems else {}
             lyrics = {'lines': LINES, 'source': 'suno', 'offset': 0, 'url': '/x'} if name == 'clicks.mp3' else None
+            saved = self.saved.get(f'singalong/lyrics-{name[:-4]}.json')
+            if not lyrics and saved:        # as the server does: saved lines are lyrics, without word timing
+                lyrics = {'lines': saved['lines'], 'source': saved['source'], 'offset': saved['offset'], 'url': '/x'}
             if name in self.words:
                 lyrics = {'words': [{'word': 'bought ', 'startS': 2, 'endS': 3}]}
             cue = {'url': '/x', 'sheet': SHEET}
         missing = [{'part': p, 'action': a, 'note': n} for p, have, a, n in (
-            ('lyrics', lyrics, 'timestamped_lyrics', 'paid once, then saved; instrumentals have none'),
+            ('lyrics', lyrics and (lyrics.get('words') or lyrics.get('source') == 'suno'), 'timestamped_lyrics', 'paid once, then saved; instrumentals have none'),
             ('stems', stems, 'stem_separate', 'paid: 10 credits vocal + instrumental, 50 all stems')) if not have]
         return {'action': 'song_kit', 'filename': name, 'title': name, 'file': {'url': '/generated_music/' + name},
                 'bpm': cue and 120, 'cue': cue, 'lyrics': lyrics, 'stems': stems, 'midi': [], 'cover_images': [],
@@ -839,6 +842,26 @@ def test_bought_words_are_the_ones_on_the_page(browser, stub, source, synced):
     s.pick('Clicks')
     s.pick('Plain')
     assert page.evaluate(shown) == want, 'and again when the song is picked anew'
+    assert stub.posts == ['timestamped_lyrics']
+    s.context.close()
+
+
+@pytest.mark.parametrize('source', ['estimated', 'aligned', 'manual', 'lrc'])
+def test_saved_lines_without_word_timing_can_still_be_given_it(browser, stub, source):
+    old = [{'t0': 9, 't1': 10, 'words': [{'w': 'old', 't0': 9, 't1': 10}]}]
+    stub.saved['singalong/lyrics-plain.json'] = {'lines': old, 'source': source, 'offset': 0}
+    s = Singer(browser, stub, list(SIZES)[0])
+    page = s.page
+    s.pick('Plain')
+    assert page.inner_text('#btn-words') == 'Word timing: 0.5 credits' and stub.posts == []
+    s.wake()
+    page.evaluate('SongKit.options.pollMs = 100')
+    page.click('#btn-words')
+    page.wait_for_function("state.timingSource === 'suno' && state.lines[0].words[0].w === 'bought'", timeout=10000)
+    assert not page.is_visible('#btn-words')
+    s.pick('Clicks')
+    s.pick('Plain')
+    assert not page.is_visible('#btn-words') and page.evaluate('state.timingSource') == 'suno'
     assert stub.posts == ['timestamped_lyrics']
     s.context.close()
 

@@ -5,7 +5,9 @@
  *   there is null: file, bpm, cue (the cue sheet), lyrics {lines, words, source, offset}, stems {name: url}, midi,
  *   coverImages, dry, recovered, speech, secondVersion, wav, video. kit.raw is the server's answer.
  * kit.has(part), kit.price(part) -> {free, credits, label} | null, kit.buying(part)
- * kit.buy(part, clickEvent) -> fresh kit. The only paid call here. part: stems | stems_all | lyrics | midi |
+ *   'lyrics' is any saved timing, lines too; 'words' is a time for each word, and its price is null when there is
+ *   nothing to add to the saved lines.
+ * kit.buy(part, clickEvent) -> fresh kit. The only paid call here. part: stems | stems_all | lyrics | words | midi |
  *   cover_image | wav | video. The clicked button must show price.label, and one click buys once.
  *
  * player = new SongKit.Player({context, output})
@@ -32,12 +34,14 @@
   // seconds of slowed sound: the first piece (a background tab's timers run once a second), the first one after a
   // loop change (it has to be ready within 30 ms), the others, and how much is kept ready
   const FIRST = 1.2, REJOIN = 0.2, CHUNK = 2, AHEAD = 20;
-  const PRICES = { lyrics: 0.5, stems: 10, stems_all: 50 };     // used when a `missing` note names no number
+  const PRICES = { lyrics: 0.5, words: 0.5, stems: 10, stems_all: 50 };     // used when a `missing` note names no number
   const ORDERS = {
     stems: { action: 'stem_separate' }, stems_all: { action: 'stem_separate', type: 'split_stem' },
     lyrics: { action: 'timestamped_lyrics' }, midi: { action: 'midi' }, cover_image: { action: 'cover_image' },
     wav: { action: 'wav_convert' }, video: { action: 'music_video' },
   };
+  ORDERS.words = ORDERS.lyrics;       // 'lyrics': any saved lines will do; 'words': each word has its time
+  const orderKey = (filename, part) => `${filename}\n${part === 'words' ? 'lyrics' : part}`;
   const inFlight = new Map(), usedClicks = new WeakSet();
   const options = { pollMs: 5000, pollTries: 120 };
   const list = a => (a && a.length ? a : null);
@@ -69,18 +73,21 @@
       const s = kit.stems || {}, all = !!(s.drums && s.bass);
       if (part === 'stems') return !!(s.vocal && (s.instrumental || all));
       if (part === 'stems_all') return all;
+      if (part === 'words') return !!(kit.lyrics && kit.lyrics.words);
       return !!({ lyrics: kit.lyrics, midi: kit.midi, cover_image: kit.coverImages, wav: kit.wav, video: kit.video, cue: kit.cue })[part];
     };
     kit.price = part => {
       if (kit.has(part)) return { free: true, credits: 0, label: 'free' };
       if (!kit.ok || !ORDERS[part]) return null;
-      const note = (kit.missing[part === 'stems_all' ? 'stems' : part] || {}).note || '';
+      const wanted = kit.missing[{ stems_all: 'stems', words: 'lyrics' }[part] || part];
+      if (part === 'words' && kit.lyrics && !wanted) return null;     // the server has nothing to add to these lines
+      const note = (wanted || {}).note || '';
       if (/^free\b/.test(note)) return { free: true, credits: 0, label: 'free' };
       const m = note.match(part === 'stems_all' ? /(\d+(?:\.\d+)?) all stems/ : /(\d+(?:\.\d+)?) credits?/);
       const credits = m ? Number(m[1]) : (PRICES[part] ?? null);
       return { free: false, credits, label: credits === null ? 'paid' : `${credits} credits` };
     };
-    kit.buying = part => inFlight.has(`${filename}\n${part}`);
+    kit.buying = part => inFlight.has(orderKey(filename, part));
     kit.buy = (part, event) => buy(kit, part, event);
     return kit;
   }
@@ -99,7 +106,7 @@
     const no = why => Promise.reject(new Error(`Nothing was ordered: ${why}`));
     if (!event || !event.isTrusted || event.type !== 'click') return no('it needs a click by the person.');
     if (usedClicks.has(event)) return no('that click was already used.');
-    const key = `${kit.filename}\n${part}`, price = kit.price(part);
+    const key = orderKey(kit.filename, part), price = kit.price(part);
     if (!price) return no(`${part} cannot be ordered for this song.`);
     const button = event.target && event.target.closest && event.target.closest('button, [role="button"]');
     if (!button || !shows(button.textContent, price.label)) return no(`the button does not show "${price.label}".`);

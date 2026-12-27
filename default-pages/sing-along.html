@@ -982,16 +982,16 @@ function startPulse(){
 
 function updateWordsUI(){
   const t=state.current, kit=state.kit, btn=$('btn-words');
-  const price=kit&&kit.ok&&!kit.lyrics&&kit.price('lyrics');
-  const sung=t&&(t.has_word_sync || (t.lyrics && !/^\s*\[instrumental\]/i.test(t.lyrics)));
-  const show=!!(price && sung && !['suno','manual','lrc','aligned'].includes(state.timingSource));
+  const price=kit&&kit.ok&&!kit.has('words')&&kit.price('words');
+  const sung=t&&(t.has_word_sync || kit?.lyrics || (t.lyrics && !/^\s*\[instrumental\]/i.test(t.lyrics)));
+  const show=!!(price && sung && state.timingSource!=='suno');
   btn.classList.toggle('hidden', !show);
-  if(show) btn.textContent=kit.buying('lyrics')? 'Getting word timing…' : `Word timing: ${price.label}`;
+  if(show) btn.textContent=kit.buying('words')? 'Getting word timing…' : `Word timing: ${price.label}`;
 }
 $('btn-words').onclick=async event=>{
   const track=state.current, kit=state.kit;
-  if(!kit || kit.buying('lyrics')) return;
-  const order=kit.buy('lyrics', event);
+  if(!kit || kit.buying('words')) return;
+  const order=kit.buy('words', event);
   updateWordsUI();
   try{
     const fresh=await order;
