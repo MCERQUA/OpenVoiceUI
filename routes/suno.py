@@ -14,6 +14,7 @@ Agent trigger:
   The frontend detects the tag, calls /api/suno?action=generate, and polls for completion.
 """
 
+import base64
 import hashlib
 import hmac
 import ipaddress
@@ -27,7 +28,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import requests as http_requests
 from urllib3.exceptions import NewConnectionError
@@ -38,12 +39,12 @@ from flask import Blueprint, g, has_request_context, jsonify, request
 # Paths & config
 # ---------------------------------------------------------------------------
 
-from services.paths import GENERATED_MUSIC_DIR
+from services.paths import GENERATED_MUSIC_DIR, UPLOADS_DIR
 from services import song_cues
 from services import suno_lyrics
 from services import quick_cues
 from services.suno_prompt_sanitizer import sanitize_suno_inputs, sanitize_suno_payload
-from services.safe_open import Anchored  # no-follow I/O under agent-writable roots
+from services.safe_open import Anchored, rel_under, rename_beneath  # no-follow I/O under agent-writable roots
 from services.paths import CANVAS_PAGES_DIR as _CANVAS_ROOT  # stems live in canvas-pages/_data
 from services import suno_guard, suno_limit
 
@@ -63,6 +64,17 @@ SUNO_API_BASE = 'https://api.sunoapi.org'
 # file and returns a public URL used as uploadUrl/voiceUrl/verifyUrl elsewhere.
 SUNO_FILE_UPLOAD_BASE = 'https://sunoapiorg.redpandaai.co'
 SUNO_WEBHOOK_SECRET = os.environ.get('SUNO_WEBHOOK_SECRET', '')
+
+# Models (docs.sunoapi.org, 2026-12-27): the V6 names are current, V5_5 and older are deprecated
+# but still accepted. THE one place for the default: env SUNO_DEFAULT_MODEL. It stays V5_5 until
+# someone has listened and decided. Not covered: jingles (their recipe is pinned to V5) and
+# speech (V6 names only, default V6_MINI).
+_CURRENT_MODELS = ('V6', 'V6_WILD', 'V6_MINI', 'V6_1', 'V6_1_WILD')
+_ALL_MODELS = _CURRENT_MODELS + ('V5_5', 'V5', 'V4_5PLUS', 'V4_5ALL', 'V4_5', 'V4')
+SUNO_DEFAULT_MODEL = os.environ.get('SUNO_DEFAULT_MODEL', '').strip() or 'V5_5'
+if SUNO_DEFAULT_MODEL not in _ALL_MODELS:
+    logging.getLogger(__name__).warning('SUNO_DEFAULT_MODEL is not a Suno model name; using V5_5')
+    SUNO_DEFAULT_MODEL = 'V5_5'
 SUNO_MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024  # 50 MB cap on audio downloads
 
 # Callback URL: explicit > auto-derived from DOMAIN > empty
@@ -81,6 +93,7 @@ suno_jobs: dict = {}  # job_id -> {status, prompt, title, style, created_at, tas
 completed_songs_queue: list = []  # [{song_id, title, job_id, completed_at, url}, ...]
 failed_songs_queue: list = []     # [{job_id, kind, brand, reason, failed_at}, ...]
 _suno_lock = threading.Lock()
+_version_lock = threading.Lock()
 
 logger = logging.getLogger(__name__)
 
@@ -283,10 +296,10 @@ def _prior_submissions(since_epoch: float):
 
 # The actions that make a song, and every request field they read: words, then numbers and yes/no.
 _SONG_ACTIONS = frozenset({'generate', 'jingle', 'extend', 'cover', 'add_vocals', 'add_instrumental',
-                           'replace_section'})
+                           'replace_section', 'upload_extend', 'mashup', 'speech'})
 _SONG_TEXT_FIELDS = ('prompt', 'style', 'title', 'lyrics', 'brand', 'tags', 'full_lyrics', 'negative_tags',
                      'model', 'filename', 'audio_id', 'task_id', 'song_url', 'vocal_gender', 'persona_id',
-                     'personaId', 'persona_model', 'personaModel')
+                     'personaId', 'persona_model', 'personaModel', 'script', 'tone')
 _SONG_SCALAR_FIELDS = ('instrumental', 'voice', 'bare', 'repeat', 'continue_at', 'start_time', 'end_time',
                        'owner_confirmed')
 
@@ -756,7 +769,8 @@ def _schedule_lyrics_fetch(task_id: str, audio_id: str, filename: str, lyrics: s
 # ---------------------------------------------------------------------------
 _GENERATION_ACTIONS = frozenset({
     'generate', 'jingle', 'sfx', 'extend', 'cover', 'add_vocals',
-    'add_instrumental', 'replace_section', 'voice_generate',
+    'add_instrumental', 'replace_section', 'voice_generate', 'upload_extend', 'mashup', 'speech',
+    'remove_fx', 'midi', 'cover_image', 'recover_audio',
 })
 _FAILED_QUEUE_MAX = 10
 
@@ -1008,6 +1022,42 @@ def _load_generated_metadata() -> dict:
     return {}
 
 
+def _save_second_version(clips: list, first: str, require_suno_host: bool = False) -> None:
+    """Suno returns two takes and both are paid for. The second goes to generated_music/versions/
+    (not a player list) and is named on the first song's metadata entry. Never raises."""
+    try:
+        if not first or len(clips) < 2:
+            return
+        clip = clips[1]
+        url = clip.get('audioUrl') or clip.get('audio_url') or clip.get('sourceAudioUrl')
+        if not url:
+            return
+        with _version_lock:
+            entry = _load_generated_metadata().get(first)
+            folder = GENERATED_MUSIC_DIR / 'versions'
+            have = (entry or {}).get('second_version') or {}
+            if entry is None or (have.get('filename') and (GENERATED_MUSIC_DIR / have['filename']).is_file()):
+                return
+            folder.mkdir(parents=True, exist_ok=True)
+            name, n = f'{Path(first).stem}-v2.mp3', 2
+            while (folder / name).exists():
+                name, n = f'{Path(first).stem}-v2-{n}.mp3', n + 1
+            saved = _download_capped(str(url), folder / name, require_https=True,
+                                     suno_only=require_suno_host)
+            if not saved:
+                return
+            note = {'filename': f'versions/{saved.name}', 'suno_id': clip.get('id', ''),
+                    'duration_seconds': round(clip.get('duration') or 0, 1), 'version_of': first}
+
+            def mutate(metadata):
+                if first in metadata:
+                    metadata[first]['second_version'] = note
+
+            _songs().update_metadata(GENERATED_METADATA_FILE.parent, GENERATED_METADATA_FILE.name, mutate)
+    except Exception as exc:  # the first take is delivered whatever happens to the second
+        logger.warning(f'Suno second take of {first} not saved: {type(exc).__name__}: {exc}')
+
+
 def _add_song_to_metadata(filename: str, title: str, prompt: str, style: str,
                           duration: float = 0, song_id: str = '',
                           kind: str = 'song', extra: dict = None,
@@ -1056,6 +1106,8 @@ def _add_song_to_metadata(filename: str, title: str, prompt: str, style: str,
                 entry['style_prompt'] = prev['style_prompt']
             elif prev.get('created_date'):
                 entry.pop('style_prompt', None)
+        if prev.get('second_version') and prev.get('suno_id') == song_id:
+            entry['second_version'] = prev['second_version']
         for id_key in ('task_id', 'suno_id'):
             if not entry.get(id_key) and prev.get(id_key):
                 entry[id_key] = prev[id_key]
@@ -1142,11 +1194,13 @@ def _guess_genre(text: str) -> str:
 
 
 # 'active' is also NOT in app.py's _PUBLIC_READ_ACTIONS, so the global sign-in check covers it too.
-_PRIVATE_READ_ACTIONS = frozenset({'list', 'list_jingles', 'status', 'active'})   # jingle_styles, credits: not tenant data
+_PRIVATE_READ_ACTIONS = frozenset({'list', 'list_jingles', 'status', 'active', 'song_kit', 'cover_image_info',
+                                   'recover_audio_info', 'remove_fx_info', 'midi_info'})   # jingle_styles, credits: not tenant data
 
 _CLIENT_REFUSED_ACTIONS = frozenset({
     'generate', 'jingle', 'sfx', 'extend', 'cover', 'add_vocals', 'add_instrumental', 'replace_section',
     'stem_separate', 'wav_convert', 'music_video', 'generate_persona', 'voice_generate',
+    'upload_extend', 'mashup', 'speech', 'remove_fx', 'midi', 'cover_image', 'recover_audio',
 })
 
 
@@ -1189,6 +1243,12 @@ def handle_suno():
             _refusal = None
         if _refusal:
             return jsonify({'action': 'error', 'response': _refusal, 'refused': True}), 403
+
+    if action == 'song_kit':      # reads saved files only, so it needs no API key
+        try:
+            return _action_song_kit(_q, body)
+        except _Bad as exc:
+            return jsonify({'action': 'error', 'response': str(exc)})
 
     if not SUNO_API_KEY:
         return jsonify({'action': 'error', 'response': 'SUNO_API_KEY not configured — add it to .env'})
@@ -1293,9 +1353,38 @@ def handle_suno():
         elif action == 'file_upload':
             return _action_file_upload(_q, body)
 
-        else:
-            return jsonify({'action': 'error', 'response': f"Unknown action '{action}'. Use: generate, jingle, sfx, list_jingles, jingle_styles, status, list, credits, extend, cover, add_vocals, add_instrumental, replace_section, generate_lyrics, timestamped_lyrics, wav_convert, stem_separate, stem_result, style_boost, music_video, song_details, generate_persona, voice_validate, voice_validate_info, voice_generate, voice_info, voice_check, file_upload"})
+        elif action == 'upload_extend':
+            return _action_upload_extend(_q, body)
 
+        elif action == 'mashup':
+            return _action_mashup(_q, body)
+
+        elif action == 'speech':
+            return _action_speech(_q, body)
+
+        elif action == 'voice_regenerate':
+            return _action_voice_regenerate(_q, body)
+
+        elif action == 'cover_image':
+            return _action_cover_image(_q, body)
+
+        elif action == 'recover_audio':
+            return _action_recover_audio(_q, body)
+
+        elif action == 'remove_fx':
+            return _action_remove_fx(_q, body)
+
+        elif action == 'midi':
+            return _action_midi(_q, body)
+
+        elif action in ('cover_image_info', 'recover_audio_info', 'remove_fx_info', 'midi_info'):
+            return _side_info(action[:-len('_info')], _q, body)
+
+        else:
+            return jsonify({'action': 'error', 'response': f"Unknown action '{action}'. Use: generate, jingle, sfx, list_jingles, jingle_styles, status, list, credits, extend, cover, add_vocals, add_instrumental, replace_section, generate_lyrics, timestamped_lyrics, wav_convert, stem_separate, stem_result, style_boost, music_video, song_details, generate_persona, voice_validate, voice_validate_info, voice_generate, voice_info, voice_check, file_upload, upload_extend, mashup, speech, voice_regenerate, cover_image, cover_image_info, recover_audio, recover_audio_info, remove_fx, remove_fx_info, midi, midi_info, song_kit"})
+
+    except _Bad as exc:
+        return jsonify({'action': 'error', 'response': str(exc)})
     except Exception as exc:
         logger.exception('Suno endpoint error')
         return jsonify({'action': 'error', 'response': f'Suno error: {exc}'}), 500
@@ -1389,7 +1478,17 @@ def _action_generate(_q, body: dict):
         except Exception as _ve:
             logger.warning(f'Suno voice-flag profile lookup failed: {_ve}')
 
-    if not prompt and not lyrics and not style:
+    model = _one_of(_q, body, ('model',), _ALL_MODELS, SUNO_DEFAULT_MODEL)
+    media = {}
+    for key, names, most in (('audioUrls', ('audio_urls', 'audioUrls'), 0),
+                             ('imageUrls', ('image_urls', 'imageUrls'), 5),
+                             ('videoUrls', ('video_urls', 'videoUrls'), 1),
+                             ('midiUrls', ('midi_urls', 'midiUrls'), 1)):
+        urls = _url_list(_q, body, names, most)
+        if urls:
+            media[key] = urls
+
+    if not prompt and not lyrics and not style and not media:
         return jsonify({'action': 'error', 'response': 'Need a prompt, lyrics, or style — tell me what kind of song to make.'})
 
     # Artist/song-name rewrite guard (host 074 / 080 / songs-never-blocked-on-licences):
@@ -1417,13 +1516,8 @@ def _action_generate(_q, body: dict):
     if _lab_l or _lab_p:
         logger.info(f'Suno generate: section labels normalised {(_lab_l + _lab_p)[:6]}')
 
-    _refusal, _guard_fp = _spend_guard('song', lyrics or prompt or style, title, body, fields={
-        'lyrics': lyrics, 'prompt': prompt, 'style': style, 'title': title, 'instrumental': instrumental,
-        'vocalGender': vocal_gender, 'personaId': persona_id, 'personaModel': persona_model, 'voice': use_voice})
-    if _refusal is not None:
-        return _refusal
-
     # Determine mode: custom (explicit lyrics) vs description (Suno writes lyrics)
+    wants_custom = _flag(_q, body, 'custom_mode', 'customMode')
     if lyrics:
         song_prompt = lyrics
         has_lyrics = True
@@ -1437,11 +1531,63 @@ def _action_generate(_q, body: dict):
     elif '[Verse' in prompt or '[Chorus' in prompt or '[Hook' in prompt or '[Bridge' in prompt:
         song_prompt = prompt
         has_lyrics = True
+    elif wants_custom:
+        if not (instrumental and style):
+            raise _Bad('custom_mode without lyrics needs instrumental=true and a style: in custom mode '
+                       'the prompt is sung word for word.')
+        song_prompt = ''
+        has_lyrics = True
     else:
         # Description mode — Suno auto-generates lyrics from the description
         combined = f'{style}. {prompt}' if style and prompt else (style or prompt)
-        song_prompt = combined[:500]
+        song_prompt = combined[:3000]
         has_lyrics = False
+    custom = has_lyrics or bool(persona_id and persona_model == 'voice_persona')
+
+    # The optional fields of the docs. All but the media ones exist in custom mode only.
+    extras = {}
+    negative = _p(_q, body, 'negative_tags', 'negativeTags')
+    if negative:
+        extras['negativeTags'] = _fits('negative_tags', negative, 1000)
+    duration = _number(_q, body, ('duration',), 10, 360)
+    if duration is not None:
+        if model not in _CURRENT_MODELS + ('V5_5',):
+            raise _Bad('duration only works with V5_5 and the V6 models.')
+        extras['duration'] = duration
+    for snake, camel in (('style_weight', 'styleWeight'), ('weirdness', 'weirdnessConstraint'),
+                         ('audio_weight', 'audioWeight')):
+        value = _number(_q, body, (snake, camel), 0, 1)
+        if value is not None:
+            extras[camel] = value
+    variety = _number(_q, body, ('variety',), 0, 4, whole=True)
+    if variety is not None:
+        extras['variety'] = variety
+    if _flag(_q, body, 'max_mode', 'maxMode'):     # the docs: costs twice the credits
+        if model not in _CURRENT_MODELS:
+            raise _Bad('max_mode only works with the V6 models.')
+        extras['maxMode'] = True
+    if extras and not custom:
+        raise _Bad(f'{", ".join(extras)} need custom mode: send lyrics (or custom_mode=true with '
+                   'instrumental=true and a style).')
+    if media and custom:
+        raise _Bad(f'{", ".join(media)} only work without lyrics (description mode).')
+    if instrumental and 'audioWeight' in extras:
+        raise _Bad('audio_weight is not supported without vocals.')
+    if custom:
+        lyric_limit, style_limit = _limits(model)
+        _fits('lyrics', song_prompt, lyric_limit)
+        _fits('style', style, style_limit)
+        title = title[:80]
+
+    shaping = dict(extras, **media)
+    if _p(_q, body, 'model'):
+        shaping['model'] = model
+    _refusal, _guard_fp = _spend_guard('song', lyrics or prompt or style, title, body, fields={
+        'lyrics': lyrics, 'prompt': prompt, 'style': style, 'title': title, 'instrumental': instrumental,
+        'vocalGender': vocal_gender, 'personaId': persona_id, 'personaModel': persona_model, 'voice': use_voice,
+        **shaping})
+    if _refusal is not None:
+        return _refusal
 
     # Build Suno API request
     if has_lyrics:
@@ -1449,21 +1595,24 @@ def _action_generate(_q, body: dict):
             'prompt': song_prompt,
             'customMode': True,
             'instrumental': instrumental,
-            'model': 'V5_5',
+            'model': model,
             'vocalGender': vocal_gender,
             'negativeTags': 'low quality, mumbling, distorted, off-key',
             'style': style or 'Catchy, Radio-friendly, Professional',
         }
+        if not song_prompt:
+            del request_body['prompt']
         if title:
             request_body['title'] = title
     else:
+        # The docs: vocalGender is not to be sent outside custom mode.
         request_body = {
             'prompt': song_prompt,
             'customMode': False,
             'instrumental': instrumental,
-            'model': 'V5_5',
-            'vocalGender': vocal_gender,
+            'model': model,
         }
+    request_body.update(shaping)
 
     # Attach persona / cloned-voice if provided. voice_persona only works in
     # custom mode — if a cloned voice was requested in description mode, promote
@@ -1473,6 +1622,7 @@ def _action_generate(_q, body: dict):
         request_body['personaModel'] = persona_model or 'style_persona'
         if request_body['personaModel'] == 'voice_persona' and not request_body.get('customMode'):
             request_body['customMode'] = True
+            request_body['vocalGender'] = vocal_gender
         logger.info(f'Suno generate: persona {request_body["personaModel"]} id={persona_id[:12]}…')
 
     if SUNO_CALLBACK_URL:
@@ -1572,26 +1722,16 @@ def _action_sfx(_q, body: dict):
 
     request_body = {
         'prompt': prompt,
-        # V5_5 matches the proven story.py path (routes/story.py gen_suno_sound,
-        # shipped 2026-05-28). sunoapi.org docs say "V5 only" for this endpoint
-        # but production uses V5_5 successfully with better quality — match it.
-        'model': 'V5_5',
+        'model': _one_of(_q, body, ('model',), _ALL_MODELS, SUNO_DEFAULT_MODEL),
         'soundLoop': sound_loop,
     }
-
-    # Optional tempo (BPM 1-300)
-    tempo_raw = _q('tempo') or body.get('tempo', '')
-    if tempo_raw not in (None, ''):
-        try:
-            tempo = int(tempo_raw)
-            if 1 <= tempo <= 300:
-                request_body['soundTempo'] = tempo
-        except (TypeError, ValueError):
-            pass
-
-    # Optional musical key
-    key = (_q('key') or body.get('key', '')).strip()
+    tempo = _number(_q, body, ('tempo',), 1, 300, whole=True)
+    if tempo is not None:
+        request_body['soundTempo'] = tempo
+    key = _p(_q, body, 'key')
     if key and key.lower() != 'any':
+        if key not in _SOUND_KEYS:
+            raise _Bad(f'key must be one of: {", ".join(_SOUND_KEYS)}.')
         request_body['soundKey'] = key
 
     # NOTE: deliberately NO callBackUrl for SFX. SFX complete via polling
@@ -1928,6 +2068,8 @@ def _action_status(job_id: str):
     try:
         # WAV / video / lyrics jobs produce a file or text, not a song: their result
         # lives behind a different record-info endpoint (see _PROCESS_RESULTS).
+        if job.get('record'):
+            return _side_status(job)
         if job.get('kind') in _PROCESS_RESULTS:
             return _process_status(job_id, job)
         return jsonify(_song_status(job_id, job))
@@ -2086,7 +2228,8 @@ def _song_status(job_id: str, job: dict, retry: bool = False) -> dict:
                                   title=_clip.get('title', ''),
                                   duration=_clip.get('duration', 0), leg='poller')
                     # Suno returns 2 clips per generation — only take the first one
-                    songs = songs[:1] if songs else []
+                    takes = list(songs or [])
+                    songs = takes[:1]
                     final_why = ''   # set when trying again could not help
                     for song in songs:
                         # sourceAudioUrl is the original/high-quality URL the
@@ -2202,6 +2345,7 @@ def _song_status(job_id: str, job: dict, retry: bool = False) -> dict:
                                 suno_tags=song.get('tags', ''),
                                 style_borrowed=job.get('style_borrowed', False),
                             )
+                            _save_second_version(takes, filename)
                             # audioId is the clip's own id — never the task_id fallback.
                             _schedule_lyrics_fetch(task_id, song.get('id', ''), filename,
                                                    lyrics=song_lyrics,
@@ -2324,7 +2468,7 @@ _COLLECT_FOR_S = 24 * 3600      # then give up (also the oldest task recovered a
 _COLLECT_MAX_TRIES = 40
 _COLLECT_RECOVER_MAX = 20
 _COLLECT_OPS = frozenset({'song', 'jingle', 'extend', 'cover', 'add_vocals',
-                          'add_instrumental', 'replace_section'})
+                          'add_instrumental', 'replace_section', 'upload_extend', 'mashup'})
 
 
 def _collectable(job: dict) -> bool:
@@ -2647,31 +2791,38 @@ def _action_extend(_q, body: dict):
     if not src['audio_id']:
         return jsonify({'action': 'error', 'response': 'Need a song with a known Suno audio id to extend.'})
 
-    prompt = (_q('prompt') or body.get('prompt', '')).strip()
-    style = (_q('style') or body.get('style', '')).strip() or src['style'] or 'Same style as original'
-    title = (_q('title') or body.get('title', '')).strip() or src['title'] or 'Extended Track'
-    model = (_q('model') or body.get('model', '')).strip() or 'V5_5'
+    # In custom mode (the only one here) the prompt IS the lyrics: nothing is ever made up for it.
+    prompt = _p(_q, body, 'lyrics', 'prompt')
+    given_style = _p(_q, body, 'style')
+    style = given_style or src['style'] or 'Same style as original'
+    given_title = _p(_q, body, 'title')
+    title = (given_title or src['title'] or 'Extended Track')[:100]
+    model = _one_of(_q, body, ('model',), _ALL_MODELS, SUNO_DEFAULT_MODEL)
+    lyric_limit, style_limit = _limits(model)
+    _fits('prompt', prompt, lyric_limit)
+    _fits('style', given_style, style_limit)
 
-    continue_at_raw = _q('continue_at') or body.get('continue_at', '')
-    request_body = {
-        'audioId': src['audio_id'],
-        'model': model,
-    }
+    request_body = {'audioId': src['audio_id'], 'model': model}
     if src['task_id']:
         request_body['taskId'] = src['task_id']
-
-    # defaultParamFlag=true → we provide prompt/style/title/continueAt.
-    if prompt or continue_at_raw not in (None, ''):
-        request_body['defaultParamFlag'] = True
-        request_body['prompt'] = prompt or 'Continue the song naturally'
-        request_body['style'] = style
+    continue_at = _number(_q, body, ('continue_at', 'continueAt'), 0, 36000)
+    if continue_at is not None:
+        length = (src['meta'] or {}).get('duration_seconds') or 0
+        if continue_at <= 0 or (length and continue_at >= length):
+            raise _Bad('continue_at must be more than 0 and less than the length of the song'
+                       + (f' ({length} s).' if length else '.'))
+        request_body['continueAt'] = continue_at
+    if _flag(_q, body, 'instrumental'):
+        if prompt:
+            raise _Bad('An instrumental extend takes no lyrics or prompt.')
+        request_body['instrumental'] = True
+    if prompt:
+        request_body['prompt'] = prompt
+    steered = bool(prompt) or continue_at is not None
+    if given_style or steered:
+        request_body['style'] = style[:style_limit]
+    if given_title or steered:
         request_body['title'] = title
-        try:
-            request_body['continueAt'] = float(continue_at_raw)
-        except (TypeError, ValueError):
-            request_body['continueAt'] = 0
-    else:
-        request_body['defaultParamFlag'] = False
 
     return _submit_suno_job(
         '/api/v1/generate/extend', request_body, 'extend',
@@ -2688,28 +2839,22 @@ def _action_cover(_q, body: dict):
     if not src['upload_url']:
         return jsonify({'action': 'error', 'response': 'Need a public song URL to cover — set PUBLIC_BASE_URL/DOMAIN or pass song_url.'})
 
-    prompt = (_q('prompt') or body.get('prompt', '')).strip()
-    style = (_q('style') or body.get('style', '')).strip()
-    title = (_q('title') or body.get('title', '')).strip() or (f"{src['title']} (Cover)" if src['title'] else 'Cover')
-    model = (_q('model') or body.get('model', '')).strip() or 'V5_5'
-    instrumental_raw = _q('instrumental') or body.get('instrumental', False)
-    instrumental = instrumental_raw if isinstance(instrumental_raw, bool) else str(instrumental_raw).lower() in ('true', '1', 'yes')
+    # This endpoint is always custom mode, where the prompt IS the lyrics: send only the caller's.
+    prompt = _p(_q, body, 'lyrics', 'prompt')
+    style = _p(_q, body, 'style')
+    title = (_p(_q, body, 'title') or (f"{src['title']} (Cover)" if src['title'] else 'Cover'))[:80]
+    model = _one_of(_q, body, ('model',), _ALL_MODELS, SUNO_DEFAULT_MODEL)
+    instrumental = _flag(_q, body, 'instrumental')
+    lyric_limit, style_limit = _limits(model)
+    _fits('prompt', prompt, lyric_limit)
+    _fits('style', style, style_limit)
 
-    # Custom mode when an explicit style is supplied (lets us steer the remix).
-    custom_mode = bool(style)
-    request_body = {
-        'uploadUrl': src['upload_url'],
-        'customMode': custom_mode,
-        'instrumental': instrumental,
-        'model': model,
-    }
-    if custom_mode:
+    request_body = {'uploadUrl': src['upload_url'], 'instrumental': instrumental, 'model': model,
+                    'title': title}
+    if style:
         request_body['style'] = style
-        request_body['title'] = title
-        if not instrumental:
-            request_body['prompt'] = prompt or 'Reimagine this song in the new style'
-    else:
-        request_body['prompt'] = (prompt or 'Cover version')[:500]
+    if prompt and not instrumental:
+        request_body['prompt'] = prompt
 
     return _submit_suno_job(
         '/api/v1/generate/upload-cover', request_body, 'cover',
@@ -2730,7 +2875,7 @@ def _action_add_vocals(_q, body: dict):
         return jsonify({'action': 'error', 'response': 'Describe the vocals/lyrics to add (prompt is required).'})
     style = (_q('style') or body.get('style', '')).strip() or src['style'] or 'Pop'
     title = (_q('title') or body.get('title', '')).strip() or (f"{src['title']} (Vocals)" if src['title'] else 'Vocal Version')
-    model = (_q('model') or body.get('model', '')).strip() or 'V5_5'
+    model = _one_of(_q, body, ('model',), _ALL_MODELS, SUNO_DEFAULT_MODEL)
     vocal_gender = (_q('vocal_gender') or body.get('vocal_gender', '')).strip().lower()
 
     request_body = {
@@ -2762,7 +2907,7 @@ def _action_add_instrumental(_q, body: dict):
 
     tags = (_q('tags') or body.get('tags', '')).strip() or (_q('style') or body.get('style', '')).strip() or src['style'] or 'instrumental backing'
     title = (_q('title') or body.get('title', '')).strip() or (f"{src['title']} (Instrumental)" if src['title'] else 'Instrumental Version')
-    model = (_q('model') or body.get('model', '')).strip() or 'V5_5'
+    model = _one_of(_q, body, ('model',), _ALL_MODELS, SUNO_DEFAULT_MODEL)
 
     request_body = {
         'uploadUrl': src['upload_url'],
@@ -2801,6 +2946,12 @@ def _action_replace_section(_q, body: dict):
         return jsonify({'action': 'error', 'response': 'start_time and end_time must be numbers (seconds).'})
     if not (end_s > start_s):
         return jsonify({'action': 'error', 'response': 'end_time must be greater than start_time.'})
+    if start_s < 0 or round(end_s - start_s, 2) < 10:
+        return jsonify({'action': 'error', 'response': 'The replaced part must be at least 10 seconds long.'})
+    length = (src['meta'] or {}).get('duration_seconds') or 0
+    if length and end_s - start_s > length / 2:
+        return jsonify({'action': 'error',
+                        'response': f'At most half of the song ({length / 2:.1f} s) can be replaced at once.'})
 
     request_body = {
         'taskId': src['task_id'],
@@ -3000,14 +3151,69 @@ def _stem_name_for(src_name: str, task_id: str) -> str:
     return ''.join(ch for ch in name_stem if ch.isalnum() or ch in '-_')[:60] or task_id[:12]
 
 
+# response field -> file name part (docs: get-vocal-separation-details). originUrl is the mix itself.
+_STEM_FIELDS = {'vocalurl': 'vocal', 'instrumentalurl': 'instrumental', 'backingvocalsurl': 'backing_vocals',
+                'drumsurl': 'drums', 'bassurl': 'bass', 'guitarurl': 'guitar', 'keyboardurl': 'keyboard',
+                'percussionurl': 'percussion', 'stringsurl': 'strings', 'synthurl': 'synth', 'fxurl': 'fx',
+                'brassurl': 'brass', 'woodwindsurl': 'woodwinds'}
+
+
+def _stem_key(name: str) -> str:
+    key = re.sub(r'[^a-z0-9]+', '_', str(name).lower()).strip('_')[:40]
+    return {'vocals': 'vocal', 'backing_vocal': 'backing_vocals'}.get(key, key)
+
+
+def _stem_manifest(name_stem: str) -> dict:
+    """What was separated for this track: tasks, types and the provider's id of each stem."""
+    try:
+        sheet = json.loads(Anchored(_CANVAS_ROOT, _stems_dir() / f'{name_stem}.stems.json').read_text())
+        return sheet if isinstance(sheet, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _stem_note(name_stem: str, task_id: str, urls: dict, saved: dict, ids: dict) -> None:
+    """Write down what a separation gave. The pending marker goes only when all of it is on disk."""
+    sheet = _stem_manifest(name_stem)
+    stems = sheet.setdefault('stems', {})
+    for key in saved:
+        stems.setdefault(key, {})
+        if ids.get(key):
+            stems[key] = {'id': ids[key], 'task_id': task_id}
+    sheet['separations'] = [t for t in sheet.get('separations', []) if t != task_id] + [task_id]
+    sheet['missing'] = sorted(set(urls) - set(saved))
+    pending = _stem_read_pending(name_stem)
+    if pending.get('task_id') == task_id and not sheet['missing']:
+        sheet['types'] = sorted(set(sheet.get('types', [])) | {pending.get('type', '')})
+        if pending.get('type') == 'split_stem_advanced':
+            sheet['advanced'] = sorted(set(sheet.get('advanced', [])) | {pending.get('stem', '')})
+    try:
+        Anchored(_CANVAS_ROOT, _stems_dir() / f'{name_stem}.stems.json').atomic_write_text(json.dumps(sheet))
+    except OSError as exc:
+        logger.warning(f'stem sheet write failed ({name_stem}): {exc}')
+    if saved and not sheet['missing']:
+        _stem_clear_pending(name_stem)
+
+
 def _stem_disk_urls(name_stem: str) -> dict:
-    """URLs for stems already persisted to disk ({} if the vocal is missing)."""
+    """URLs for stems already on disk. Without a stem sheet: {} if the vocal is missing."""
+    sheet = _stem_manifest(name_stem)
     found = {}
-    for kind_key in ('vocal', 'instrumental'):
-        p = _stems_dir() / f'{name_stem}-{kind_key}.mp3'
+    for kind_key in sorted({'vocal', 'instrumental', *sheet.get('stems', {})}):
+        p = _stems_dir() / f'{name_stem}-{_stem_key(kind_key)}.mp3'
         if p.exists() and p.stat().st_size > 0:
             found[kind_key] = f'/canvas-data/stems/{p.name}'
-    return found if found.get('vocal') else {}
+    return found if found.get('vocal') or sheet.get('stems') else {}
+
+
+def _stem_covered(name_stem: str, sep_type: str, stem: str) -> bool:
+    """Is what is asked for already on disk? A two-stem split does not answer for a full one."""
+    disk, sheet = _stem_disk_urls(name_stem), _stem_manifest(name_stem)
+    if sep_type == 'separate_vocal':
+        return bool(disk.get('vocal')) and (not sheet or bool(disk.get('instrumental')))
+    if not disk or sheet.get('missing') or sep_type not in sheet.get('types', []):
+        return False
+    return sep_type == 'split_stem' or stem in sheet.get('advanced', [])
 
 
 def _stem_pending_path(name_stem: str) -> Path:
@@ -3026,10 +3232,11 @@ def _stem_read_pending(name_stem: str) -> dict:
     return {}
 
 
-def _stem_write_pending(name_stem: str, task_id: str, sep_type: str):
+def _stem_write_pending(name_stem: str, task_id: str, sep_type: str, stem: str = '', replace: bool = False):
     try:
         Anchored(_CANVAS_ROOT, _stem_pending_path(name_stem)).write_text(json.dumps(
-            {'task_id': task_id, 'ts': time.time(), 'type': sep_type}))
+            {'task_id': task_id, 'ts': time.time(), 'type': sep_type, 'stem': stem,
+             'replace': replace}))
     except OSError as exc:
         logger.warning(f'stem pending marker write failed ({name_stem}): {exc}')
 
@@ -3055,25 +3262,40 @@ def _stem_name_from_marker(task_id: str) -> str:
     return ''
 
 
-def _find_stem_urls(obj, found: dict):
-    """Walk a Suno payload for vocal/instrumental URLs (key-name variants:
-    vocal_url / vocalUrl / instrumental_url / ...)."""
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            lk = k.lower().replace('_', '')
-            if isinstance(v, str) and v.startswith('http'):
-                if lk == 'vocalurl':
-                    found['vocal'] = v
-                elif lk == 'instrumentalurl':
-                    found['instrumental'] = v
-            else:
-                _find_stem_urls(v, found)
-    elif isinstance(obj, list):
-        for item in obj:
-            _find_stem_urls(item, found)
+def _find_stem_urls(obj, found: dict, ids: dict = None):
+    """Walk a Suno payload for stem URLs (camelCase or snake_case). originData items
+    add the provider's ids, and any stem that has no field of its own."""
+    extras = []
+
+    def walk(o):
+        if isinstance(o, dict):
+            url = o.get('audio_url') or o.get('audioUrl')
+            group = o.get('stem_type_group_name') or o.get('stemTypeGroupName')
+            if group and isinstance(url, str) and url.startswith('http'):
+                extras.append((group, url, o.get('id')))
+                return
+            for k, v in o.items():
+                kind = _STEM_FIELDS.get(k.lower().replace('_', ''))
+                if isinstance(v, str) and v.startswith('http'):
+                    if kind:
+                        found[kind] = v
+                else:
+                    walk(v)
+        elif isinstance(o, list):
+            for item in o:
+                walk(item)
+
+    walk(obj)
+    for group, url, stem_id in extras:
+        key = next((k for k, u in found.items() if u == url), '') or _stem_key(group)
+        if not key:
+            continue
+        found.setdefault(key, url)
+        if stem_id and ids is not None:
+            ids.setdefault(key, str(stem_id))
 
 
-def _persist_stem_urls(urls: dict, name_stem: str, suno_only: bool = False) -> dict:
+def _persist_stem_urls(urls: dict, name_stem: str, suno_only: bool = False, replace: bool = False) -> dict:
     """Download remote stem URLs into the stems dir. Returns local URLs saved."""
     stems_dir = _stems_dir()
     stems_dir.mkdir(parents=True, exist_ok=True)
@@ -3081,11 +3303,14 @@ def _persist_stem_urls(urls: dict, name_stem: str, suno_only: bool = False) -> d
     for kind_key, url in urls.items():
         if not _is_safe_download_url(url) or not url.lower().startswith('https://'):
             continue
-        p = stems_dir / f'{name_stem}-{kind_key}.mp3'
-        if not p.exists():
+        p = stems_dir / f'{name_stem}-{_stem_key(kind_key)}.mp3'
+        if replace or not p.exists():
             try:
                 r = _safe_get(url, timeout=120, require_https=True, suno_only=suno_only)
                 if r.status_code == 200 and 0 < len(r.content) <= SUNO_MAX_DOWNLOAD_BYTES:
+                    if p.exists():       # an order made again on purpose: the earlier file is kept
+                        rename_beneath(_CANVAS_ROOT, rel_under(_CANVAS_ROOT, p),
+                                       rel_under(_CANVAS_ROOT, p.with_name(f'{p.stem}.before-{time.time_ns()}.mp3')))
                     Anchored(_CANVAS_ROOT, p).write_bytes(r.content)
                     logger.info(f'stems: downloaded {kind_key} → {p.name} ({len(r.content)} bytes)')
             except _HostRefused:
@@ -3095,8 +3320,6 @@ def _persist_stem_urls(urls: dict, name_stem: str, suno_only: bool = False) -> d
                 continue
         if p.exists() and p.stat().st_size > 0:
             saved[kind_key] = f'/canvas-data/stems/{p.name}'
-    if saved.get('vocal'):
-        _stem_clear_pending(name_stem)
     return saved
 
 
@@ -3104,8 +3327,9 @@ def _fetch_stems_once(task_id: str, name_stem: str) -> dict:
     """One record-info poll + persist attempt. No Flask objects — safe in threads.
     Returns {'status': 'complete'|'pending'|'failed', 'urls': {...}, 'error': str}."""
     disk = _stem_disk_urls(name_stem)
-    if disk:
-        _stem_clear_pending(name_stem)
+    # A running order for THIS task means the files on disk are from an earlier separation.
+    if disk and not _stem_manifest(name_stem).get('missing') \
+            and _stem_read_pending(name_stem).get('task_id') != task_id:
         return {'status': 'complete', 'urls': disk, 'cached': True}
 
     resp = http_requests.get(
@@ -3115,9 +3339,10 @@ def _fetch_stems_once(task_id: str, name_stem: str) -> dict:
         return {'status': 'pending', 'error': f'Suno API HTTP {resp.status_code}: {resp.text[:200]}'}
     data = resp.json().get('data') or {}
 
-    urls = {}
-    _find_stem_urls(data, urls)
-    if not urls.get('vocal'):
+    urls, ids = {}, {}
+    _find_stem_urls(data, urls, ids)
+    finished = str(data.get('successFlag', '') or '').upper() == 'SUCCESS'
+    if not (urls.get('vocal') or (finished and urls)):
         status = str(data.get('successFlag', '') or data.get('status', '')).upper()
         if status in ('CREATE_TASK_FAILED', 'GENERATE_AUDIO_FAILED', 'CALLBACK_EXCEPTION',
                       'SENSITIVE_WORD_ERROR', 'FAIL', 'FAILED'):
@@ -3125,10 +3350,15 @@ def _fetch_stems_once(task_id: str, name_stem: str) -> dict:
             return {'status': 'failed', 'error': f'Stem separation failed: {status}'}
         return {'status': 'pending'}
 
-    saved = _persist_stem_urls(urls, name_stem)
-    if not saved.get('vocal'):
+    order = _stem_read_pending(name_stem)
+    saved = _persist_stem_urls(urls, name_stem,
+                               replace=bool(order.get('replace') and order.get('task_id') == task_id))
+    _stem_note(name_stem, task_id, urls, saved, ids)
+    if urls.get('vocal') and not saved.get('vocal'):
         return {'status': 'pending', 'error': 'stems ready upstream but the vocal download failed'}
-    return {'status': 'complete', 'urls': saved}
+    if set(urls) - set(saved):
+        return {'status': 'pending', 'error': 'stems ready upstream but some downloads failed; poll again'}
+    return {'status': 'complete', 'urls': _stem_disk_urls(name_stem)}
 
 
 def _spawn_stem_poller(task_id: str, name_stem: str):
@@ -3204,6 +3434,12 @@ def _action_stem_separate(_q, body: dict):
     if sep_type not in ('separate_vocal', 'split_stem', 'split_stem_advanced'):
         sep_type = 'separate_vocal'
 
+    # stemName only matters for split_stem_advanced (one of the names in the docs).
+    stem_name = (_q('stem_name') or body.get('stem_name', '')).strip() or 'Lead Vocal'
+    if stem_name not in _STEM_NAMES:
+        raise _Bad(f'stem_name must be one of the Suno stem names, e.g. {", ".join(_STEM_NAMES[:12])}.')
+    wanted_stem = _stem_key(stem_name) if sep_type == 'split_stem_advanced' else ''
+
     name_stem = _stem_name_for(src['filename'], task_id)
     try:
         _stems_dir().mkdir(parents=True, exist_ok=True)
@@ -3213,9 +3449,10 @@ def _action_stem_separate(_q, body: dict):
                                     'Fix permissions on canvas-pages/_data/stems before separating (each attempt is billed).'})
 
     # Already separated → free, instant.
-    disk = _stem_disk_urls(name_stem)
-    if disk:
-        return jsonify({'action': 'complete', 'task_id': 'cached',
+    again = _flag(_q, body, 'repeat')     # only on purpose: it is charged again
+    if not again and _stem_covered(name_stem, sep_type, wanted_stem):
+        disk = _stem_disk_urls(name_stem)
+        return jsonify({'action': 'complete', 'task_id': 'cached', 'stems': disk,
                         'vocal_url': disk.get('vocal'), 'instrumental_url': disk.get('instrumental'),
                         'response': 'Stems already separated (cached).'})
 
@@ -3223,21 +3460,20 @@ def _action_stem_separate(_q, body: dict):
     pending = _stem_read_pending(name_stem)
     if pending:
         _spawn_stem_poller(pending['task_id'], name_stem)
+        if (pending.get('type') or sep_type, pending.get('stem') or '') != (sep_type, wanted_stem):
+            return jsonify({'action': 'error', 'code': 'stem_busy', 'task_id': pending['task_id'],
+                            'response': f"A {pending.get('type')} of this song is still running. Fetch it with "
+                                        'stem_result, then ask for this one. Nothing was ordered.'})
         return jsonify({'action': 'generating', 'task_id': pending['task_id'],
                         'kind': 'stem_separate', 'reused': True,
                         'response': 'Separation already in progress — resuming the existing task (not re-billed).'})
-
-    # stemName is required by the API schema for ALL types (only meaningful for
-    # split_stem_advanced, which isolates ONE named instrument). Default it so the
-    # existing separate_vocal / split_stem behavior keeps working unchanged.
-    stem_name = (_q('stem_name') or body.get('stem_name', '')).strip() or 'Lead Vocal'
 
     request_body = {'taskId': task_id, 'audioId': audio_id, 'type': sep_type, 'stemName': stem_name}
     if SUNO_CALLBACK_URL:
         request_body['callBackUrl'] = SUNO_CALLBACK_URL
 
     def _on_task_id(new_task_id):
-        _stem_write_pending(name_stem, new_task_id, sep_type)
+        _stem_write_pending(name_stem, new_task_id, sep_type, wanted_stem, again)
         _spawn_stem_poller(new_task_id, name_stem)
 
     return _submit_process_job(
@@ -3278,7 +3514,7 @@ def _action_stem_result(_q, body: dict):
     if task_id == 'cached':
         disk = _stem_disk_urls(name_stem)
         if disk:
-            return jsonify({'action': 'complete', 'task_id': task_id,
+            return jsonify({'action': 'complete', 'task_id': task_id, 'stems': disk,
                             'vocal_url': disk.get('vocal'), 'instrumental_url': disk.get('instrumental'),
                             'response': 'Stems ready (cached).'})
         return jsonify({'action': 'error', 'response': 'No cached stems found for this track.'})
@@ -3290,7 +3526,7 @@ def _action_stem_result(_q, body: dict):
 
     if res['status'] == 'complete':
         urls = res['urls']
-        return jsonify({'action': 'complete', 'task_id': task_id,
+        return jsonify({'action': 'complete', 'task_id': task_id, 'stems': urls,
                         'vocal_url': urls.get('vocal'), 'instrumental_url': urls.get('instrumental'),
                         'response': 'Stems ready (cached).' if res.get('cached') else 'Stems ready.'})
     if res['status'] == 'failed':
@@ -3744,6 +3980,9 @@ def _action_generate_persona(_q, body: dict):
     except (TypeError, ValueError):
         vocal_end = 30.0
 
+    if not (0 <= vocal_start < vocal_end):
+        return jsonify({'action': 'error', 'response': 'vocalEnd must be greater than vocalStart (both 0 or more).'})
+
     request_body = {
         'taskId': task_id,
         'audioId': audio_id,
@@ -3804,6 +4043,8 @@ def _action_voice_validate(_q, body: dict):
     request_body = {'voiceUrl': voice_url, 'vocalStartS': start_s, 'vocalEndS': end_s}
     language = (_q('language') or body.get('language', '')).strip()
     if language:
+        if language not in _VOICE_LANGUAGES:
+            raise _Bad(f'language must be one of: {", ".join(_VOICE_LANGUAGES)}.')
         request_body['language'] = language
     if SUNO_CALLBACK_URL:
         request_body['callBackUrl'] = SUNO_CALLBACK_URL
@@ -3892,6 +4133,8 @@ def _action_voice_generate(_q, body: dict):
         request_body['style'] = style
     skill = (_q('singerSkillLevel') or body.get('singerSkillLevel')
              or _q('singer_skill_level') or body.get('singer_skill_level', '')).strip() or 'beginner'
+    if skill not in _SINGER_LEVELS:
+        raise _Bad(f'singerSkillLevel must be one of: {", ".join(_SINGER_LEVELS)}.')
     request_body['singerSkillLevel'] = skill
     if SUNO_CALLBACK_URL:
         request_body['callBackUrl'] = SUNO_CALLBACK_URL
@@ -3987,19 +4230,23 @@ def _action_file_upload(_q, body: dict):
     endpoints can fetch it. POST {SUNO_FILE_UPLOAD_BASE}/api/file-url-upload —
     returns the hosted URL (used as uploadUrl/voiceUrl/verifyUrl). Same bearer auth."""
     file_url = (_q('fileUrl') or body.get('fileUrl') or _q('file_url') or body.get('file_url', '')).strip()
-    if not file_url:
-        return jsonify({'action': 'error', 'response': 'Need a fileUrl to host.'})
+    own = _p(_q, body, 'file')
+    if not (file_url or own):
+        return jsonify({'action': 'error', 'response': 'Need a fileUrl to host, or file (one of your own).'})
     upload_path = (_q('uploadPath') or body.get('uploadPath')
                    or _q('upload_path') or body.get('upload_path', '')).strip() or 'uploads'
     file_name = (_q('fileName') or body.get('fileName') or _q('file_name') or body.get('file_name', '')).strip()
 
+    upload_path = upload_path.strip('/')     # the docs: no leading or trailing slash
+    if '..' in upload_path:
+        raise _Bad('uploadPath must not contain "..".')
     request_body = {'fileUrl': file_url, 'uploadPath': upload_path}
     if file_name:
         request_body['fileName'] = file_name
 
-    logger.info(f'Suno file_upload: path={upload_path} url={file_url[:80]}')
+    logger.info(f'Suno file_upload: path={upload_path} source={(own or file_url)[:80]}')
     try:
-        resp = http_requests.post(
+        resp = _upload_own_file(own, upload_path) if own else http_requests.post(
             f'{SUNO_FILE_UPLOAD_BASE}/api/file-url-upload',
             headers=_suno_headers(),
             json=request_body,
@@ -4019,6 +4266,856 @@ def _action_file_upload(_q, body: dict):
         })
     except http_requests.RequestException as exc:
         return jsonify({'action': 'error', 'response': f"Couldn't reach Suno API: {exc}"})
+
+
+# ---------------------------------------------------------------------------
+# The rest of the Suno API (2026-12-27): upload_extend, mashup, speech,
+# voice_regenerate, song_kit, and the "side results" made FROM a song:
+# cover pictures, recovered links, dry (effects removed) audio and MIDI.
+# Written from the docs.sunoapi.org pages of that day and tested against a stub
+# server only: NOT YET RUN FOR REAL.
+# ---------------------------------------------------------------------------
+
+_SOUND_KEYS = ('Any',) + tuple(n + m for m in ('m', '') for n in
+                               ('C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'))
+_VOICE_LANGUAGES = ('en', 'zh', 'es', 'fr', 'pt', 'de', 'ja', 'ko', 'hi', 'ru')
+_SINGER_LEVELS = ('beginner', 'intermediate', 'advanced', 'professional')
+_STEM_NAMES = tuple((
+    'Lead Vocal|Drum Kit|Kick|Snare|Risers|Bass|Backing Vocals|Piano|Electric Guitar|Percussion|'
+    'String Section|Synth|Acoustic Guitar|Sound Effects|Synth Pad|Synth Bass|Guitar|Brass Section|Organ|'
+    'Electronic Drum Kit|Lead Electric Guitar|Synth Keys|Rhythm Electric Guitar|Electric Piano|Upright Bass|'
+    'Keyboards|Distorted Electric Guitar|Synth Strings|Synth Lead|Woodwinds|Rhythm Acoustic Guitar|Flute|Harp|'
+    'Tambourine|Trumpet|Arpeggiator|Accordion|Fiddle|Pedal Steel Guitar|Synth Voice|Violin|Digital Piano|'
+    'Synth Brass|Mandolin|Choir|Banjo|Bells|Clarinet|Tenor Saxophone|Trombone|Shaker|French Horn|Glockenspiel|'
+    'Electric Bass|Cello|Timpani|Harmonica|Marimba|Vibraphone|Lap Steel Guitar|Saxophone|Orchestra|Horns|'
+    'Cymbals|Hand Clap|Oboe|Celesta|Congas|Drone|Alto Saxophone|Double Bass|Ukulele|Harpsichord|'
+    'Baritone Saxophone|Xylophone|Tuba|Bass Guitar|Whistle|Lead Guitar|Rhodes|808|Bongos|Bassoon|Cowbell|'
+    'Viola|Sitar|Steel Drums|Piccolo|Theremin|Bagpipes|Hi-Hat|Music Box|Melodica|Tabla|Koto|Djembe|Taiko|'
+    'Didgeridoo').split('|'))
+
+
+class _Bad(ValueError):
+    """A request the docs would not accept. Raised before anything is sent or paid."""
+
+
+def _p(_q, body: dict, *names) -> str:
+    """The first of these parameters that was sent, as trimmed text ('' when none)."""
+    for name in names:
+        value = body.get(name)
+        if value is None or value == '':
+            value = _q(name)
+        if value is None or value == '':
+            continue
+        if not isinstance(value, (str, int, float)):
+            raise _Bad(f'{name} must be plain text or a number.')
+        value = str(value).strip()
+        if value:
+            return value
+    return ''
+
+
+def _flag(_q, body: dict, *names) -> bool:
+    return _p(_q, body, *names).lower() in ('true', '1', 'yes')
+
+
+def _number(_q, body: dict, names, low, high, whole=False):
+    raw = _p(_q, body, *names)
+    if not raw:
+        return None
+    try:
+        value = int(raw) if whole else float(raw)
+    except ValueError:
+        raise _Bad(f'{names[0]} must be a {"whole number" if whole else "number"}.')
+    if not (low <= value <= high):     # also refuses nan
+        raise _Bad(f'{names[0]} must be between {low} and {high}.')
+    return value
+
+
+def _one_of(_q, body: dict, names, allowed, default=''):
+    value = _p(_q, body, *names) or default
+    if value and value not in allowed:
+        raise _Bad(f'{names[0]} must be one of: {", ".join(allowed)}.')
+    return value
+
+
+def _text(_q, body: dict, names, limit: int) -> str:
+    value = _p(_q, body, *names)
+    if len(value) > limit:
+        raise _Bad(f'{names[0]} is {len(value)} characters; the limit is {limit}.')
+    return value
+
+
+def _limits(model: str):
+    """(lyrics, style) character limits of a model."""
+    return (3000, 200) if model == 'V4' else (5000, 1000)
+
+
+def _fits(name: str, value: str, limit: int) -> str:
+    if len(value) > limit:
+        raise _Bad(f'{name} is {len(value)} characters; the limit is {limit}.')
+    return value
+
+
+def _url_list(_q, body: dict, names, most: int = 0) -> list:
+    given = next((body.get(n) or _q(n) for n in names if body.get(n) or _q(n)), None)
+    if given is None:
+        return []
+    if isinstance(given, str):
+        given = [x.strip() for x in given.split(',') if x.strip()]
+    if not (isinstance(given, list) and all(isinstance(x, str) and re.match(r'^https?://', x) for x in given)):
+        raise _Bad(f'{names[0]} must be a list of http(s) URLs.')
+    if most and len(given) > most:
+        raise _Bad(f'{names[0]} takes at most {most}.')
+    return given
+
+
+def _own_name(name: str) -> str:
+    """A bare file name, never a path."""
+    if name and (name != os.path.basename(name) or '\\' in name or name.startswith('.')
+                 or any(ord(c) < 32 for c in name)):
+        raise _Bad('filename must be the plain name of a song, not a path.')
+    return name
+
+
+def _need_callback() -> str:
+    if not SUNO_CALLBACK_URL:
+        raise _Bad('Suno requires a callback address for this: set DOMAIN or SUNO_CALLBACK_URL.')
+    return SUNO_CALLBACK_URL
+
+
+def _source_url(name_or_url: str) -> str:
+    """A public URL Suno can fetch: an http(s) URL as given, or one of this tenant's songs."""
+    if re.match(r'^https?://', name_or_url):
+        return name_or_url
+    name = _own_name(name_or_url)
+    if not (GENERATED_MUSIC_DIR / name).is_file():
+        raise _Bad(f'No song named {name!r} in generated_music.')
+    if not _PUBLIC_BASE_URL:
+        raise _Bad('No public address for this server: set PUBLIC_BASE_URL/DOMAIN or pass a URL.')
+    return f'{_PUBLIC_BASE_URL}/generated_music/{quote(name)}'
+
+
+def _weights(_q, body: dict, request_body: dict) -> None:
+    """The optional controls the upload_extend and mashup pages share."""
+    gender = _one_of(_q, body, ('vocal_gender', 'vocalGender'), ('m', 'f'))
+    if gender:
+        request_body['vocalGender'] = gender
+    for snake, camel in (('style_weight', 'styleWeight'), ('weirdness', 'weirdnessConstraint'),
+                         ('audio_weight', 'audioWeight')):
+        value = _number(_q, body, (snake, camel), 0, 1)
+        if value is not None:
+            request_body[camel] = value
+    variety = _number(_q, body, ('variety',), 0, 4, whole=True)
+    if variety is not None:
+        request_body['variety'] = variety
+    persona = _p(_q, body, 'persona_id', 'personaId')
+    if persona:
+        request_body['personaId'] = persona
+        request_body['personaModel'] = _one_of(_q, body, ('persona_model', 'personaModel'),
+                                               ('style_persona', 'voice_persona'), 'style_persona')
+    if _flag(_q, body, 'max_mode', 'maxMode'):     # the docs: costs twice the credits
+        request_body['maxMode'] = True
+
+
+def _words(_q, body: dict, request_body: dict, model: str, title_limit: int) -> None:
+    """Lyrics (sent as `prompt`, so the name filter reads them), style, title, negative tags."""
+    lyrics = _text(_q, body, ('lyrics', 'prompt'), 3000 if model == 'V4' else 5000)
+    style = _text(_q, body, ('style',), 200 if model == 'V4' else 1000)
+    title = _text(_q, body, ('title',), title_limit)
+    for key, value in (('prompt', lyrics), ('style', style), ('title', title),
+                       ('negativeTags', _p(_q, body, 'negative_tags', 'negativeTags'))):
+        if value:
+            request_body[key] = value
+
+
+def _already_cooking(kind: str, request_body: dict, repeat: bool):
+    """The same order still being made is handed back, not bought again. -> (digest, response)."""
+    digest = suno_guard.request_fingerprint(kind, request_body)
+    if not repeat:
+        for job_id, job in list(suno_jobs.items()):
+            if job.get('order') == digest and job.get('status') == 'generating' \
+                    and time.time() - job.get('created_at', 0) < ACTIVE_JOB_MAX_AGE_S:
+                return digest, jsonify({'action': 'generating', 'job_id': job_id, 'reused': True,
+                                        'task_id': job.get('task_id', ''), 'kind': kind,
+                                        'response': 'The same order is already being made (not bought again). '
+                                                    'Send repeat=true for another take.'})
+    return digest, None
+
+
+def _action_upload_extend(_q, body: dict):
+    """POST /api/v1/generate/upload-extend: lengthen audio that did not come from Suno."""
+    source = _p(_q, body, 'song_url', 'uploadUrl', 'filename')
+    if not source:
+        raise _Bad('Need filename (a song of yours) or song_url (a hosted audio file, up to 8 minutes).')
+    model = _one_of(_q, body, ('model',), _ALL_MODELS, SUNO_DEFAULT_MODEL)
+    request_body = {'uploadUrl': _source_url(source), 'model': model,
+                    'instrumental': _flag(_q, body, 'instrumental'), 'callBackUrl': _need_callback()}
+    _words(_q, body, request_body, model, 100)
+    at = _number(_q, body, ('continue_at', 'continueAt'), 0, 480)
+    if at is not None:
+        length = (_load_generated_metadata().get(source) or {}).get('duration_seconds') or 0
+        if at <= 0 or (length and at >= length):
+            raise _Bad(f'continue_at must be above 0 and below the length of the audio ({length or 480} s).')
+        request_body['continueAt'] = at
+    _weights(_q, body, request_body)
+    digest, running = _already_cooking('upload_extend', request_body, _flag(_q, body, 'repeat'))
+    if running is not None:
+        return running
+    title = request_body.get('title') or 'Extended Track'
+    return _submit_suno_job('/api/v1/generate/upload-extend', request_body, 'upload_extend',
+                            job_extra={'title': title, 'order': digest}, op='upload_extend',
+                            response_msg=f"Extending into '{title}': check action=status in about 60s.")
+
+
+def _action_mashup(_q, body: dict):
+    """POST /api/v1/generate/mashup: one new song out of exactly two pieces of audio."""
+    given = body.get('filenames') or body.get('song_urls') or body.get('uploadUrlList') \
+        or _q('filenames') or _q('song_urls')
+    if isinstance(given, str):
+        given = [x.strip() for x in given.split(',')]
+    if not (isinstance(given, list) and len(given) == 2 and all(isinstance(x, str) and x for x in given)):
+        raise _Bad('Mashup needs exactly two sources: filenames (or song_urls) as a list of two.')
+    model = _one_of(_q, body, ('model',), _ALL_MODELS, SUNO_DEFAULT_MODEL)
+    request_body = {'uploadUrlList': [_source_url(x) for x in given], 'model': model,
+                    'callBackUrl': _need_callback()}
+    _words(_q, body, request_body, model, 80)
+    duration = _number(_q, body, ('duration',), 10, 360, whole=True)
+    if duration is not None:
+        if model not in _CURRENT_MODELS + ('V5_5',):
+            raise _Bad('duration only works with V5_5 and the V6 models.')
+        request_body['duration'] = duration
+    _weights(_q, body, request_body)
+    digest, running = _already_cooking('mashup', request_body, _flag(_q, body, 'repeat'))
+    if running is not None:
+        return running
+    title = request_body.get('title') or 'Mashup'
+    return _submit_suno_job('/api/v1/generate/mashup', request_body, 'mashup',
+                            job_extra={'title': title, 'order': digest}, op='mashup',
+                            response_msg=f"Mixing '{title}': check action=status in about 60s.")
+
+
+def _answer(resp):
+    """-> (body, '') for a good provider answer, else (body, what went wrong)."""
+    if resp.status_code != 200:
+        return {}, f'Suno API HTTP {resp.status_code}: {resp.text[:200]}'
+    try:
+        data = resp.json()
+        code = data.get('code')
+    except (ValueError, AttributeError):
+        return {}, 'Suno API gave an unreadable answer.'
+    return data, '' if code == 200 else f"Suno API error: {data.get('msg', 'Unknown error')}"
+
+
+def _action_voice_regenerate(_q, body: dict):
+    """POST /api/v1/voice/regenerate: a new check phrase for a voice_validate task.
+    The callback field really is spelled calBackUrl on this endpoint."""
+    task_id = _p(_q, body, 'task_id', 'taskId')
+    if not task_id:
+        raise _Bad('Need the task_id from action=voice_validate.')
+    try:
+        resp = http_requests.post(f'{SUNO_API_BASE}/api/v1/voice/regenerate', headers=_suno_headers(),
+                                  json={'taskId': task_id, 'calBackUrl': _need_callback()}, timeout=30)
+    except http_requests.RequestException as exc:
+        return jsonify({'action': 'error', 'response': f"Couldn't reach Suno API: {exc}"})
+    data, problem = _answer(resp)
+    if problem:
+        return jsonify({'action': 'error', 'response': problem})
+    _provider_receipt('voice_regenerate')
+    return jsonify({'action': 'voice_regenerate', 'data': data.get('data') or {},
+                    'response': 'New phrase asked for: poll action=voice_validate_info. Only the person '
+                                'whose voice it is may sing it, freshly recorded.'})
+
+
+# --- side results ----------------------------------------------------------
+# One record per order in generated_music/kit/: what was asked, for which song, the
+# provider task and the files saved. It is what stops a second payment (also after a
+# restart) and what song_kit reads.
+
+_SIDE = {
+    'cover_image': {'order': '/api/v1/suno/cover/generate', 'record': '/api/v1/suno/cover/record-info',
+                    'param': 'taskId', 'subdir': 'covers', 'noun': 'cover pictures'},
+    'recover_audio': {'order': '/api/v1/suno/recovery', 'record': '/api/v1/suno/recovery/record-info',
+                      'param': 'task_id', 'subdir': 'recovered', 'noun': 'recovered audio'},
+    'remove_fx': {'order': '/api/v1/remove-fx/generate', 'record': '/api/v1/remove-fx/record-info',
+                  'param': 'taskId', 'subdir': 'removefx', 'noun': 'dry audio'},
+    'midi': {'order': '/api/v1/midi/generate', 'record': '/api/v1/midi/record-info',
+             'param': 'taskId', 'subdir': 'midi', 'noun': 'MIDI notes'},
+    'speech': {'order': '/api/v1/generate/speech', 'record': '/api/v1/generate/record-info',
+               'param': 'taskId', 'subdir': 'speech', 'noun': 'speech'},
+}
+_side_order_lock = threading.Lock()     # check + order: one at a time
+_side_save_lock = threading.RLock()     # check the task + save its files: one at a time
+_side_pollers: set = set()
+_SIDE_POLL_SECONDS = 10
+_SIDE_POLL_DEADLINE = 15 * 60
+
+
+def _kit_dir() -> Path:
+    return GENERATED_MUSIC_DIR / 'kit'
+
+
+def _side_write(rec: dict) -> None:
+    _kit_dir().mkdir(parents=True, exist_ok=True)
+    Anchored(GENERATED_MUSIC_DIR, _kit_dir() / f"{rec['id']}.json").atomic_write_text(json.dumps(rec, indent=2))
+
+
+def _side_records() -> list:
+    """Every record, oldest first. A bad file is skipped."""
+    out = []
+    for path in sorted(_kit_dir().glob('*.json')) if _kit_dir().is_dir() else []:
+        try:
+            rec = json.loads(Anchored(GENERATED_MUSIC_DIR, path).read_text(max_bytes=1024 * 1024))
+            if isinstance(rec, dict) and rec.get('id') and rec.get('op') in _SIDE:
+                out.append(rec)
+        except (OSError, ValueError):
+            continue
+    return sorted(out, key=lambda r: r.get('created', 0))
+
+
+def _side_of_task(task_id: str):
+    return next((r for r in reversed(_side_records()) if task_id and r.get('task_id') == task_id), None)
+
+
+def _files_there(rec: dict) -> bool:
+    files = rec.get('files') or []
+    return bool(files) and all((GENERATED_MUSIC_DIR / _SIDE[rec['op']]['subdir'] / f['name']).is_file()
+                               for f in files)
+
+
+def _file_urls(rec: dict) -> list:
+    sub = _SIDE[rec['op']]['subdir']
+    return [dict(f, url=f"/generated_music/{sub}/{f['name']}") for f in rec.get('files') or []
+            if (GENERATED_MUSIC_DIR / sub / f['name']).is_file()]
+
+
+def _side_parse(op: str, answer: dict):
+    """A record-info answer -> ('pending'|'failed'|'done', payload, reason), per the docs page of each."""
+    data = answer.get('data')
+    code = answer.get('code')
+    if op == 'recover_audio':        # 201 running, 200 at least one recovered, 500 none
+        if code == 200 and isinstance(data, list):
+            good = [i for i in data if isinstance(i, dict) and i.get('status') == 'success' and i.get('audio_url')]
+            return ('done', good, '') if good else ('failed', None, 'no track could be recovered')
+        if code == 500:
+            why = '; '.join(sorted({str(i.get('error')) for i in data or [] if isinstance(i, dict)}))
+            return 'failed', None, why or str(answer.get('msg'))
+        return 'pending', None, ''
+    if code != 200 or not isinstance(data, dict):
+        return 'pending', None, ''
+    reason = str(data.get('errorMessage') or '')
+    if op in ('cover_image', 'midi'):
+        flag = data.get('successFlag')
+        if flag in ((3,) if op == 'cover_image' else (2, 3)):
+            return 'failed', None, reason or f'flag {flag}'
+        if flag != 1:
+            return 'pending', None, ''
+        if op == 'midi':
+            midi = data.get('midiData')
+            return ('done', midi, '') if midi else ('pending', None, '')
+        images = (data.get('response') or {}).get('images') or []
+        return ('done', images, '') if images else ('pending', None, '')
+    if op == 'remove_fx':
+        flag = str(data.get('successFlag') or '').upper()
+        tracks = [t for t in (data.get('response') or {}).get('originData') or []
+                  if isinstance(t, dict) and t.get('audio_url')]
+    else:                            # speech: the music record-info shape
+        flag = str(data.get('status') or '').upper()
+        tracks = [t for t in (data.get('response') or {}).get('sunoData') or []
+                  if isinstance(t, dict) and (t.get('audioUrl') or t.get('audio_url'))]
+    if flag in _SONG_FAILED_STATES:
+        return 'failed', None, reason or flag
+    if flag in ('SUCCESS', 'CALLBACK_EXCEPTION') and tracks:
+        return 'done', tracks, ''
+    return 'pending', None, ''
+
+
+def _side_name(rec: dict, part: str, ext: str) -> str:
+    src = (rec.get('source') or {}).get('filename') or ''
+    base = _slugify_title(Path(src).stem) if src else rec['op'].replace('_', '-')
+    return f"{base}-{_process_tid(rec['task_id'])}-{part}{ext}"
+
+
+def _side_save(rec: dict, payload) -> bool:
+    """Put the finished result on disk. True only when every file of it is there."""
+    op = rec['op']
+    sub = _SIDE[op]['subdir']
+    folder = GENERATED_MUSIC_DIR / sub
+    folder.mkdir(parents=True, exist_ok=True)
+    have = {f['part']: f for f in rec.get('files') or [] if (folder / f['name']).is_file()}
+    wanted = []
+    if op == 'midi':
+        wanted = [('notes', None, '.json', {})]
+    else:
+        for n, item in enumerate(payload, 1):
+            if op == 'cover_image':
+                ext = Path(urlparse(str(item)).path).suffix.lower()
+                wanted.append((str(n), str(item), ext if ext in ('.png', '.jpg', '.jpeg', '.webp') else '.jpg', {}))
+            else:
+                url = item.get('audio_url') or item.get('audioUrl')
+                extra = {'audio_id': str(item.get('id') or ''), 'title': str(item.get('title') or ''),
+                         'duration': item.get('duration') or 0}
+                wanted.append((str(n), url, '.mp3', extra))
+    for part, url, ext, extra in wanted:
+        if part in have:
+            continue
+        name = _side_name(rec, part, ext)
+        if url is None:
+            data = json.dumps(payload).encode()
+            used = _songs().add_file(GENERATED_MUSIC_DIR, f'{sub}/{name}', lambda out: out.write(data),
+                                     paid=True, expected=len(data))
+        else:
+            # A name already taken belongs to another result: never reused, never written over.
+            stem, i = name[:-len(ext)], 2
+            while (folder / name).exists():
+                name, i = f'{stem}-{i}{ext}', i + 1
+            saved = _download_capped(str(url), folder / name, require_https=True)
+            used = saved.name if saved else None
+        if used:
+            have[part] = dict(extra, part=part, name=used)
+    rec['files'] = [have[w[0]] for w in wanted if w[0] in have]
+    return bool(wanted) and len(rec['files']) == len(wanted)
+
+
+def _side_refresh(rec: dict) -> dict:
+    """Ask the provider once (free) and save what is ready. Returns the record. Never raises."""
+    spec = _SIDE[rec['op']]
+    with _side_save_lock:
+        current = next((r for r in _side_records() if r['id'] == rec['id']), rec)
+        if not current.get('task_id') or (current.get('state') == 'complete' and _files_there(current)):
+            return current
+        try:
+            resp = http_requests.get(f"{SUNO_API_BASE}{spec['record']}",
+                                     headers={'Authorization': f'Bearer {SUNO_API_KEY}'},
+                                     params={spec['param']: current['task_id']}, timeout=15)
+            if resp.status_code != 200:
+                return current
+            state, payload, reason = _side_parse(current['op'], resp.json())
+            if state == 'done':
+                if _side_save(current, payload):
+                    current['state'] = 'complete'
+                    _task_log('result', op=current['op'], task_id=current['task_id'])
+            elif state == 'failed' and current.get('state') != 'complete':
+                current.update(state='failed', error=reason[:300])
+                _task_log('failed', op=current['op'], task_id=current['task_id'], reason=reason[:300])
+                _give_back(current['task_id'])
+            _side_write(current)
+        except Exception as exc:
+            logger.warning(f"Suno {current['op']} check failed: {type(exc).__name__}: {exc}")
+        return current
+
+
+def _spawn_side_poller(rec: dict) -> None:
+    """The server fetches the paid result itself; no page has to stay open."""
+    with _side_save_lock:
+        if rec['id'] in _side_pollers:
+            return
+        _side_pollers.add(rec['id'])
+
+    def _run():
+        try:
+            deadline = time.time() + _SIDE_POLL_DEADLINE
+            while time.time() < deadline:
+                time.sleep(_SIDE_POLL_SECONDS)
+                if _side_refresh(rec).get('state') in ('complete', 'failed'):
+                    return
+        finally:
+            _side_pollers.discard(rec['id'])
+
+    threading.Thread(target=_run, name=f"suno-{rec['op']}", daemon=True).start()
+
+
+def _side_job(rec: dict) -> str:
+    """A job_id for action=status (made again after a restart)."""
+    job_id = next((j for j, job in list(suno_jobs.items()) if job.get('record') == rec['id']), '')
+    if not job_id:
+        job_id = str(uuid.uuid4())
+        suno_jobs[job_id] = {'status': 'generating', 'kind': rec['op'], 'record': rec['id'],
+                             'title': _SIDE[rec['op']]['noun'], 'task_id': rec.get('task_id', ''),
+                             'created_at': time.time(), 'process_only': True}
+    return job_id
+
+
+def _side_response(rec: dict, **extra):
+    op, noun = rec['op'], _SIDE[rec['op']]['noun']
+    out = {'kind': op, 'task_id': rec.get('task_id', ''), 'job_id': _side_job(rec), **extra}
+    job = suno_jobs[out['job_id']]
+    if rec.get('state') == 'complete' and _files_there(rec):
+        job['status'] = 'complete'
+        out.update(action='complete', status='complete', files=_file_urls(rec),
+                   response=f'The {noun} is saved.')
+        out['url'] = out['files'][0]['url']
+    elif rec.get('state') == 'failed':
+        job['status'] = 'failed'
+        out.update(action='failed', status='failed', reason=rec.get('error', ''),
+                   response=f"Suno couldn't make the {noun}: {rec.get('error', '')}")
+    else:
+        out.update(action='generating', status='generating',
+                   response=f'Still working on the {noun}. Poll action=status with this job_id.')
+    return jsonify(out)
+
+
+def _side_status(job: dict):
+    rec = next((r for r in _side_records() if r['id'] == job['record']), None)
+    if rec is None:
+        return jsonify({'action': 'status', 'status': 'not_found', 'response': "Can't find that job."})
+    return _side_response(_side_refresh(rec))
+
+
+def _side_order(op: str, request_body: dict, source: dict, repeat: bool, text: str = ''):
+    """Order a side result once. The same order again gets the saved files or the running task."""
+    request_body = dict(request_body, callBackUrl=_need_callback())
+    key = suno_guard.request_fingerprint(op, request_body)
+    body = (request.get_json(silent=True) or {}) if request.method == 'POST' else {}
+    with _side_order_lock:
+        old = next((r for r in reversed(_side_records()) if r['op'] == op and r.get('key') == key), None)
+        if old and not repeat:
+            old = _side_refresh(old)
+            if old.get('state') == 'complete':
+                if _files_there(old):
+                    return _side_response(old, cached=True)
+                return jsonify({'action': 'error', 'code': 'files_gone',
+                                'response': 'This was made before, its files are gone and could not be fetched '
+                                            'again. Send repeat=true to pay for it again.'})
+            if old.get('state') == 'pending':
+                _spawn_side_poller(old)
+                return _side_response(old, reused=True)
+            if old.get('state') in ('sending', 'unclear'):
+                return jsonify({'action': 'error', 'code': 'order_unclear',
+                                'response': 'An earlier order of exactly this got no clear answer and may have '
+                                            'been charged. Send repeat=true to order it again.'})
+        refusal, fp = _spend_guard(op, text or key, op, body, fields=request_body)
+        if refusal is not None:
+            return refusal
+        rec = {'id': f'{op}-{key}-{uuid.uuid4().hex[:8]}', 'op': op, 'key': key, 'state': 'sending',
+               'created': time.time(), 'source': source, 'task_id': '', 'files': []}
+        try:
+            _side_write(rec)     # written first: with no record there is no way to stop a second payment
+        except OSError as exc:
+            return jsonify({'action': 'error', 'response': f'Cannot write the order record ({exc}); '
+                                                           'nothing was ordered.'})
+        try:
+            resp = _post_song(f"{SUNO_API_BASE}{_SIDE[op]['order']}", headers=_suno_headers(),
+                              json=request_body, timeout=30)
+        except http_requests.RequestException as exc:
+            rec['state'] = 'failed' if _never_connected(exc) else 'unclear'
+            _side_write(rec)
+            return jsonify({'action': 'error', 'response': f"Couldn't reach Suno API: {exc}"})
+        data, problem = _answer(resp)
+        inner = data.get('data') if isinstance(data.get('data'), dict) else {}
+        task_id = inner.get('taskId') or inner.get('task_id') or ''
+        # docs (cover): a second request for the same song answers 400/409 with the existing taskId
+        existing = bool(op == 'cover_image' and data.get('code') in (400, 409) and task_id)
+        if (problem and not existing) or not (isinstance(task_id, str) and _TASK_ID_RE.match(task_id)):
+            rec.update(state='failed' if problem and _clearly_refused(resp) else 'unclear',
+                       error=problem[:300])
+            _side_write(rec)
+            return jsonify({'action': 'error', 'response': problem or 'Suno API returned no task id.'})
+        rec.update(state='pending', task_id=task_id)
+        _side_write(rec)
+        if not existing:
+            _provider_receipt(op)
+            # Also tells the callback that the task is ours.
+            _task_log('submitted', op=op, task_id=task_id, src_task_id=source.get('task_id', ''),
+                      src_audio_id=source.get('audio_id', ''), fp=fp)
+    if existing:
+        rec = _side_refresh(rec)
+    if rec.get('state') == 'pending':
+        _spawn_side_poller(rec)
+    return _side_response(rec, estimated_seconds=60)
+
+
+def _side_info(op: str, _q, body: dict):
+    """The *_info actions: by task_id, or by the song. Only orders this tenant made."""
+    task_id = _p(_q, body, 'task_id', 'taskId')
+    filename = _own_name(_p(_q, body, 'filename'))
+    if not (task_id or filename):
+        raise _Bad('Need task_id, or filename of the song it was made from.')
+    rec = next((r for r in reversed(_side_records()) if r['op'] == op and
+                (r.get('task_id') == task_id if task_id else (r.get('source') or {}).get('filename') == filename)),
+               None)
+    if rec is None:
+        return jsonify({'action': 'error', 'response': f'No {_SIDE[op]["noun"]} was ordered for that here.'})
+    return _side_response(_side_refresh(rec))
+
+
+def _song_source(_q, body: dict) -> dict:
+    _own_name(_p(_q, body, 'filename'))
+    src = _resolve_song(_q, body)
+    return {k: src[k] for k in ('filename', 'audio_id', 'task_id')}
+
+
+def _own_task(task_id: str) -> bool:
+    """One API key can serve several installs: only a task made here may be used."""
+    return bool(task_id) and (_task_was_submitted(task_id) or any(
+        isinstance(m, dict) and m.get('task_id') == task_id for m in _load_generated_metadata().values()))
+
+
+def _whole_song_task(_q, body: dict, what: str) -> dict:
+    source = _song_source(_q, body)
+    if not _own_task(source['task_id']):
+        raise _Bad(f'{what} needs a song made here with a known Suno task id (filename or task_id).')
+    return source
+
+
+def _action_cover_image(_q, body: dict):
+    source = _whole_song_task(_q, body, 'A cover picture')
+    # One per music task (both clips share it), so the order does not name the clip.
+    return _side_order('cover_image', {'taskId': source['task_id']}, source, _flag(_q, body, 'repeat'))
+
+
+def _action_recover_audio(_q, body: dict):
+    source = _whole_song_task(_q, body, 'Audio recovery')
+    return _side_order('recover_audio', {'sunoTaskId': source['task_id']}, source, _flag(_q, body, 'repeat'))
+
+
+def _separation_of(source: dict, stem: str):
+    """(vocal-separation task id, stem audio id) for a song, from what was saved."""
+    name = _stem_name_for(source['filename'], '') if source['filename'] else ''
+    sheet = _stem_manifest(name) if name else {}
+    if stem:
+        hit = (sheet.get('stems') or {}).get(_stem_key(stem))
+        if not (hit and hit.get('id')):
+            raise _Bad(f'No separated stem {stem!r} with a known id for this song; run stem_separate first. '
+                       f'Known: {", ".join(sorted(sheet.get("stems") or {})) or "none"}.')
+        return hit['task_id'], hit['id']
+    if sheet.get('separations'):
+        return sheet['separations'][-1], ''
+    try:                              # stems made before the sheet existed: the task log knows the task
+        log = Anchored(GENERATED_MUSIC_DIR, GENERATED_MUSIC_DIR / 'suno-task-log.jsonl').read_text()
+    except OSError:
+        log = ''
+    found = ''
+    for line in log.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get('op') == 'stem_separate' and source['audio_id'] \
+                and row.get('src_audio_id') == source['audio_id']:
+            found = row.get('task_id') or found
+    return found, ''
+
+
+def _action_midi(_q, body: dict):
+    """POST /api/v1/midi/generate. Works on a vocal-separation task, not on a song task."""
+    given = _p(_q, body, 'task_id', 'taskId')        # here: the SEPARATION task
+    filename = _own_name(_p(_q, body, 'filename'))
+    audio_id = _p(_q, body, 'stem_audio_id')
+    source = {'filename': filename, 'audio_id': '', 'task_id': ''}
+    if filename:
+        meta = _load_generated_metadata().get(filename) or {}
+        source.update(audio_id=meta.get('suno_id', ''), task_id=meta.get('task_id', ''))
+    if given:
+        task_id = given
+    elif filename:
+        task_id, stem_id = _separation_of(source, _p(_q, body, 'stem'))
+        audio_id = audio_id or stem_id
+    else:
+        task_id = ''
+    if not (task_id and _task_was_submitted(task_id)):
+        raise _Bad('MIDI needs a finished stem separation made here: run action=stem_separate first.')
+    request_body = {'taskId': task_id}
+    if audio_id:
+        request_body['audioId'] = audio_id
+    return _side_order('midi', request_body, source, _flag(_q, body, 'repeat'))
+
+
+def _action_remove_fx(_q, body: dict):
+    """POST /api/v1/remove-fx/generate: audio_url alone, or taskId + audioId."""
+    source = _song_source(_q, body)
+    url = _p(_q, body, 'audio_url', 'audioUrl', 'song_url')
+    stem = _p(_q, body, 'stem')
+    if url:
+        if not re.match(r'^https?://', url):
+            raise _Bad('audio_url must be an http(s) URL.')
+        request_body = {'audioUrl': url}
+    elif stem:
+        task_id, audio_id = _separation_of(source, stem)
+        request_body = {'taskId': task_id, 'audioId': audio_id}
+    elif source['task_id'] and source['audio_id']:
+        if not _own_task(source['task_id']):
+            raise _Bad('That task was not made here.')
+        request_body = {'taskId': source['task_id'], 'audioId': source['audio_id']}
+    elif source['filename']:
+        request_body = {'audioUrl': _source_url(source['filename'])}
+    else:
+        raise _Bad('Need filename (optionally with stem), task_id + audio_id, or audio_url.')
+    return _side_order('remove_fx', request_body, source, _flag(_q, body, 'repeat'))
+
+
+def _action_speech(_q, body: dict):
+    """POST /api/v1/generate/speech. Simple: prompt. Advanced: script (+ tone etc). Not a fixed voice."""
+    script = _text(_q, body, ('script',), 5000)
+    custom = bool(script) or _flag(_q, body, 'custom_mode', 'customMode')
+    extras = [k for k in ('tone', 'variety', 'vocal_gender', 'vocalGender', 'background_music',
+                          'backgroundMusic') if _p(_q, body, k)]
+    model = _one_of(_q, body, ('model',), _CURRENT_MODELS, 'V6_MINI')
+    request_body = {'customMode': custom, 'model': model}
+    if custom:
+        if not script or _p(_q, body, 'prompt'):
+            raise _Bad('Advanced speech takes script (the words to speak) and no prompt.')
+        request_body['script'] = script
+        tone = _text(_q, body, ('tone',), 1000)
+        if tone:
+            request_body['tone'] = tone
+        variety = _number(_q, body, ('variety',), 0, 4, whole=True)
+        if variety is not None:
+            request_body['variety'] = variety
+        gender = _one_of(_q, body, ('vocal_gender', 'vocalGender'), ('f', 'm'))
+        if gender:
+            request_body['vocalGender'] = gender
+        if _p(_q, body, 'background_music', 'backgroundMusic'):
+            request_body['backgroundMusic'] = _flag(_q, body, 'background_music', 'backgroundMusic')
+    else:
+        prompt = _text(_q, body, ('prompt',), 3000)
+        if not prompt:
+            raise _Bad('Need prompt (a one-line scene, Suno writes the words) or script (the words).')
+        if extras:
+            raise _Bad(f'{", ".join(extras)} only work with script.')
+        request_body['prompt'] = prompt
+    # The script is spoken word for word, so the artist-name filter leaves it alone.
+    cleaned, _ = sanitize_suno_payload({k: request_body[k] for k in ('prompt', 'tone') if k in request_body},
+                                       fallback_fields=('prompt', 'tone'))
+    request_body.update(cleaned)
+    source = _song_source(_q, body)        # optional: the song this talk belongs to
+    return _side_order('speech', request_body, source, _flag(_q, body, 'repeat'),
+                       text=request_body.get('script') or request_body.get('prompt', ''))
+
+
+# --- song_kit --------------------------------------------------------------
+
+def _timed_lyrics(filename: str, audio_id: str):
+    """The saved word timings, read only. None when none were ever fetched."""
+    out = {}
+    try:
+        path = suno_lyrics.cache_path(filename)
+        if path.is_file():
+            sheet = json.loads(Anchored(_CANVAS_ROOT, path).read_text(max_bytes=8 * 1024 * 1024))
+            if sheet.get('lines'):
+                out.update(lines=sheet['lines'], source=sheet.get('source'), offset=sheet.get('offset', 0),
+                           url=f'/api/canvas/data/singalong/{path.name}')
+        words = suno_lyrics.load_aligned(audio_id) if audio_id else None
+        if words:
+            out['words'] = words
+    except (OSError, ValueError, AttributeError) as exc:
+        logger.warning(f'song_kit: saved lyrics of {filename} unreadable: {type(exc).__name__}')
+    return out or None
+
+
+def _cue_sheet(filename: str, size: int):
+    """The cue sheet of exactly this audio file, else None."""
+    path = song_cues.CUES_DIR / f'cues-{song_cues.slugify(filename)}.json'
+    if song_cues._src_bytes(path) != size:
+        return None
+    try:
+        sheet = json.loads(Anchored(_CANVAS_ROOT, path).read_text(max_bytes=64 * 1024))
+    except (OSError, ValueError):
+        return None
+    return {'url': f'/api/canvas/data/song-cues/{path.name}', 'sheet': sheet}
+
+
+def _existing_song_extra(kind: str, filename: str) -> str:
+    """The WAV or video made from this song (named after it by _save_process_result), else ''."""
+    folder, ext = _process_dir(kind), _PROCESS_RESULTS[kind]['ext']
+    wanted = re.compile(rf'^{re.escape(_slugify_title(Path(filename).stem))}-[0-9A-Za-z]{{9,16}}(-[0-9]+)?'
+                        rf'{re.escape(ext)}$')
+    for f in sorted(folder.iterdir()) if folder.is_dir() else []:
+        if wanted.match(f.name):
+            return f'/generated_music/{folder.name}/{f.name}'
+    return ''
+
+
+def _second_version(meta: dict):
+    note = meta.get('second_version') or {}
+    name = str(note.get('filename') or '')
+    if not re.match(r'^versions/[^/\\]+\.mp3$', name) or not (GENERATED_MUSIC_DIR / name).is_file():
+        return None
+    return dict(note, url=f'/generated_music/{quote(name)}')
+
+
+def _action_song_kit(_q, body: dict):
+    """Everything saved for one song. Reads only: no provider call, nothing written, nothing paid."""
+    filename = _own_name(_p(_q, body, 'filename'))
+    if not filename:
+        raise _Bad('Need filename.')
+    audio = GENERATED_MUSIC_DIR / filename
+    if not filename.lower().endswith(('.mp3', '.wav', '.ogg', '.m4a')) or audio.is_symlink() \
+            or not audio.is_file():
+        return jsonify({'action': 'error', 'response': f'No song named {filename!r}.'})
+    size = audio.stat().st_size
+    meta = _load_generated_metadata().get(filename) or {}
+    task_id, audio_id = meta.get('task_id', ''), meta.get('suno_id', '')
+    cue = _cue_sheet(filename, size)
+    lyrics = _timed_lyrics(filename, audio_id)
+    stems = _stem_disk_urls(_stem_name_for(filename, ''))
+    made = {op: [] for op in _SIDE}
+    for rec in _side_records():
+        src = rec.get('source') or {}
+        same_task = task_id and src.get('task_id') == task_id
+        if src.get('filename') != filename and not (same_task and rec['op'] in ('cover_image', 'recover_audio')):
+            continue
+        for f in _file_urls(rec):
+            if rec['op'] == 'recover_audio' and audio_id and f.get('audio_id') not in ('', audio_id):
+                continue
+            made[rec['op']].append(f)
+    cover = [f['url'] for f in made['cover_image']]
+    wav = _existing_song_extra('wav_convert', filename)
+    video = _existing_song_extra('music_video', filename)
+    missing = [{'part': part, 'action': action, 'note': note} for part, have, action, note in (
+        ('cue', cue, '', 'made after a song is saved, by the server or the analysis job; no action'),
+        ('lyrics', lyrics, 'timestamped_lyrics', 'paid once, then saved; instrumentals have none'),
+        ('stems', stems, 'stem_separate', 'paid: 10 credits vocal + instrumental, 50 all stems'),
+        ('midi', made['midi'], 'midi', 'paid; needs stems first'),
+        ('cover_image', cover, 'cover_image', 'paid; once per music task'),
+        ('wav', wav, 'wav_convert', 'paid'),
+        ('video', video, 'music_video', 'paid'),
+    ) if not have]
+    return jsonify({
+        'action': 'song_kit', 'filename': filename, 'title': meta.get('title') or audio.stem,
+        'file': {'url': f'/generated_music/{quote(filename)}', 'bytes': size,
+                 'duration': meta.get('duration_seconds', 0)},
+        'task_id': task_id, 'audio_id': audio_id, 'bpm': (cue or {}).get('sheet', {}).get('bpm'),
+        'cue': cue, 'lyrics': lyrics, 'stems': stems, 'midi': made['midi'], 'cover_images': cover,
+        'second_version': _second_version(meta), 'wav': wav, 'video': video, 'dry': made['remove_fx'], 'recovered': made['recover_audio'],
+        'speech': made['speech'], 'missing': missing,
+    })
+
+
+# --- file_upload of this tenant's own file ----------------------------------
+
+_UPLOAD_AUDIO = {'.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4',
+                 '.flac': 'audio/flac', '.webm': 'audio/webm', '.aac': 'audio/aac'}
+_UPLOAD_BASE64_MAX = 10 * 1024 * 1024     # the docs: above this use the stream upload
+
+
+def _upload_own_file(rel: str, upload_path: str):
+    """`file`: generated_music/<name> or uploads/<name>. Audio only: uploads/ also holds documents."""
+    parts = rel.split('/')
+    roots = {'generated_music': GENERATED_MUSIC_DIR, 'uploads': UPLOADS_DIR}
+    if len(parts) < 2 or parts[0] not in roots or '\\' in rel \
+            or any(not p or p.startswith('.') or any(ord(c) < 32 for c in p) for p in parts):
+        raise _Bad('file must be generated_music/<name> or uploads/<name>.')
+    ext = Path(parts[-1]).suffix.lower()
+    if ext not in _UPLOAD_AUDIO:
+        raise _Bad(f'Only audio files can be uploaded ({", ".join(_UPLOAD_AUDIO)}).')
+    try:
+        raw = Anchored(roots[parts[0]], roots[parts[0]].joinpath(*parts[1:])).read_bytes(
+            max_bytes=SUNO_MAX_DOWNLOAD_BYTES + 1)
+    except OSError:
+        raise _Bad(f'Cannot read {rel!r}.')
+    if not raw or len(raw) > SUNO_MAX_DOWNLOAD_BYTES:
+        raise _Bad(f'{rel!r} is empty or over {SUNO_MAX_DOWNLOAD_BYTES // (1024 * 1024)} MB.')
+    # A fresh name each time: the docs say a repeated name may overwrite the hosted file.
+    name = f'{_slugify_title(Path(parts[-1]).stem)}-{uuid.uuid4().hex[:8]}{ext}'
+    if len(raw) <= _UPLOAD_BASE64_MAX:
+        data_url = f'data:{_UPLOAD_AUDIO[ext]};base64,{base64.b64encode(raw).decode()}'
+        return http_requests.post(f'{SUNO_FILE_UPLOAD_BASE}/api/file-base64-upload', headers=_suno_headers(),
+                                  json={'base64Data': data_url, 'uploadPath': upload_path, 'fileName': name},
+                                  timeout=120)
+    return http_requests.post(f'{SUNO_FILE_UPLOAD_BASE}/api/file-stream-upload',
+                              headers={'Authorization': f'Bearer {SUNO_API_KEY}'},
+                              data={'uploadPath': upload_path, 'fileName': name},
+                              files={'file': (name, raw, _UPLOAD_AUDIO[ext])}, timeout=180)
 
 
 # ---------------------------------------------------------------------------
@@ -4046,6 +5143,8 @@ _TASK_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,128}$')
 def _callback_task_id(data) -> str:
     d = data.get('data') if isinstance(data, dict) and isinstance(data.get('data'), dict) else {}
     tid = d.get('taskId') or d.get('task_id') or ''
+    if not tid and not d and isinstance(data, dict):
+        tid = data.get('task_id') or ''       # audio recovery puts it at the top
     return tid if isinstance(tid, str) and _TASK_ID_RE.match(tid) else ''
 
 
@@ -4119,6 +5218,13 @@ def suno_callback():
             return jsonify({'status': 'ignored', 'reason': 'unknown_task'})
         logger.info(f'Suno callback: {json.dumps(data, indent=2)[:500]}')
 
+        # Cover picture / recovery / remove-FX / MIDI / speech: the webhook is only a hint.
+        # What is saved comes from the provider's own answer to our key.
+        side = _side_of_task(cb_task_id)
+        if side:
+            _side_refresh(side)
+            return jsonify({'status': 'ok'})
+
         # Vocal-removal completion (different shape: data.vocal_removal_info,
         # snake_case task_id). Persist the paid stems server-side — the browser
         # may have timed out or lost its session while waiting.
@@ -4126,12 +5232,15 @@ def suno_callback():
         if data.get('code') == 200 and vri:
             cb_task = cb_task_id   # the id that was checked, never the other spelling
             name_stem = _stem_name_from_marker(cb_task) or _stem_name_for('', cb_task or 'stems')
-            urls = {}
-            _find_stem_urls(vri, urls)
+            urls, ids = {}, {}
+            _find_stem_urls(vri, urls, ids)
             for url in urls.values():
                 _require_suno_file_url(url)
             try:
-                saved = _persist_stem_urls(urls, name_stem, suno_only=True)
+                order = _stem_read_pending(name_stem)
+                saved = _persist_stem_urls(urls, name_stem, suno_only=True,
+                                           replace=bool(order.get('replace') and order.get('task_id') == cb_task))
+                _stem_note(name_stem, cb_task, urls, saved, ids)
                 logger.info(f'Suno callback: persisted vocal-removal stems for {name_stem}: {list(saved)}')
             except _HostRefused:
                 raise
@@ -4192,6 +5301,7 @@ def suno_callback():
                 # second "song ready" notice for the same generation.
                 _already = _song_saved_for_task(task_id) if task_id else ''
                 if _already:
+                    _save_second_version(songs, _already, require_suno_host=True)
                     logger.info('Suno callback: task %s... already saved as %s; not saved again',
                                 task_id[:8], _already)
                     return jsonify({'status': 'ok', 'duplicate': True})
@@ -4203,7 +5313,8 @@ def suno_callback():
                               duration=_clip.get('duration', 0), leg='callback')
                 # Suno returns 2 clips per generation — only take the first one
                 # (user asked for 1 song, not 2 variations)
-                songs = songs[:1] if songs else []
+                takes = list(songs or [])
+                songs = takes[:1]
                 for song in songs:
                     audio_url = song.get('audioUrl') or song.get('audio_url')
                     if not audio_url:
@@ -4302,6 +5413,7 @@ def suno_callback():
                                                       duration, song_id, kind=kind, extra=extra,
                                                       task_id=task_id, suno_tags=song.get('tags', ''),
                                                       style_borrowed=style_borrowed)
+                                _save_second_version(takes, filename, require_suno_host=True)
                                 # The job may live in another worker's memory; then the
                                 # "[Instrumental]" lyrics are the instrumental signal.
                                 _schedule_lyrics_fetch(task_id, song.get('id', ''), filename,
