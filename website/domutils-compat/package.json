@@ -1,0 +1,11 @@
+{
+  "name": "domutils",
+  "version": "4.1.2",
+  "private": true,
+  "description": "domutils 4 plus isTag and hasChildren, for css-select 4/5 and cheerio-select 2",
+  "main": "index.cjs",
+  "dependencies": {
+    "domhandler": "^6.0.1",
+    "domutils-4": "npm:domutils@^4.1.2"
+  }
+}
