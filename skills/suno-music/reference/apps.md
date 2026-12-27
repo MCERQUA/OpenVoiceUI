@@ -102,6 +102,7 @@ suno '{"action":"midi_info","filename":"acme-anthem.mp3"}'
 5. DJ talk: `speech` (below). Stingers: `sfx` or `jingle`.
 6. Live effects in DJ mode, only when the user turned it on: `[SOUND:air_horn]` and the like.
    `POST /api/music/transition` pre-queues the next track.
+7. A ready booth for a person to play with: `[CANVAS:dj-booth]`.
 
 ## Games
 
