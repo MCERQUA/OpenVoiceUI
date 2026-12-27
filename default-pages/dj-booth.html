@@ -196,7 +196,7 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const fmt = s => { s = Math.max(0, s | 0); return `${(s / 60) | 0}:${String(s % 60).padStart(2, '0')}`; };
 const wrap = (v, m) => v - m * Math.round(v / m);
 const LEAD = 0.02;                              // a player starts this long after it is asked to
-const SPAN = 8;                                 // seconds of song in the moving waveform
+const SPAN = 8;                                 // seconds of listening across the moving waveform
 const SEC_COLORS = { intro: '#64748b', verse: '#0ea5e9', hook: '#f97316', chorus: '#f97316', drop: '#ef4444', bridge: '#14b8a6', outro: '#a16207' };
 const LIMIT_TRIM = 0.675;                       // takes back the make-up gain of the browser's compressor
 
@@ -243,7 +243,7 @@ function makeDeck(name) {
 function blank(d) {
   return Object.assign(d, { track: null, kit: null, grid: null, beat: 0, bpm: 0, stems: null, voice: true, music: true,
     cue: 0, sync: false, keep: d.keep || false, trim: 0, loopN: 0, loopAt: 0, peaks: null, error: '', loading: false,
-    busy: false, lastSeek: 0, bendUntil: 0, loadNo: (d.loadNo || 0) + 1, endedAt: false });
+    busy: false, lastSeek: 0, bendUntil: 0, base: 1, loadNo: (d.loadNo || 0) + 1, endedAt: false });
 }
 
 const decks = { A: makeDeck('A'), B: makeDeck('B') };
@@ -361,6 +361,7 @@ function cue(d) {
 
 async function setRate(d, rate) {
   rate = clamp(rate, 0.8, 1.2);
+  d.base = rate;                                // the speed meant, without the small bends
   if (!d.keep) { d.player.setRate(rate); return; }
   d.busy = true;
   const note = setTimeout(() => toast(`Deck ${d.name}: preparing this speed at the same pitch`), 300);
@@ -1066,10 +1067,18 @@ const sectionColor = (d, t) => {
   return s ? SEC_COLORS[s.kind] || '#475569' : d.name === 'A' ? '#38bdf8' : '#f59e0b';
 };
 
+/* The speed a waveform is drawn at, so that both show real time: beats that sound together then stand together.
+   Bends are left out, or the picture would shake. */
+function drawRate(d) {
+  const ref = other(d), m = d.sync && matchTempo(d, ref);
+  return m ? ref.base * m.k * d.beat / ref.beat : d.base;
+}
+
 function drawZoom(d, now) {
   const [g, w, h] = fit(d.zoom);
   if (!d.track) return;
-  const t = d.drag ? d.drag.t : now, pps = w / SPAN, left = t - SPAN / 2;
+  const span = SPAN * drawRate(d);                             // seconds of this song in view
+  const t = d.drag ? d.drag.t : now, pps = w / span, left = t - span / 2;
   if (d.loopN && d.player.loop) {
     g.fillStyle = 'rgba(34,197,94,.22)';
     g.fillRect((d.player.loop.a - left) * pps, 0, (d.player.loop.b - d.player.loop.a) * pps, h);
@@ -1086,11 +1095,12 @@ function drawZoom(d, now) {
     }
   }
   if (d.grid) {
-    for (let i = Math.max(0, SongKit.beatAt(d.kit.cue, left)); i < d.grid.length && d.grid[i] < left + SPAN; i++) {
+    for (let i = Math.max(0, SongKit.beatAt(d.kit.cue, left)); i < d.grid.length && d.grid[i] < left + span; i++) {
       const bar = (i - downbeat(d)) % 4 === 0;
       g.fillStyle = bar ? '#fff' : 'rgba(226,232,240,.45)';
-      g.fillRect((d.grid[i] - left) * pps, 0, bar ? 2 : 1, bar ? h : h * 0.28);
-      if (!bar) g.fillRect((d.grid[i] - left) * pps, h * 0.72, 1, h * 0.28);
+      const width = bar ? 2 : 1, x = (d.grid[i] - left) * pps - width / 2;     // centred, thick or thin
+      g.fillRect(x, 0, width, bar ? h : h * 0.28);
+      if (!bar) g.fillRect(x, h * 0.72, width, h * 0.28);
     }
   }
   g.fillStyle = '#22c55e';
@@ -1150,7 +1160,7 @@ function wireWaves(d) {
   });
   d.zoom.addEventListener('pointermove', e => {
     if (!d.drag) return;
-    d.drag.t = clamp(d.drag.from - (e.clientX - d.drag.x) * SPAN / d.zoom.clientWidth, 0, d.player.duration);
+    d.drag.t = clamp(d.drag.from - (e.clientX - d.drag.x) * SPAN * drawRate(d) / d.zoom.clientWidth, 0, d.player.duration);
     d.drag.moved = d.drag.moved || Math.abs(e.clientX - d.drag.x) > 4;
   });
   const drop = () => {

@@ -342,6 +342,57 @@ def test_keep_pitch_and_half_tempo(browser, stub):
     s.close()
 
 
+# the lines in the top row of a moving waveform: only beats and bars reach it (the playhead is red, the cue green)
+LINES = """() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(['A', 'B'].map(n => {
+  const c = document.querySelector(`#wave-${n} canvas`), px = c.getContext('2d').getImageData(0, 0, c.width, 1).data;
+  const found = [];
+  let sum = 0, weight = 0;
+  for (let x = 0; x <= c.width; x++) {
+    const [r, g, b, a] = x < c.width ? px.slice(4 * x, 4 * x + 4) : [0, 0, 0, 0];
+    if (a > 8 && b > 170 && g > 170 && r > 170) { sum += (x + 0.5) * a; weight += a; }
+    else if (weight) { found.push(sum / weight); sum = weight = 0; }
+  }
+  return { lines: found, width: c.width };
+})))))"""
+
+
+@pytest.mark.parametrize('half', (False, True), ids=('same-tempo', 'half-tempo'))
+@pytest.mark.parametrize('size', ('phone', 'landscape', 'desktop'))
+def test_beat_lines_of_synced_decks_stand_under_each_other(browser, stub, size, half):
+    s = Booth(browser, stub, size)
+    s.load('A', 'Morning Drive')
+    s.load('B', 'City Lights')
+    if half:                                        # the same song, counted at 63 BPM: two beats of A to one of B
+        s.js("""() => { const d = booth.decks.B; d.grid = d.kit.cue.beats = d.grid.filter((t, i) => i % 2 === 0);
+          d.beat *= 2; d.bpm = 63; }""")
+    s.press('A', 'play')
+    s.press('B', 'sync')
+    s.press('B', 'play')
+    s.wait(6.5)                                     # both have beats over the whole width
+    assert abs(s.js('booth.decks.B.player.rate') - (60 if half else 120) / (63 if half else 126)) < 0.01
+    worst, seen = 0, 0
+    for _ in range(5):
+        a, b = s.js(LINES)
+        width = a['width']
+        assert width == b['width']
+        # a line cut by an edge or hidden by the playhead has no centre to compare
+        usable = lambda x: 3 < x < width - 3 and abs(x - width / 2) > 4
+        many, few = a['lines'], [x for x in b['lines'] if usable(x)]
+        gap = width / 8 * 0.5                       # pixels between two beats of A
+        assert few and few[0] < gap * 2 + 8 and few[-1] > width - gap * 2 - 8, 'the whole width'
+        worst = max(worst, *(min(abs(x - y) for y in many) for x in few))
+        if not half:
+            worst = max(worst, *(min(abs(x - y) for y in b['lines']) for x in many if usable(x)))
+        else:
+            assert abs(len(many) - 2 * len(b['lines'])) <= 2, 'every second line meets'
+        seen += len(few)
+        s.wait(0.23)
+    print(f'\n  {size}: {seen} beat lines of B compared over {width} px, worst {worst:.2f} px from a line of A')
+    assert worst <= 1
+    s.shot('realtime-half' if half else 'realtime')
+    s.close()
+
+
 # ── auto mix ────────────────────────────────────────────────────────────────
 
 def test_auto_mix_ends_on_the_other_deck_without_a_gap(browser, stub):
