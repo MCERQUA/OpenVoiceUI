@@ -18,6 +18,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from flask import Blueprint, jsonify, request
 
+from services.spoken_privacy import mask_spoken, mask_tree
+
 transcripts_bp = Blueprint('transcripts', __name__)
 
 from services.paths import TRANSCRIPTS_DIR as _TRANSCRIPTS_DIR_PATH, RUNTIME_DIR as _RUNTIME_DIR
@@ -54,8 +56,8 @@ def _slug(title: str) -> str:
 @transcripts_bp.route('/api/transcripts/save', methods=['POST'])
 def save_transcript():
     data = request.get_json(force=True, silent=True) or {}
-    title = (data.get('title') or 'Untitled').strip()
-    text  = (data.get('text') or '').strip()
+    title = mask_spoken(data.get('title') or 'Untitled').strip()
+    text = mask_spoken(data.get('text') or '').strip()
 
     if not text:
         return jsonify({'error': 'No transcript text provided'}), 400
@@ -364,9 +366,12 @@ def save_conversation_turn(
                 if action.get('type') == 'tool' and action.get('phase') == 'result':
                     name = action.get('name', 'unknown')
                     result = action.get('result', '')
-                    summary = str(result)[:120] if result else ''
+                    summary = mask_spoken(str(result))[:120] if result else ''
                     tools.append({'name': name, 'phase': 'result', 'summary': summary})
 
+        # Scrub before computing derived data or serializing either side of the turn.
+        user_msg = mask_spoken(user_msg)
+        ai_response = mask_spoken(ai_response)
         user_words = len(user_msg.split()) if user_msg else 0
         ai_words = len(ai_response.split()) if ai_response else 0
         key = session_key or 'unknown'
@@ -398,7 +403,7 @@ def save_conversation_turn(
             'user': user_msg,
             'assistant': ai_response,
             'tools': tools,
-            'identified_person': identified_person,
+            'identified_person': mask_tree(identified_person),
             'clerk_user_id': clerk_user_id,
             'user_name': user_name,
             'word_count': {'user': user_words, 'assistant': ai_words},
