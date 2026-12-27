@@ -7,6 +7,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Music (Suno): new actions for extending your own audio, mashups, cover pictures, recovering audio links, removing effects,
+  MIDI, speech and a new voice check phrase, and `song_kit`, one answer with everything saved for a song. All stems of a
+  split are now kept, and so is the second take of each generation. The new actions are not yet run against the real API.
 - The faces have new names: "JamBot Simple" (the eyes, before: AI Eyes), "JamBot Head" (before: AI Eyes Monitor) and "JamBot"
   (the full figure, before: AI Eyes Character). A face you chose stays chosen.
 - "JamBot Head" is the 3D character up close: his monitor head, his shoulders, suit and tie, with the same eyes, mouth and
