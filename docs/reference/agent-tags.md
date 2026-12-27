@@ -67,6 +67,17 @@ See [Animated Faces](/features/faces) for details on the mood system.
 | `[SLEEP]` | End the conversation and return to wake-word mode |
 | `[SESSION_RESET]` | Clear conversation history and restart the session |
 
+### Sleep and wake from outside a turn
+
+An agent that is not answering in the app (a voice room, a background job) can send `[SLEEP]` and `[WAKE]` to the open window. The answer says what really happened.
+
+| Tag | What it does from outside |
+|-----|---------------------------|
+| `[SLEEP]` | Ends the open conversation and goes to wake-word mode. If the app is speaking, it does so when the voice has finished. With no conversation open it never switches the wake word on. |
+| `[WAKE]` | Does what a heard wake word does, camera check included, and only while wake-word mode is on. If wake-word mode is off, the microphone stays off. |
+
+Neither does anything while push-to-talk is on. Words sent together with a tag are spoken after the tag has worked, and not at all if it did not work.
+
 ## Vision Tags
 
 | Tag | Description |

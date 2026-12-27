@@ -83,7 +83,8 @@ Tags are inline commands embedded in the LLM's text response. They control the U
 | SUNO_GENERATE | `[SUNO_GENERATE:description]` | Generate AI song | VoiceSession.js, app.js |
 | SPOTIFY | `[SPOTIFY:track\|artist]` | Play from Spotify | VoiceSession.js, app.js |
 | SOUND | `[SOUND:name]` | DJ soundboard effect | VoiceSession.js, app.js |
-| SLEEP | `[SLEEP]` | Return to wake-word mode | VoiceSession.js, app.js |
+| SLEEP | `[SLEEP]` | Return to wake-word mode | VoiceSession.js, app.js, appControl.js |
+| WAKE | `[WAKE]` | From outside a turn only: leave wake-word mode | appControl.js |
 | REGISTER_FACE | `[REGISTER_FACE:name]` | Save face from camera | VoiceSession.js, app.js |
 | SESSION_RESET | `[SESSION_RESET]` | Clear conversation | conversation.py (server-side) |
 
