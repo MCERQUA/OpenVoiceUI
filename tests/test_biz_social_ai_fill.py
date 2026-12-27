@@ -123,3 +123,12 @@ def test_it_is_written_in_the_timeline(client):
     ev = [e for e in client.get(f"{BASE}/posts/{pid}/timeline").get_json()["events"] if e["type"] == "soc_ai_answered"]
     assert len(ev) == 1 and ev[0]["diff"]["answers"] == [{"picture": 1, "ai_real": "yes", "ai_source": "picture tools",
                                                           "ai_by": "business agent"}]
+
+
+def test_the_list_of_versions_shows_the_late_answer_on_the_current_version_only(client):
+    pid = _approved(client, [BARE])
+    assert _fill(client, pid, _a()).status_code == 200
+    got = lambda: [v["media"][0].get("ai_real") for v in client.get(f"{BASE}/posts/{pid}/versions").get_json()["versions"]]
+    assert got() == ["yes"]
+    assert client.post(f"{BASE}/posts/{pid}/edit", json={"version": 1, "caption": "Other words"}).status_code == 200
+    assert got() == [None, "yes"]                      # version 1 as it was stored, version 2 as it is now
