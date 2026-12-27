@@ -3743,7 +3743,8 @@ connectAiradio();
                             new URLSearchParams(window.location.search).get('redirect'),
                             window.location.origin);
                         if (redirectTo) {
-                            window.location.href = redirectTo;
+                            // the browser carried the #... part of the address asked for over to this one
+                            window.location.href = redirectTo.includes('#') ? redirectTo : redirectTo + window.location.hash;
                         }
                     };
 
@@ -3897,13 +3898,18 @@ connectAiradio();
                 return Clerk.session?.getToken() ?? null;
             },
 
-            async _pushAuthTokenToCanvas() {
+            async _pushAuthTokenToCanvas(asker) {
                 // Push current Clerk JWT to the active canvas iframe via postMessage.
+                // A page that asks gets the answer itself, also one shown inside another of our pages,
+                // and learns when nobody is signed in.
                 // The injected canvas-auth-bridge script stores it as _canvasAuthToken.
                 // Only one of our own pages gets it, never an outside page (canvasFrame.js).
                 try {
                     const token = await Clerk.session?.getToken();
-                    if (token) postToCanvasPage({type: 'auth-token', token});
+                    const send = (message) => asker
+                        ? asker.postMessage(message, window.location.origin) : postToCanvasPage(message);
+                    if (token) send({type: 'auth-token', token});
+                    else if (asker && Clerk.loaded && !Clerk.session) send({type: 'auth-signed-out'});
                 } catch (e) { /* session may be gone */ }
             },
 
@@ -5386,6 +5392,21 @@ connectAiradio();
                 this._flushAfterRun();
             }
 
+            // A busy turn keeps the words: they wait, then queue and go again shortly.
+            // Up to three waits (5s, 15s, 30s); a hang-up while waiting drops what was spoken.
+            _retryBusy(text, opts) {
+                const n = opts._busyCount || 0;
+                if (n >= 3 || text.startsWith('__')) return false;
+                const ms = n === 0 ? 5000 : n === 1 ? 15000 : 30000;
+                const droppedSince = this._waitTicket(opts.spoken);
+                setTimeout(() => {
+                    const gone = droppedSince();
+                    if (gone) return TranscriptPanel.markNotSent(text, `not sent, ${gone}`);
+                    this._queueAfterRun(text, { ...opts, _busyCount: n + 1, skipDisplay: true });
+                }, ms);
+                return true;
+            }
+
             // A ticket for a message that is on its way (at /interject, or waiting for a retry).
             // Ask it later: the reason it must not be sent any more, or null.
             _waitTicket(spoken) {
@@ -5653,6 +5674,8 @@ connectAiradio();
                             // Not asked for by the user (untagged canvas auto-speak): the server
                             // shows it as text only when the profile sets speak_unprompted=false.
                             ...(opts.unprompted ? { unprompted: true } : {}),
+                            // Sent again after "busy": these words are already in the server's log.
+                            ...(opts._busyCount ? { busy_resend: true } : {}),
                             ...(window.TranscriptPanel?.textMode ? { skip_tts: true } : {}),
                             // Advertise raw PCM WebAudio chunk streaming support (rollback: voice.pcm_stream=false)
                             ...(window._activeProfileData?.voice?.pcm_stream !== false ? { pcm_stream: true } : {})
@@ -6319,13 +6342,28 @@ connectAiradio();
                                     if (data.code === 'busy' || data.code === 'budget' || _isOpenRouter) {
                                         // Definitive failure (or stateless openrouter, which has no
                                         // persistent WS to reconnect): say so at once, free the mic.
-                                        const _msg = data.code === 'busy'
-                                            ? 'That model is busy right now — please try again.'
-                                            : data.code === 'budget'
+                                        let _msg = null;
+                                        if (data.code === 'busy') {
+                                            // The words go again by themselves only when the
+                                            // server says nothing of the turn was started.
+                                            if (data.resend === true && this._retryBusy(text, opts)) {
+                                                const _queued = 'That model is busy right now — the words are queued and go again shortly.';
+                                                ActionConsole.addEntry('system', _queued);
+                                                this.addSystemMessage(_queued);
+                                            } else {
+                                                _msg = data.started
+                                                    ? 'That model got busy part-way — check what was already done before you send it again.'
+                                                    : 'That model is busy right now — please try again.';
+                                            }
+                                        } else {
+                                            _msg = data.code === 'budget'
                                                 ? 'That answer ran out of room — please try again.'
                                                 : 'That model hit a temporary error — please try again.';
-                                        ActionConsole.addEntry('system', _msg);
-                                        this.addSystemMessage(_msg);
+                                        }
+                                        if (_msg) {
+                                            ActionConsole.addEntry('system', _msg);
+                                            this.addSystemMessage(_msg);
+                                        }
                                         TranscriptPanel.removeThinking();
                                         FaceModule.setMood('neutral');
                                         StatusModule.update('idle', 'READY');
@@ -9439,7 +9477,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                             break;
                         case 'request-auth-token':
                             // Canvas page requesting a fresh Clerk JWT for API calls
-                            AuthModule._pushAuthTokenToCanvas();
+                            AuthModule._pushAuthTokenToCanvas(event.source);
                             break;
                         case 'menu':
                             CanvasControl.showMenu();
