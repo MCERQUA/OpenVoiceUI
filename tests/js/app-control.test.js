@@ -180,6 +180,8 @@ test('the socket carries the frame in and the answer out, and a stale frame is k
         assert.strictEqual(ch.isLate(759), false);
         assert.strictEqual(ch.ack('p-1', { ok: true, note: 'n', type: 'x', id: 'y' }), true);
         assert.deepStrictEqual(sent.pop(), { ok: true, note: 'n', type: 'push_ack', id: 'p-1' });
+        assert.strictEqual(ch.dropped('p-1-words', 'old'), true);
+        assert.deepStrictEqual(sent.pop(), { type: 'push_drop', id: 'p-1-words', reason: 'old' });
         ch._stopReporting();
     });
 });

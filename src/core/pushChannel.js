@@ -82,6 +82,15 @@ export class PushChannel {
         } catch (e) { return false; /* socket closing: the server says "cannot tell" */ }
     }
 
+    // Words whose sender was told they wait, and that will not be spoken after all.
+    dropped(id, reason) {
+        if (!id || !this.connected || !this.ws) return false;
+        try {
+            this.ws.send(JSON.stringify({ type: 'push_drop', id, reason }));
+            return true;
+        } catch (e) { return false; /* socket closing: the page's own line stays */ }
+    }
+
     // A frame that waited in a sleeping laptop's socket must not act minutes later.
     isLate(ts, maxS = 10) {
         if (typeof ts !== 'number' || !Number.isFinite(this._clockGap)) return false;

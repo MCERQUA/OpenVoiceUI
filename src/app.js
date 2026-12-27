@@ -5300,7 +5300,10 @@ connectAiradio();
             // data.heard(ok, why), when asked for: once the voice has started, or once it is clear it will not now.
             async _handleProactiveMessage(data) {
                 const rawText = data.text || '';
-                if (!rawText.trim()) return;
+                if (!rawText.trim()) {
+                    data.heard?.(false, 'the message has no words');
+                    return;
+                }
                 console.log('📣 Proactive message from agent:', rawText.substring(0, 120));
                 ActionConsole.addEntry('system', '✅ Background task complete — agent update');
 
@@ -5352,7 +5355,7 @@ connectAiradio();
                     const wakePaused = this._pushWakeGuard().pause();
                     let queued = false;
                     try {
-                        this.playAudio(data.audio, data.audio_format || 'wav', undefined, data.heard);
+                        this.playAudio(data.audio, data.audio_format || 'wav', undefined, data.heard, data);
                         queued = this.isPlaying || this.audioQueue.length > 0;
                     } finally {
                         // Nothing will play (text mode, a throw): restore it now.
@@ -6897,14 +6900,15 @@ connectAiradio();
                 }
             }
 
-            _showAudioBlockedBanner(base64, format) {
+            _showAudioBlockedBanner(base64, format, piece = { at: Date.now() }) {
                 // Keep the blocked chunk at the front of the queue so clicking Play
                 // unlocks AudioContext and plays the full reply in order.
-                this.audioQueue.unshift({ base64, format });
+                this.audioQueue.unshift({ ...piece, base64, format, heard: null });
                 this.isPlaying = false;
                 this._audioBlocked = true;   // nothing tries it again before the person touches the page
                 this._wordsHeld = true;      // unheard words: until they are over or stopped
-                for (const piece of this.audioQueue) { piece.heard?.(false, this._blockedWhy()); piece.heard = null; }
+                for (const p of this.audioQueue) { p.heard?.(false, this._blockedWhy()); p.heard = null; p.waited = true; }
+                this._trimPushes();
                 this._showTTSErrorBanner(
                     'Browser blocked audio autoplay — click to hear the reply.',
                     '🔊 Play Audio',
@@ -6928,6 +6932,8 @@ connectAiradio();
                 if (!this._audioBlocked) return;
                 this._forgetBlockedAudio();
                 this._clearTTSErrorBanner();
+                this._dropPieces(this.audioQueue.filter((p) => this._tooOld(p)), 'old');
+                if (!this.audioQueue.length) this._wordsHeld = false;
                 this._unlockAudio();
                 this.playNextAudio();
             }
@@ -6936,6 +6942,31 @@ connectAiradio();
                 this._audioBlocked = false;
                 document.removeEventListener('click', this._onBlockedTouch, true);
                 document.removeEventListener('keydown', this._onBlockedTouch, true);
+            }
+
+            // Words that have waited for a touch for 10 minutes are old news: they stay on the screen.
+            _tooOld(piece) {
+                return Date.now() - piece.at > 10 * 60 * 1000;
+            }
+
+            // Of the pushed messages that wait, the newest three stay. A reply to the person's own
+            // question has no push and is never cut by this.
+            _trimPushes() {
+                const older = [...new Set(this.audioQueue.map((p) => p.push).filter(Boolean))].slice(0, -3);
+                this._dropPieces(this.audioQueue.filter((p) => older.includes(p.push)), 'newer');
+            }
+
+            // Waiting words that will not be spoken after all: off the queue, and said so, here and,
+            // for a push, to the server, whose sender was told that they wait. One line per message.
+            _dropPieces(gone, reason) {
+                if (!gone.length) return;
+                this.audioQueue = this.audioQueue.filter((p) => !gone.includes(p));
+                const why = { old: 'they waited more than 10 minutes', newer: 'newer words were waiting',
+                    stopped: 'stopped before they were played' }[reason];
+                for (const push of new Set(gone.map((p) => p.push))) {
+                    ActionConsole.addEntry('system', `Not spoken, ${why}: the words stay on the screen`);
+                    if (push) window._pushChannel?.dropped(push.id, reason);
+                }
             }
 
             _pcmBase64ToBytes(base64Pcm) {
@@ -6972,27 +7003,36 @@ connectAiradio();
                 return btoa(bin);
             }
 
-            async _schedulePcmChunk(base64Pcm, sampleRate = 24000) {
+            // piece: when the chunk came, whose push it is and who wants to know whether it was heard.
+            async _schedulePcmChunk(base64Pcm, sampleRate = 24000, piece = { at: Date.now() }) {
                 // Sample-accurate WebAudio scheduling for raw s16le PCM streaming chunks.
                 // Falls back cleanly to buffered WAV playback if AudioContext is unavailable
                 // or errors so audio is never silently dropped.
                 if (!this._audioCtx) {
                     const wavB64 = this._pcmBase64ToWavBase64(base64Pcm, sampleRate);
-                    this.playAudio(wavB64, 'wav');
+                    this.playAudio(wavB64, 'wav', undefined, piece.heard, piece.push);
                     return;
                 }
                 try {
                     if (this._audioCtx.state === 'suspended') {
-                        try { await this._audioCtx.resume(); } catch (_) {}
+                        try { await this._audioCtx.resume(); } catch (_) {}   // can stay unanswered until a touch
+                        if (this._audioCtx.state === 'running' && this._tooOld(piece)) {
+                            this._dropPieces([piece], 'old');
+                            return;
+                        }
                     }
                     if (this._audioCtx.state !== 'running') {
                         const wavB64 = this._pcmBase64ToWavBase64(base64Pcm, sampleRate);
-                        this._showAudioBlockedBanner(wavB64, 'wav');
+                        piece.heard?.(false, this._blockedWhy());
+                        this._showAudioBlockedBanner(wavB64, 'wav', piece);
                         return;
                     }
                     const bytes = this._pcmBase64ToBytes(base64Pcm);
                     const numSamples = Math.floor(bytes.byteLength / 2);
-                    if (numSamples === 0) return;
+                    if (numSamples === 0) {
+                        piece.heard?.(false, 'the voice is empty');
+                        return;
+                    }
 
                     const view = new DataView(bytes.buffer, bytes.byteOffset, numSamples * 2);
                     const audioBuffer = this._audioCtx.createBuffer(1, numSamples, sampleRate);
@@ -7032,12 +7072,14 @@ connectAiradio();
                         }
                     };
                     source.start(startAt);
+                    piece.heard?.(true);
                 } catch (err) {
                     console.warn('[ClawdBot] PCM chunk scheduling failed, falling back to WAV:', err);
                     try {
                         const wavB64 = this._pcmBase64ToWavBase64(base64Pcm, sampleRate);
-                        this.playAudio(wavB64, 'wav');
+                        this.playAudio(wavB64, 'wav', undefined, piece.heard, piece.push);
                     } catch (fbErr) {
+                        piece.heard?.(false, 'the voice could not be played');
                         console.error('[ClawdBot] PCM->WAV fallback failed:', fbErr);
                     }
                 }
@@ -7045,11 +7087,12 @@ connectAiradio();
 
             _blockedWhy() {
                 return 'the browser blocks sound until somebody touches the screen: the words wait there '
-                    + 'and play after the touch, do not send them again';
+                    + 'and play after the touch (within 10 minutes), do not send them again';
             }
 
             // heard(ok, why): for a caller that wants to know whether this piece was played.
-            playAudio(base64Audio, format = 'wav', sampleRate = 24000, heard) {
+            // push: the pushed message this piece belongs to (none for the person's own replies).
+            playAudio(base64Audio, format = 'wav', sampleRate = 24000, heard, push) {
                 try {
                     // Skip audio if user switched to text mode mid-stream
                     if (window.TranscriptPanel?.textMode) {
@@ -7067,7 +7110,7 @@ connectAiradio();
                                 clearTimeout(this._drainTimer);
                                 this._drainTimer = null;
                             }
-                            this._schedulePcmChunk(base64Audio, sampleRate);
+                            this._schedulePcmChunk(base64Audio, sampleRate, { at: Date.now(), heard, push });
                             return;
                         }
                         if (!this._audioCtx) {
@@ -7078,7 +7121,10 @@ connectAiradio();
                     }
                     // Queue audio - if already playing, it will play after current finishes
                     if (this._audioBlocked) heard?.(false, this._blockedWhy());   // behind words that wait
-                    this.audioQueue.push({ base64: base64Audio, format, sampleRate, heard: this._audioBlocked ? null : heard });
+                    const waited = !!this._audioBlocked;
+                    this.audioQueue.push({ base64: base64Audio, format, sampleRate, push,
+                        at: Date.now(), waited, heard: waited ? null : heard });
+                    if (waited) this._trimPushes();
                     // If a drain timer is pending (gap between chunks), cancel it and
                     // trigger playback immediately — the new chunk arrived, no need to wait.
                     // Without this, multi-sentence TTS has a 30s silence gap between
@@ -7093,6 +7139,7 @@ connectAiradio();
                     }
                 } catch (error) {
                     console.error('Failed to queue audio:', error);
+                    heard?.(false, 'the voice could not be played');
                 }
             }
 
@@ -7157,13 +7204,14 @@ connectAiradio();
                     return;
                 }
 
-                const { base64, format, sampleRate, heard } = this.audioQueue.shift();
+                const piece = this.audioQueue.shift();
+                const { base64, format, sampleRate, heard } = piece;
                 if (format === 'pcm_s16le') {
                     // Drain any consecutive queued PCM chunks onto the WebAudio schedule
-                    this._schedulePcmChunk(base64, sampleRate || 24000);
+                    this._schedulePcmChunk(base64, sampleRate || 24000, piece);
                     while (this.audioQueue.length > 0 && this.audioQueue[0].format === 'pcm_s16le') {
                         const nextPcm = this.audioQueue.shift();
-                        this._schedulePcmChunk(nextPcm.base64, nextPcm.sampleRate || 24000);
+                        this._schedulePcmChunk(nextPcm.base64, nextPcm.sampleRate || 24000, nextPcm);
                     }
                     return;
                 }
@@ -7176,11 +7224,17 @@ connectAiradio();
                     try {
                         if (this._audioCtx.state === 'suspended') {
                             try { await this._audioCtx.resume(); } catch (_) {}
+                            // resume() can stay unanswered until a touch, long after the words came.
+                            if (this.isPlaying && this._audioCtx.state === 'running' && this._tooOld(piece)) {
+                                this._dropPieces([piece], 'old');
+                                this.playNextAudio();
+                                return;
+                            }
                         }
                         if (this._audioCtx.state !== 'running') {
                             console.warn('[ClawdBot] AudioContext still suspended (autoplay blocked)');
                             heard?.(false, this._blockedWhy());
-                            this._showAudioBlockedBanner(base64, format);
+                            this._showAudioBlockedBanner(base64, format, piece);
                             return;
                         }
                         const mimeType = format === 'mp3' ? 'audio/mpeg' : 'audio/wav';
@@ -7225,8 +7279,16 @@ connectAiradio();
                         return;
                     }
                     const mimeType = format === 'mp3' ? 'audio/mpeg' : 'audio/wav';
-                    const audioBlob = this.base64ToBlob(base64, mimeType);
-                    const audioUrl = URL.createObjectURL(audioBlob);
+                    let audioUrl;
+                    try {
+                        audioUrl = URL.createObjectURL(this.base64ToBlob(base64, mimeType));
+                    } catch (err) {              // damaged data: say so and go on with the next piece
+                        console.error('Audio data is damaged:', err);
+                        heard?.(false, 'the voice could not be played');
+                        this._showTTSErrorBanner('Audio playback error for this reply.');
+                        this.playNextAudio();
+                        return;
+                    }
                     const audio = new Audio(audioUrl);
                     audio.crossOrigin = 'anonymous';
 
@@ -7276,7 +7338,7 @@ connectAiradio();
                             URL.revokeObjectURL(audioUrl);
                             this._fallbackSource = null;
                             this.currentAudio = null;
-                            this._showAudioBlockedBanner(base64, format);
+                            this._showAudioBlockedBanner(base64, format, piece);
                         });
                     }
                 }
@@ -7306,6 +7368,8 @@ connectAiradio();
                     this.currentAudio.pause();
                     this.currentAudio = null;
                 }
+                const waiting = this.audioQueue.filter((p) => p.waited);
+                if (waiting.length) this._dropPieces(waiting, 'stopped');
                 this.audioQueue = [];
                 this.isPlaying = false;
                 if (this._audioBlocked) this._clearTTSErrorBanner();   // its button has nothing left to play
