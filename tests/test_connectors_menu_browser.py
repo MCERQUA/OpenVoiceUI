@@ -176,3 +176,79 @@ def test_where_nothing_can_be_connected_the_part_says_so(browser, server, size, 
     assert menu.locator('.cm-leaf, .cm-all-btn').count() == 0
     app.picture('nothing-menu')
     app.context.close()
+
+
+@pytest.mark.parametrize('size', WIDTHS)
+def test_a_saved_login_is_removed_after_the_menu_asked(browser, server, size, monkeypatch):
+    env_file = server.vault.parent.parent / 'compose' / '.openclaw.env'
+    env_file.parent.mkdir(parents=True)
+    restarts = []
+    monkeypatch.setattr(vault, '_schedule_container_restart', restarts.append)
+    vault.ensure_vault('pilot')
+    vault.set_credential('pilot', 'netlify', value='demo-value-not-real')
+    env_file.write_text('DEMO_NETLIFY_TOKEN=demo-value-not-real\n')     # what the save wrote (sync is stubbed here)
+    app = Menu(browser, server.url, size)
+    app.open_menu()
+    app.tap('[data-cm-detail="login:netlify"]')
+    app.page.locator('[data-cm-remove]').wait_for()
+    app.page.wait_for_function("!ConnectorsMenu.loading")
+    app.page.wait_for_timeout(400)      # the drawer slides in
+    assert app.on_screen('[data-cm-remove]')
+
+    app.tap('[data-cm-remove]')
+    drawer = app.page.locator('.cm-drawer-body')
+    assert 'Remove the Netlify login? Your agent can no longer use it.' in drawer.inner_text()
+    assert app.on_screen('[data-cm-remove-yes]') and app.on_screen('[data-cm-keep]')
+    app.picture('remove-asks')
+    app.tap('[data-cm-keep]')
+    assert 'Remove the Netlify login?' not in drawer.inner_text()
+    assert not [1 for m, _, _ in app.sent if m == 'DELETE'] and 'DEMO_NETLIFY_TOKEN' in env_file.read_text()
+
+    app.tap('[data-cm-remove]')
+    app.tap('[data-cm-remove-yes]')
+    app.page.wait_for_function("document.querySelector('.cm-drawer-body').innerText.includes('Not added yet')")
+    text = drawer.inner_text()
+    assert 'Your agent still has the old value until it restarts' in text
+    assert app.page.locator('[data-cm-remove]').count() == 0
+    assert app.page.locator('#cm-explorer-modal [data-cm-detail="login:netlify"]').inner_text() == 'Add'
+    app.picture('removed')
+    assert [(m, u.replace(server.url, '')) for m, u, _ in app.sent if m == 'DELETE'] == \
+        [('DELETE', '/api/vault/credentials/netlify')]
+    assert 'netlify' not in json.loads(server.vault.read_text())['credentials']
+    assert 'DEMO_NETLIFY_TOKEN' not in env_file.read_text() and restarts == ['openclaw-pilot']
+    assert not app.errors
+    app.context.close()
+
+
+@pytest.mark.parametrize('size', WIDTHS)
+def test_the_admin_row_removes_after_it_asked(browser, server, size, monkeypatch):
+    env_file = server.vault.parent.parent / 'compose' / '.openclaw.env'
+    env_file.parent.mkdir(parents=True)
+    monkeypatch.setattr(vault, '_schedule_container_restart', lambda name: None)
+    vault.ensure_vault('pilot')
+    vault.set_credential('pilot', 'netlify', value='demo-value-not-real')
+    env_file.write_text('DEMO_NETLIFY_TOKEN=demo-value-not-real\n')     # what the save wrote (sync is stubbed here)
+    app = Menu(browser, server.url, size)
+    page = app.page
+    page.goto(server.url + '/src/admin.html')
+    page.wait_for_function("typeof show === 'function'")
+    page.evaluate("show('connections')")
+    remove = page.locator('button[data-n][data-a="netlify"]')
+    remove.wait_for()
+    assert page.locator('button[data-n][data-a="cal_demo"]').count() == 0      # nothing saved there
+    app.tap('button[data-n][data-a="netlify"]')
+    asked = page.locator('[id="vault-status-netlify"]')
+    assert 'Remove the Netlify login? Your agent can no longer use it.' in asked.inner_text()
+    remove.scroll_into_view_if_needed()
+    app.picture('admin-asks')
+    asked.locator('button', has_text='Keep it').click()
+    assert asked.inner_text() == '' and 'netlify' in json.loads(server.vault.read_text())['credentials']
+
+    app.tap('button[data-n][data-a="netlify"]')
+    asked.locator('button', has_text='Yes, remove').click()
+    remove.wait_for(state='detached')
+    assert 'netlify' not in json.loads(server.vault.read_text())['credentials']
+    assert 'DEMO_NETLIFY_TOKEN' not in env_file.read_text()
+    page.get_by_text('Your agent still has the old value until it restarts').wait_for()
+    app.picture('admin-removed')
+    app.context.close()

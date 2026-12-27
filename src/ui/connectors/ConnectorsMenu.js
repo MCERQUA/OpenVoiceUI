@@ -160,6 +160,7 @@
                 : (Array.isArray(l.fields) ? l.fields : []).map((f) => ({ id: String(f.id || ''), name: String(f.name || f.id || ''), secret: f.secret !== false, required: f.required !== false })),
             saved: l.saved === true,
             complete: l.complete === true,
+            removable: l.removable === true,
             used: l.used === true,
             verdict: String(l.verdict || ''),
             pending: String(l.pending || ''),
@@ -467,6 +468,35 @@
                 }
             },
 
+            /** Takes a saved login or key back: the server says whether everything that had it no longer does. */
+            async removeLogin(id) {
+                const busyKey = 'login:' + id;
+                if (this._busyIds[busyKey]) return false;
+                const say = (text, bad) => {
+                    this._loginNote[id] = { text, bad: Boolean(bad), canForce: false };
+                    this.renderModal();
+                };
+                this._busyIds[busyKey] = true;
+                say('Removing...');
+                let d = {};
+                try {
+                    const r = await this._api('/api/vault/credentials/' + encodeURIComponent(id), { method: 'DELETE' });
+                    d = await r.json().catch(() => ({}));
+                } catch (_) {
+                    d = { message: 'Not removed. The server could not be reached.' };
+                }
+                delete this._busyIds[busyKey];
+                this._removeAsk = null;
+                const removed = d.ok === true && d.removed === true;
+                if (d.ok) {
+                    Array.from(doc && doc.querySelectorAll ? doc.querySelectorAll('[data-cm-field]') : []).forEach((el) => { el.value = ''; });
+                }
+                say(d.message || d.error || 'Not removed. Please try again.', !removed);
+                this._changes++;         // a list that is on its way was read before this
+                await this.refresh();
+                return removed;
+            },
+
             /** What was typed goes to the vault route that /admin uses too, and nowhere else. */
             async saveLogin(form, force) {
                 const id = form.getAttribute('data-cm-login');
@@ -646,6 +676,7 @@
                 this._checkLooks = 0;
                 if (category) this.activeCategory = category;
                 this._loginNote = {};
+                this._removeAsk = null;
                 this.drawerKey = drawerKey || null;
                 this.renderModal();
                 this.refresh({ silent: true });
@@ -1027,6 +1058,14 @@
                 };
                 const force = form.querySelector('[data-cm-force]');
                 if (force) force.onclick = () => this.saveLogin(form, true);
+                const id = form.getAttribute('data-cm-login');
+                const ask = (which) => { this._removeAsk = which; delete this._loginNote[id]; this.renderModal(); };
+                const remove = form.querySelector('[data-cm-remove]');
+                if (remove) remove.onclick = () => ask(id);
+                const keep = form.querySelector('[data-cm-keep]');
+                if (keep) keep.onclick = () => ask(null);
+                const yes = form.querySelector('[data-cm-remove-yes]');
+                if (yes) yes.onclick = () => this.removeLogin(id);
                 if (!typed || typed.id !== form.getAttribute('data-cm-login')) return;
                 form.querySelectorAll('[data-cm-field]').forEach((el) => {
                     const name = el.getAttribute('data-cm-field');
@@ -1051,6 +1090,11 @@
                     (note ? '<div class="cm-notice' + (note.bad ? ' warn' : '') + '" role="status">' + escapeHtml(note.text) + '</div>' : '') +
                     '<button type="submit" class="cm-btn primary cc-btn cc-wide"' + busy + '>' + (item.saved ? 'Save changes' : 'Save') + '</button>' +
                     (note && note.canForce ? '<button type="button" class="cm-btn cc-btn cc-wide" data-cm-force="1"' + busy + '>Save anyway</button>' : '') +
+                    (!item.removable ? '' : this._removeAsk !== item.id
+                        ? '<button type="button" class="cm-btn cc-btn cc-wide" data-cm-remove="1"' + busy + '>Remove</button>'
+                        : '<div class="cm-notice warn" role="alert">Remove the ' + escapeHtml(item.name) + ' login? Your agent can no longer use it.</div>' +
+                            '<button type="button" class="cm-btn danger cc-btn cc-wide" data-cm-remove-yes="1"' + busy + '>Yes, remove</button>' +
+                            '<button type="button" class="cm-btn cc-btn cc-wide" data-cm-keep="1"' + busy + '>Keep it</button>') +
                     '<p class="cc-small">Saved values are not shown again. Never type them into the chat.</p></form>' +
                     (item.docs_url ? '<div><a class="cm-btn cc-btn" href="' + escapeHtml(item.docs_url) + '" target="_blank" rel="noopener noreferrer">Open ' +
                         escapeHtml(item.name) + '</a></div>' : '');
@@ -1122,6 +1166,7 @@
 
             _renderDetailDrawer() {
                 const item = this._findByKey(this.drawerKey);
+                if (!item || item.id !== this._removeAsk) this._removeAsk = null;      // a question does not outlive its form
                 if (!item) return '<aside class="cm-drawer" aria-hidden="true"></aside>';
 
                 let body = '';

@@ -302,17 +302,13 @@ def add_credential():
 
 @vault_bp.route('/api/vault/credentials/<cred_id>', methods=['DELETE'])
 def remove_credential(cred_id):
-    """Delete a custom credential. Only works for user-added custom credentials."""
-    from services.vault import delete_credential, read_vault
-    username = _get_username()
-    vault = read_vault(username)
-    entry = vault.get('credentials', {}).get(cred_id, {})
-
-    if not entry.get('custom'):
-        return jsonify({'error': 'Can only delete custom credentials'}), 400
-
-    delete_credential(username, cred_id)
-    return jsonify({'ok': True, 'message': f'Credential {cred_id} removed'})
+    """Remove a login or key the owner saved (services.vault.remove_credential). Sign-ins have their own disconnect."""
+    from services.vault import remove_credential as remove, NotRemovable
+    try:
+        result = remove(_get_username(), cred_id)
+    except NotRemovable as exc:
+        return jsonify({'ok': False, 'removed': False, 'error': str(exc), 'message': str(exc)}), exc.status
+    return jsonify(result)
 
 
 # ---------------------------------------------------------------------------

@@ -7,6 +7,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Connections: a saved login or key can be removed (plus menu and admin page), not only overwritten. It leaves the
+  vault and the settings files it was written to, and what stood there before comes back. Where something cannot be
+  cleaned, the answer says so.
 - Desktop, File Explorer, Grid Creator, Image Splitter and Terminal keep their controls clear of the app's own buttons
   when shown in the app's canvas; opened on their own they look as before.
 - Audio Clip Creator: closing the canvas now stops a voice sample too, and a sample still being made does not start.

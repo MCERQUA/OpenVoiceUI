@@ -294,6 +294,25 @@ async function run() {
   check('a login is saved through the vault route, and the fields are emptied', sent.length === 1 && sent[0][0] === '/api/vault/credentials/agencyzoom' &&
     JSON.stringify(sent[0][1]) === JSON.stringify({ fields: { username: 'someone@example.org', password: 'not-a-real-one' } }) &&
     full.inputs.every((i) => i.value === ''), JSON.stringify(sent));
+  // removing what was saved: asked in the form itself, then the same vault route
+  const mine = login({ saved: true, complete: true, used: true, removable: true });
+  const rm = (await menuFor({ connectors: [], logins: [mine, cal] })).c;
+  const drawn = (id) => { rm.drawerKey = 'login:' + id; return rm._renderDetailDrawer(); };
+  check('a saved login has a Remove button, an unsaved one none', /data-cm-remove=/.test(drawn('agencyzoom')) && !/data-cm-remove/.test(drawn('booking')), drawn('agencyzoom'));
+  rm.model.logins[0].removable = false;
+  const notTheirs = drawn('agencyzoom');
+  rm.model.logins[0].removable = true;
+  check('NEG: what the owner did not save has no Remove button, unlike their own', !/data-cm-remove/.test(notTheirs) && /data-cm-remove=/.test(drawn('agencyzoom')), notTheirs);
+  rm._removeAsk = 'agencyzoom';
+  const asked = drawn('agencyzoom');
+  check('the question names the login, with yes and keep', /Remove the AgencyZoom login\? Your agent can no longer use it\./.test(asked) &&
+    />Yes, remove</.test(asked) && />Keep it</.test(asked), asked);
+  const rmCalls = [];
+  rm._api = async (url, o) => { rmCalls.push([(o && o.method) || 'GET', url]); return { ok: true, status: 200, json: async () => ({ ok: true, removed: true, message: 'Removed.', connectors: [], logins: [login()] }) }; };
+  const gone = typeof rm.removeLogin === 'function' && await rm.removeLogin('agencyzoom');
+  check('yes removes through the vault route', gone === true && rmCalls.some(([v, u]) => v === 'DELETE' && u === '/api/vault/credentials/agencyzoom'), JSON.stringify(rmCalls));
+  check('and the form says not added', /Not added yet/.test(drawn('agencyzoom')) && !/data-cm-remove/.test(drawn('agencyzoom')), drawn('agencyzoom'));
+
   m = await menuFor({ connectors: [], can_create: true });
   check('a vault key: the connector part with the button to create one', /Create a connector/.test(m.menu) && /Nothing connected yet/.test(m.menu) && !TECH.test(m.all), m.menu);
   m = await menuFor({ connectors: [svc('github')], can_create: false });
