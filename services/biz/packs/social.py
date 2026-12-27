@@ -391,7 +391,7 @@ def _check_media_item(store, m, *, conn=None):
     if ai_real is not None and ai_real not in ('yes', 'no'):
         raise _err(422, 'bad_media', 'ai_real is the word "yes" or "no" (the maker\'s answer)')
     for label, val in (('ai_source', ai_source), ('ai_by', ai_by)):
-        if val is not None and (not isinstance(val, str) or not 1 <= len(val) <= 80):
+        if val is not None and (not isinstance(val, str) or not val.strip() or len(val) > 80):
             raise _err(422, 'bad_media', f'{label} is text of 1 to 80 characters')
     if ai_real is not None and (not ai_source or not ai_by):
         raise _err(422, 'bad_media', 'When ai_real is answered, ai_source and ai_by are answered too')

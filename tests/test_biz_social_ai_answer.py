@@ -126,6 +126,9 @@ def test_ai_source_by_text_1_to_80_characters(client):
                                  "ai_source": "chatgpt", "ai_by": 123}])
     assert not_text.status_code == 422, not_text.get_data(as_text=True)
     assert not_text.get_json()["code"] == "bad_media"
+    for blank in ({"ai_source": "  ", "ai_by": "picture-maker"}, {"ai_source": "chatgpt", "ai_by": " \t"}):
+        r = _create(client, [{"url": "/uploads/a.png", "ai_real": "yes", **blank}])      # only spaces says nothing
+        assert (r.status_code, r.get_json()["code"]) == (422, "bad_media"), r.get_data(as_text=True)
     eighty = _create(client, [{"url": "/uploads/a.png", "ai_real": "yes",
                                "ai_source": "x" * 80, "ai_by": "y"}])
     assert eighty.status_code == 201, eighty.get_data(as_text=True)
