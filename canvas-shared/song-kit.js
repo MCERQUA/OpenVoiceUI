@@ -496,7 +496,8 @@
     // A change between speeds that cannot be ramped: the old sound runs on until the new one starts, and they cross.
     _switch(rate, keep) {
       const sr = this.context.sampleRate, now = this.context.currentTime;
-      const quick = now - this._changed < 0.25;          // a finger on a slider: little is made ahead for each value
+      // a finger on a slider: little is made ahead for each value. Never in a hidden tab, whose timers come once a second.
+      const quick = now - this._changed < 0.25 && !(typeof document === 'object' && document.hidden);
       this._changed = now;
       // a run that has not started yet is replaced, at the same moment
       const at = this._at - now > 0.012 ? this._at : Math.ceil((now + 0.03) * sr) / sr;

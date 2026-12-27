@@ -180,6 +180,12 @@ async function changes() {
   r.p.pause();
   check('a slider: pause leaves nothing sounding', r.alive() === 0, r.alive());
 
+  r = await start(0.9, true);
+  global.document = { hidden: true };
+  await r.p.setRate(0.8, { keepPitch: true }); r.to(12.05); await r.p.setRate(0.85, { keepPitch: true });
+  delete global.document;
+  check('in a hidden tab two quick changes still leave over a second made', r.holes(12.05, 13.2) === 0, `${r.holes(12.05, 13.2)} ms`);
+
   r = rig(); await r.p.setRate(0.9, { keepPitch: true }); r.p.play({ lead: 0.5 });
   r.to(10.2); await r.p.setRate(0.8, { keepPitch: true });
   check('during the lead: it starts at the same moment, once', r.sources.filter(s => !s.done && r.end(s) > 10.6 && s.from < 10.6).length === 1 && r.holes(10.5, 10.8) === 0 && r.p.positionAt(10.5) === 0, r.p.positionAt(10.5));
