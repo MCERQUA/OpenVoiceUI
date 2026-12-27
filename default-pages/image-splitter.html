@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026-12-24-small-repairs -->
+<!-- openvoiceui-version: 2026-12-27-clear-of-app-buttons -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -8,6 +8,8 @@
 <meta name="page-icon" content="split">
 <title>Image Splitter</title>
 <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+<script>/* in the app's canvas the app's own buttons lie over the page (the class and variables of _shared/song-kit.js) */
+try{if(window.frameElement&&frameElement.id==='canvas-iframe')document.documentElement.classList.add('in-app')}catch(e){}</script>
 <style>
 * { margin: 0; padding: 0; box-sizing: border-box; }
 html, body { max-width: 100vw; overflow-x: hidden; }
@@ -147,6 +149,14 @@ body { background: #0a0a0a; color: #e2e8f0; font-family: system-ui, -apple-syste
   .split-layout { grid-template-columns: minmax(0,1fr) minmax(0,1.2fr); }
   .cell-grid { max-height: 75vh; overflow-y: auto; padding-right: 4px; }
 }
+
+/* In the app: Back beside the app's corner button, below its top buttons. */
+:root.in-app{--app-top:40px;--app-side:52px}
+@media (orientation:portrait) and (max-width:768px){:root.in-app{--app-side:50px}}
+:root.in-app .back-btn { top:var(--app-top); left:var(--app-side); }
+/* the enlarged cell: its Close button stays below the app's top buttons */
+:root.in-app .lightbox { padding:calc(var(--app-top) + 52px) var(--app-side) 40px; }
+:root.in-app .lightbox canvas { max-width:calc(100vw - 2 * var(--app-side)); max-height:calc(100vh - 2 * var(--app-top) - 72px); }
 </style>
 </head>
 <body>
