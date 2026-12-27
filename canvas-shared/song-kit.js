@@ -63,6 +63,7 @@
       if (kit.has(part)) return { free: true, credits: 0, label: 'free' };
       if (!kit.ok || !ORDERS[part]) return null;
       const note = (kit.missing[part === 'stems_all' ? 'stems' : part] || {}).note || '';
+      if (/^free\b/.test(note)) return { free: true, credits: 0, label: 'free' };
       const m = note.match(part === 'stems_all' ? /(\d+(?:\.\d+)?) all stems/ : /(\d+(?:\.\d+)?) credits?/);
       const credits = m ? Number(m[1]) : (PRICES[part] ?? null);
       return { free: false, credits, label: credits === null ? 'paid' : `${credits} credits` };

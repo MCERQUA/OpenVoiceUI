@@ -31,6 +31,6 @@ def test_prices_and_parts_of_the_real_answer(env):  # noqa: F811
 const SongKit = require('./canvas-shared/song-kit.js');
 global.fetch = async () => ({ json: async () => JSON.parse(process.argv[1]) });
 SongKit.load('one.mp3').then(k => console.log([k.ok, k.price('stems').label, k.price('stems_all').label,
-  k.price('lyrics').label, k.stems, k.cue, k.lyrics, k.has('stems')].join('|')));
+  k.price('lyrics').label, k.price('midi').label, k.price('cover_image').label, k.price('wav').label, k.stems, k.cue, k.lyrics, k.has('stems')].join('|')));
 """, __import__('json').dumps(real))
-    assert done.stdout.strip() == 'true|10 credits|50 credits|0.5 credits||||false', done.stdout + done.stderr
+    assert done.stdout.strip() == 'true|10 credits|50 credits|0.5 credits|free|free|paid||||false', done.stdout + done.stderr
