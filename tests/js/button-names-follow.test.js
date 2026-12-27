@@ -24,11 +24,11 @@ const build = (code, name, fakes) => new Function(...Object.keys(fakes), `${code
 
 (async () => {
     // sing-along: both play buttons
-    const audio = { paused: false };
-    const icons = build(fn('sing-along.html', 'updatePlayIcon', ''), 'updatePlayIcon', { $: element, audio });
+    const deck = { playing: true };
+    const icons = build(fn('sing-along.html', 'updatePlayIcon', ''), 'updatePlayIcon', { $: element, deck });
     icons();
     assert.deepStrictEqual([element('play').name, element('ts-play').name], ['Pause song', 'Pause track']);
-    audio.paused = true;
+    deck.playing = false;
     icons();
     assert.deepStrictEqual([element('play').name, element('ts-play').name], ['Play song', 'Play track']);
 
