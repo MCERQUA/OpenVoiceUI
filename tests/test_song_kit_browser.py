@@ -681,6 +681,35 @@ def test_braking_cut_short(browser, stub, keep_pitch):
     assert got['ended'] == [75] and got['end'] == [False, 75]
 
 
+SPEEDS = """async name => {
+  const changes = { 1: [0.8, true], 2: [0.9, true], 3: [0.9, false], 4: [0.8, true], 5: [1, true] }, said = [];
+  const { player, run } = await offline(6, async (p, now, t) => {
+    if (changes[t]) { said.push(p.time); await p.setRate(changes[t][0], { keepPitch: changes[t][1] }); said.push(p.time); }
+  });
+  await player.load({ x: '/stems/' + name });
+  player.play();
+  const sound = (await run()).getChannelData(0);
+  let quiet = 0, longest = 0, step = 0;
+  for (let i = 4800; i < sound.length; i++) {
+    quiet = Math.abs(sound[i]) < 0.02 ? quiet + 1 : 0;
+    longest = Math.max(longest, quiet);
+    step = Math.max(step, Math.abs(sound[i] - sound[i - 1]));
+  }
+  return { longest: longest / 48, step, said };
+}"""
+
+
+@pytest.mark.parametrize('signal,step', [('sine.wav', 0.036), ('noise.wav', 0.62)])
+def test_a_change_of_speed_leaves_no_hole(browser, stub, signal, step):
+    page = blank(browser, stub)
+    page.evaluate(HELP)
+    got = page.evaluate(SPEEDS, signal)
+    page.close()
+    print(f"\n  {signal}: five changes of speed, longest near-silence {got['longest']:.2f} ms, largest sample step {got['step']:.3f}")
+    assert got['longest'] < 5 and got['step'] <= step
+    assert got['said'][::2] == got['said'][1::2], 'the position does not move by the change itself'
+
+
 # ── the page ────────────────────────────────────────────────────────────────
 
 SIZES = {'phone': dict(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True),

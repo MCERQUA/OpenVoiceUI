@@ -7,6 +7,7 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Music pages: changing the tempo at the same pitch, or switching "keep pitch", while a song plays no longer leaves a short silence.
 - DJ booth: auto mix tapped right after the page opens now waits up to 2 seconds for the tempos before it chooses the next song.
 - Music pages: slowed with the same pitch, a loop's later laps and a seek no longer start with a trace of the sound from before them, or with a click.
 - New page: DJ booth (`[CANVAS:dj-booth]`). Two decks with EQ, filter, crossfader and a limiter; tempo and one-tap
