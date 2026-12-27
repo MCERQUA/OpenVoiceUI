@@ -23,6 +23,21 @@ def _dc_from_dict(cls, data: dict):
     return cls(**{k: v for k, v in data.items() if k in known})
 
 
+def _keep_unknown(typed: dict, stored: dict, schema: dict) -> dict:
+    """`typed` plus every key of `stored` that the schema (Profile.to_dict()) has no field for.
+
+    Only sections with fixed fields are looked into: in a free-form dict (adapter_config, parameters, face_config)
+    a key that is gone was taken out on purpose.
+    """
+    out = dict(typed)
+    for key, value in stored.items():
+        if key not in schema:
+            out.setdefault(key, value)
+        elif schema[key] and all(isinstance(d, dict) for d in (schema[key], value, out.get(key))):
+            out[key] = _keep_unknown(out[key], value, schema[key])
+    return out
+
+
 @dataclass
 class LLMQueueConfig:
     """OpenClaw Gateway queue + streaming behaviour. null = use gateway default."""
@@ -230,6 +245,10 @@ class Profile:
         }
 
 
+# Every fixed field; a free-form dict is empty here.
+_SCHEMA = Profile(id="", name="").to_dict()
+
+
 class ProfileManager:
     _instance: Optional["ProfileManager"] = None
 
@@ -301,11 +320,23 @@ class ProfileManager:
     def profile_exists(self, profile_id: str) -> bool:
         return profile_id in self._profiles
 
-    def save_profile(self, profile: Profile) -> bool:
+    def _stored(self, profile_id: str) -> Dict:
+        """The profile's file as it stands, {} when there is none or it cannot be read."""
+        try:
+            data = json.loads((self.profiles_dir / f"{profile_id}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def save_profile(self, profile: Profile, data: Optional[Dict] = None) -> bool:
+        """Write the profile. Keys without a field here (other code reads them from the file) stay in the file;
+        `data` brings new values for such keys."""
         try:
             file_path = self.profiles_dir / f"{profile.id}.json"
+            out = _keep_unknown(profile.to_dict(), data or {}, _SCHEMA)
+            out = _keep_unknown(out, self._stored(profile.id), _SCHEMA)
             with open(file_path, "w") as f:
-                json.dump(profile.to_dict(), f, indent=2)
+                json.dump(out, f, indent=2)
             self._profiles[profile.id] = profile
             logger.info("Saved profile: %s", profile.id)
             return True
@@ -374,7 +405,7 @@ class ProfileManager:
             return None
 
         # Merge at the top-level sub-dict level (one level deep)
-        base = profile.to_dict()
+        base = _keep_unknown(profile.to_dict(), self._stored(profile_id), _SCHEMA)
         for key, value in updates.items():
             if isinstance(value, dict) and isinstance(base.get(key), dict):
                 base[key] = {**base[key], **value}
@@ -396,7 +427,7 @@ class ProfileManager:
                 raise ValueError(f"fallback: {fb_mismatch}")
 
         updated = Profile.from_dict(base)
-        self.save_profile(updated)
+        self.save_profile(updated, base)
         return updated
 
 
