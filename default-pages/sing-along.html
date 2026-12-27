@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 1.1.0 -->
+<!-- openvoiceui-version: 1.2.0 -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -26,7 +26,9 @@
   :root {
     /* OVU shell chrome frames a content column: 44px edge tabs + corner
        bubbles. ALL UI (buttons/text) stays inside it; effects run full-bleed. */
-    --inset-x:56px;
+    --inset-x:max(56px, var(--app-side, 0px));
+    /* how far the top bar moves down to clear the app's buttons; 0 outside the app */
+    --over:max(0px, var(--app-top, 0px) - 10px);
     --accent:#3b82f6;
     --accent-dim:rgba(59,130,246,.35);
     --accent-glow:rgba(59,130,246,.85);
@@ -38,18 +40,18 @@
     align-items:center; justify-content:center; text-align:center;
     /* stay clear of the HUD (top) and transport (bottom) so words never
        slide behind the UI; lyrics re-center in the visible band between them */
-    padding:calc(108px + env(safe-area-inset-top)) calc(var(--inset-x) + 2vw) calc(var(--tp-h, 225px) + 34px);
+    padding:calc(108px + var(--over) + env(safe-area-inset-top)) calc(var(--inset-x) + 2vw) calc(var(--tp-h, 225px) + 34px);
     pointer-events:none; gap:1.6vh;
     transition:padding .45s;
   }
   /* chrome hidden → reclaim the full screen for the words */
   body.chrome-hidden #lyrics {
-    padding-top:calc(24px + env(safe-area-inset-top));
+    padding-top:calc(24px + var(--over) + env(safe-area-inset-top));
     padding-bottom:calc(32px + env(safe-area-inset-bottom));
   }
   /* phones: the button row wraps taller, so the words need more clearance */
   @media (max-width:560px){
-    #lyrics { padding-top:calc(96px + env(safe-area-inset-top)); }
+    #lyrics { padding-top:calc(96px + var(--over) + env(safe-area-inset-top)); }
     #btn-row { gap:8px; flex-wrap:wrap; }
     body.chrome-hidden #lyrics { padding-bottom:calc(32px + env(safe-area-inset-bottom)); }
   }
@@ -76,6 +78,7 @@
     from { opacity:0; transform:translateY(26px) scale(.96); }
     to   { opacity:1; transform:translateY(0) scale(1); }
   }
+  #line-cur.soon .w { opacity:.5; }
   #line-cur .w {
     display:inline-block; margin:0 .22ch; white-space:pre-wrap;
     color:rgba(240,246,255,.88);
@@ -109,7 +112,7 @@
 
   /* ── Idle state ────────────────────────────────────────── */
   #idle {
-    position:fixed; inset:0 var(--inset-x); z-index:5; display:flex; flex-direction:column;
+    position:fixed; inset:var(--app-top, 0px) var(--inset-x) var(--tp-h, 190px); z-index:5; display:flex; flex-direction:column;
     align-items:center; justify-content:center; gap:14px; text-align:center; padding:0 6vw;
   }
   #idle h1 {
@@ -123,6 +126,8 @@
     box-shadow:0 0 30px var(--accent-dim); min-height:48px;
   }
   .hidden { display:none !important; }
+  /* lying down the controls take the lower half: the invitation stays above them */
+  @media (max-height:500px){ #idle { gap:6px; } #idle h1 { font-size:1.5rem; } #idle p { font-size:12.5px; } #idle p br { display:none; } #idle .big-btn { margin-top:0; padding:10px 30px; } }
 
   /* ── HUD (auto-hide chrome) ────────────────────────────── */
   #hud, #transport { transition:opacity .45s, transform .45s; z-index:10; }
@@ -132,7 +137,7 @@
   #hud {
     position:fixed; top:0; left:var(--inset-x); right:var(--inset-x);
     display:flex; align-items:center; gap:10px;
-    padding:calc(10px + env(safe-area-inset-top)) 4px 10px;
+    padding:calc(10px + var(--over) + env(safe-area-inset-top)) 4px 10px;
     background:linear-gradient(rgba(5,7,12,.75), transparent);
   }
   .icon-btn {
@@ -214,7 +219,7 @@
     #transport { flex-direction:row; flex-wrap:wrap; justify-content:center; align-items:center; gap:2px 4px; padding:2px 4px calc(6px + env(safe-area-inset-bottom)); }
     #btn-tracks2 { display:none; }        /* the top bar has it */
     #main-vol-wrap, .nudge { order:1; }
-    #lyrics { padding-top:calc(64px + env(safe-area-inset-top)); gap:2px; }
+    #lyrics { padding-top:calc(64px + var(--over) + env(safe-area-inset-top)); gap:2px; }
     body:not(.chrome-hidden) #line-prev { display:none; }
     #tp-title, #seek-row { flex:1 0 100%; }
     #tp-title { padding-bottom:0; }
@@ -222,23 +227,23 @@
   }
   /* lying down: title and timing label go to the top bar */
   @media (orientation:landscape) and (max-height:500px){
-    #hud { padding-top:calc(6px + env(safe-area-inset-top)); padding-bottom:6px; }
+    #hud { padding-top:calc(6px + var(--over) + env(safe-area-inset-top)); padding-bottom:6px; }
     #hud-title { display:block; align-self:flex-start; }
     #hud-title + div, #t-mode, #tp-title { display:none; }
     #hud-title .t { font-size:13px; line-height:18px; }
-    #timing-badge { top:calc(28px + env(safe-area-inset-top)); bottom:auto; font-size:9.5px; letter-spacing:0; padding:2px 8px; }
-    #lyrics { padding-top:calc(58px + env(safe-area-inset-top)); padding-bottom:calc(var(--tp-h, 200px) + 2px); gap:2px; }
+    #timing-badge { top:calc(28px + var(--over) + env(safe-area-inset-top)); bottom:auto; font-size:9.5px; letter-spacing:0; padding:2px 8px; }
+    #lyrics { padding-top:calc(58px + var(--over) + env(safe-area-inset-top)); padding-bottom:calc(var(--tp-h, 200px) + 2px); gap:2px; }
     #line-cur { font-size:calc(clamp(1.4rem, 9vh, 2.4rem) * var(--fit, 1)); }
     #line-prev, #line-next { font-size:max(12px, calc(0.85rem * var(--fit, 1))); -webkit-line-clamp:1; }
   }
 
   /* ── FX side panel ─────────────────────────────────────── */
   .panel {
-    position:fixed; top:0; bottom:0; width:min(380px, 92vw); z-index:20;
+    position:fixed; top:var(--app-top, 0px); bottom:0; width:min(380px, 92vw, 100% - 2*var(--app-side, 0px)); z-index:20;
     background:rgba(8,11,18,.94); backdrop-filter:blur(16px);
     display:flex; flex-direction:column; overflow:hidden;
   }
-  .panel.right { left:auto; right:0; border-left:1px solid rgba(148,163,184,.15); transform:translateX(105%); visibility:hidden; transition:transform .32s cubic-bezier(.2,.9,.25,1), visibility .32s; }
+  .panel.right { left:auto; right:var(--app-side, 0px); border-left:1px solid rgba(148,163,184,.15); transform:translateX(105%); visibility:hidden; transition:transform .32s cubic-bezier(.2,.9,.25,1), visibility .32s; }
   .panel.right.open { transform:translateX(0); visibility:visible; }
   .panel header {
     display:flex; align-items:center; justify-content:space-between;
@@ -253,7 +258,7 @@
   /* ── Track sheet — music-player-style bottom sheet, bigger ── */
   #track-sheet {
     position:fixed; left:50%; bottom:0; z-index:20;
-    width:min(760px, calc(100% - 2*var(--inset-x))); height:min(88vh, 860px);
+    width:min(760px, calc(100% - 2*var(--inset-x))); height:min(88vh, 860px, 100% - var(--app-top, 0px));
     background:rgba(5,10,20,.97);
     border:1px solid var(--accent-dim); border-bottom:none;
     border-radius:20px 20px 0 0;
@@ -308,6 +313,7 @@
     gap:8px; align-content:start;
   }
   @media (max-width:480px){ #ts-body { grid-template-columns:1fr; } }
+  @media (max-width:400px){ #ts-head h2 { display:none; } }
   #ts-empty { grid-column:1/-1; text-align:center; color:rgba(226,232,240,.45); padding:34px 0; font-size:14px; }
   .track {
     display:flex; align-items:center; gap:12px; padding:10px 12px; border-radius:14px; cursor:pointer;
@@ -325,7 +331,9 @@
   }
   .track .art svg { width:20px; height:20px; }
   .track .info { flex:1; min-width:0; }
-  .track .info .t { font-size:14px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .track .info .t { font-size:14px; font-weight:700; overflow-wrap:anywhere; line-height:1.25; }
+  /* a narrow list gives the title the room of the picture */
+  @media (max-width:480px){ .track .art { display:none; } .track { gap:8px; padding:10px 8px; } #ts-body { padding-left:8px; padding-right:8px; } }
   .track .info .s { font-size:11.5px; color:rgba(226,232,240,.6); margin-top:3px; }
   .badge {
     font-size:9.5px; font-weight:800; letter-spacing:.5px; text-transform:uppercase;
@@ -371,11 +379,11 @@
   /* ── Lyrics modal ──────────────────────────────────────── */
   #lyr-modal {
     position:fixed; inset:0; z-index:30; display:none; align-items:center; justify-content:center;
-    background:rgba(0,0,0,.6); padding:16px;
+    background:rgba(0,0,0,.6); padding:max(16px, var(--app-top, 0px)) max(16px, var(--app-side, 0px)) 16px;
   }
   #lyr-modal.open { display:flex; }
   #lyr-modal .card {
-    width:min(560px, 100%); max-height:86vh; display:flex; flex-direction:column; gap:10px;
+    width:min(560px, 100%); max-height:min(86vh, 100%); overflow-y:auto; display:flex; flex-direction:column; gap:10px;
     background:#0b0f18; border:1px solid rgba(148,163,184,.2); border-radius:16px; padding:18px;
   }
   #lyr-modal h3 { font-size:16px; font-weight:800; }
@@ -545,6 +553,8 @@
 
 <div id="toast"></div>
 <audio id="audio" preload="auto"></audio>
+<!-- the app's own 25px page padding would push this full-screen page off the screen (as desktop.html does) -->
+<style>html,body{padding:0!important}</style>
 <script src="/pages/_shared/song-kit.js"></script>
 
 <script>
@@ -1167,6 +1177,9 @@ function renderLine(lineIdx, wordIdx, force){
       s.classList.toggle('active', i===wordIdx);
     });
   }
+  // a line is shown ahead, to be read: until it is sung it looks like one still to come
+  const shownLine=state.lines[state.lineIdx];
+  $('line-cur').classList.toggle('soon', !!shownLine && deck.time-state.offset<shownLine.t0);
 }
 
 function lyricTick(){
@@ -1369,6 +1382,12 @@ $('play').onclick=()=>{
 };
 audio.addEventListener('play', ()=>{ ensureAudioGraph(); updatePlayIcon(); });
 audio.addEventListener('pause', updatePlayIcon);
+/* the app closed the canvas: stay where the song is until play is pressed */
+if(window.SongKit && SongKit.onAway) SongKit.onAway(()=>{
+  if(deck.playing) deck.pause();
+  if(audioCtx) audioCtx.suspend().catch(()=>{});      // an echo's tail ends too
+  updatePlayIcon(); showChrome();
+});
 audio.addEventListener('timeupdate', wrapLoop);
 audio.addEventListener('ended', ()=>{ if(!state.onStems) onEnded(); });
 function onEnded(){

@@ -9660,6 +9660,15 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                         case 'close':
                             CanvasControl.hide();
                             break;
+                        case 'pause-music': {
+                            // A page starts a song of its own: the app's player stops, and its panel
+                            // leaves the page. It is not started again by itself.
+                            const player = window.musicPlayer;
+                            if (!player) break;
+                            if (player.currentPlaylist === 'spotify' || player.currentPlaylist === 'external') player.stop();
+                            else { player.pause(); player.audio1?.pause(); player.audio2?.pause(); }
+                            break;
+                        }
                         case 'play-external':
                             // Canvas page asking the music player to play a SoundCloud/Bandcamp embed
                             // event.data: { type, action: 'play-external', provider: 'soundcloud'|'bandcamp', url }
@@ -9789,6 +9798,8 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 if (this.container) {
                     this.container.style.display = 'none';
                     this.isVisible = false;
+                    // A page goes on running in a hidden frame: it is told, so that one playing sound pauses.
+                    this.iframe?.contentWindow?.postMessage({ type: 'canvas-hidden' }, window.location.origin);
                     // A video goes on playing in a hidden frame: closing ends it (show() then opens the last page).
                     if (/^https:\/\/(www\.)?youtube(-nocookie)?\.com\/embed\//.test(this.iframe?.src || '')) this.iframe.src = 'about:blank';
                     document.body.classList.remove('canvas-active');

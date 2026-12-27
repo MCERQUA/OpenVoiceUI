@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026.12.24-small-repairs -->
+<!-- openvoiceui-version: 2026-12-27-quiet-when-closed -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -434,6 +434,8 @@ html,body{background:#111!important}
   </div>
 </div>
 
+<!-- a sound or video left playing here is paused when the app closes the canvas -->
+<script src="/pages/_shared/song-kit.js"></script>
 <script>
 /* STATE */
 let currentPath = '';

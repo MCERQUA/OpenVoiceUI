@@ -133,6 +133,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "uploads-media-recover.test.js",
     "blocked-audio.test.js",
     "ptt-hotkey-server.test.js",
+    "canvas-hidden.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:
     node = shutil.which("node")

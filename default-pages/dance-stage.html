@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 1.0.0 -->
+<!-- openvoiceui-version: 1.1.0 -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -13,7 +13,7 @@
     background:#070b12; color:#e8eef7; user-select:none; -webkit-user-select:none;
   }
   /* the app's own side tabs sit over the outer edges: buttons and words stay inside them */
-  :root { --inset-x:56px; --accent:#22b8cf; }
+  :root { --inset-x:max(56px, var(--app-side, 0px)); --accent:#22b8cf; }
   button { font:inherit; color:inherit; cursor:pointer; }
   button:focus-visible, input:focus-visible { outline:2px solid #fff; outline-offset:2px; }
   .hidden { display:none !important; }
@@ -32,7 +32,7 @@
     grid-template-columns:100%; grid-template-rows:auto minmax(0,1fr) auto auto;
     grid-template-areas:"top" "stage" "words" "ctl";
   }
-  #top { grid-area:top; display:flex; align-items:center; gap:8px; padding:calc(8px + env(safe-area-inset-top)) var(--inset-x) 6px; min-width:0; }
+  #top { grid-area:top; display:flex; align-items:center; gap:8px; padding:calc(8px + var(--app-top, 0px) + env(safe-area-inset-top)) var(--inset-x) 6px; min-width:0; }
   #title { flex:1; min-width:0; font-weight:800; font-size:15px; text-align:center; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   #stage { grid-area:stage; position:relative; min-height:0; overflow:hidden; background:radial-gradient(120% 90% at 50% 30%, var(--sky,#16324a) 0%, #0b1422 55%, #070b12 100%); }
   #gl { position:absolute; inset:0; width:100%; height:100%; display:block; touch-action:none; }
@@ -64,7 +64,7 @@
   #parts:empty { display:none; }
   #parts .btn { flex:0 0 auto; padding:0 12px; font-size:12px; }
   #seek-row { display:flex; align-items:center; gap:8px; font-size:11px; color:rgba(232,238,247,.65); font-variant-numeric:tabular-nums; }
-  #seek { flex:1; min-width:0; height:32px; accent-color:var(--accent); }
+  #seek { flex:1; min-width:0; height:44px; accent-color:var(--accent); }
   #buttons { display:flex; align-items:center; justify-content:center; gap:8px; flex-wrap:wrap; }
   #play { width:56px; height:56px; padding:0; border:none; background:var(--accent); color:#04141a; }
   #play svg { width:26px; height:26px; fill:currentColor; stroke:none; }
@@ -73,14 +73,13 @@
   #buy-row:empty { display:none; }
 
   /* small phones: less room for words and buttons, more for the dancers */
-  @media (max-width:400px) { :root { --inset-x:48px; } #buttons { gap:6px; flex-wrap:nowrap; } #buttons .btn:not(#play) { padding:0 11px; } }
+  @media (max-width:400px) { :root { --inset-x:max(48px, var(--app-side, 0px)); } #buttons { gap:6px; flex-wrap:nowrap; } #buttons .btn:not(#play) { padding:0 11px; } }
   @media (orientation:portrait) and (max-height:700px) {
     #words { height:92px; padding-top:4px; }
     #line-cur { font-size:23px; }
     #line-next { font-size:13px; margin-top:3px; }
-    #top { padding-top:calc(4px + env(safe-area-inset-top)); padding-bottom:2px; }
+    #top { padding-top:calc(4px + var(--app-top, 0px) + env(safe-area-inset-top)); padding-bottom:2px; }
     #ctl { gap:2px; padding-bottom:calc(6px + env(safe-area-inset-bottom)); }
-    #seek { height:24px; }
   }
 
   /* lying down: the picture on the left, words and buttons beside it */
@@ -108,6 +107,8 @@
   /* no words at all: a small quiet line, and the picture takes the room */
   #words.none #line-cur { font-size:15px; font-weight:600; color:rgba(232,238,247,.55); }
   #words.none #line-next { display:none; }
+  #line-cur { transition:opacity .2s; }
+  #line-cur.soon { opacity:.5; }
   @media (orientation:portrait), (min-height:561px) { #words.none { height:40px; } }
 
   /* ── settings: lies over the picture only, never over the words ── */
@@ -118,7 +119,7 @@
   #settings p { font-size:12px; color:rgba(232,238,247,.65); line-height:1.45; }
 
   /* ── the song list ── */
-  #list { position:fixed; inset:0; z-index:5; display:flex; flex-direction:column; background:radial-gradient(120% 70% at 50% 0%, #15354a 0%, #070b12 60%); padding:calc(14px + env(safe-area-inset-top)) var(--inset-x) 0; }
+  #list { position:fixed; inset:0; z-index:5; display:flex; flex-direction:column; background:radial-gradient(120% 70% at 50% 0%, #15354a 0%, #070b12 60%); padding:calc(14px + var(--app-top, 0px) + env(safe-area-inset-top)) var(--inset-x) 0; }
   #list h1 { font-size:26px; font-weight:800; text-align:center; }
   #list > p { font-size:13px; color:rgba(232,238,247,.7); text-align:center; margin:4px 0 12px; }
   #search { width:100%; max-width:640px; align-self:center; min-height:44px; border-radius:12px; padding:0 14px; font-size:15px; color:inherit; background:#0d1524; border:1px solid rgba(160,190,220,.28); }
@@ -180,6 +181,8 @@
   <div id="songs"></div>
 </div>
 
+<!-- the app's own 25px page padding would push this full-screen page off the screen (as desktop.html does) -->
+<style>html,body{padding:0!important}</style>
 <script src="/pages/_shared/song-kit.js"></script>
 <script>
 'use strict';
@@ -333,6 +336,9 @@ function drawWords(t) {
     fitLine();
   }
   const line = L[i];
+  // a line is shown ahead, to be read: until it is sung it looks like one still to come
+  const up = L[Math.max(0, i)];
+  $('line-cur').classList.toggle('soon', !!up && at < up.t0);
   if (!line || !line.words) return;
   let w = -1;
   while (w + 1 < line.words.length && at >= line.words[w + 1].t0) w++;
@@ -699,7 +705,7 @@ function renderBuy() {
   if (!kit) return;
   const sung = kit.lyrics || (app.song.lyrics ? !/^\s*\[instrumental\]/i.test(app.song.lyrics) : app.lines.length > 0);
   const wants = [
-    ['words', 'Word timing', 'Getting word timing', !kit.has('words') && sung && app.timing !== 'suno'],
+    ['words', 'Word timing', 'Getting word timing', !kit.has('words') && sung && (app.timing !== 'suno' || !app.lines.some(l => l.words))],
     ['stems', 'Separate voice', 'Separating the voice', !kit.has('stems')],
   ];
   for (const [part, label, busy, show] of wants) {
@@ -828,6 +834,8 @@ window.addEventListener('pagehide', () => {
   if (app.player) app.player.unload();
 });
 window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
+// the app closed the canvas: the show waits where it is
+if (window.SongKit && SongKit.onAway) SongKit.onAway(() => { if (app.player) app.player.pause(); updateButtons(); });
 
 /* ═══ the 3D stage ══════════════════════════════════════ */
 const MASCOT = '/src/face/mascot/';

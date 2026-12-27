@@ -1185,6 +1185,7 @@
             opacity: 0;
             transition: opacity 0.3s;
             z-index: 1000;
+            pointer-events: none;   /* unseen most of the time: it must not take the taps of what lies under it */
         }
 
         .face-notification.visible { opacity: 1; }

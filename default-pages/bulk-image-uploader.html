@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026-12-24-small-repairs -->
+<!-- openvoiceui-version: 2026-12-27-quiet-when-closed -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -361,6 +361,8 @@ input[type="file"]{display:none}
 <div class="toast" id="toast"></div>
 </div>
 
+<!-- a sound or video left playing here is paused when the app closes the canvas -->
+<script src="/pages/_shared/song-kit.js"></script>
 <script>
 const $=id=>document.getElementById(id);
 const IMG=new Set('jpg jpeg png gif webp bmp tiff svg heic heif avif'.split(' '));

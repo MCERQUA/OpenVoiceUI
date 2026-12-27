@@ -7,6 +7,13 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Music pages in the app: Sing-along, DJ booth, Beat Game and Dance stage keep every control clear of the app's own
+  buttons and reachable on small and lying-down phones (the DJ booth's crossfader bar no longer falls off the screen,
+  and its tab panels have room).
+- Closing the canvas now pauses what a page is playing and keeps the place; it stays paused until you press play. A
+  song started in a page pauses the app's own music player.
+- Sing-along and Dance stage: a line shown before it is sung is dimmed until its time.
+- The unseen face notification no longer takes taps meant for what lies under it.
 - New page: Dance stage (`[CANVAS:dance-stage]`). One to five characters dance to one of your songs in time with its beat
   and parts, with the words to sing along. The same song is always danced the same way. "Dance along" names the next
   move. A song without a beat map is swayed to, and the page says so. Calm lights follow the reduced-motion setting.
