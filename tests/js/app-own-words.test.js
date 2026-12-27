@@ -52,15 +52,14 @@ const reply = (body, ok = true) => () => ({ ok, json: async () => body });
         assert.deepStrictEqual(r.played, []);
     }
 
-    const lines = [], kept = [], facts = [];
+    const lines = [], facts = [];
     const env = { TranscriptPanel: { addMessage: (kind, line) => lines.push(line) }, ActionConsole: { addEntry: () => {} } };
-    const self = { _keepOnScreen: (line) => kept.push(line), _sayOwn: async (...a) => facts.push(a) };
+    const self = { _sayOwn: async (...a) => facts.push(a) };
     await call('_announceFailure', self, env, 'song');
     await call('_notifyAgent', self, env, 'Morning Light');
     await call('_speakCompletion', self, env, 'Evening');
     assert.deepStrictEqual(facts, [['song_refused'], ['song_ready', 'Morning Light'], ['track_ready', 'Evening']]);
     assert.ok(lines[0].includes("didn't go through") && lines[1].includes('Morning Light'), 'the screen lines stay');
-    assert.deepStrictEqual(kept, [lines[0]], 'a refused song stays on screen until it is closed');
 
     // no answer from either model: a line, "Try again" with the same words, the microphone on again, nothing spoken
     const start = SRC.indexOf("if (data.type === 'error' && data.code === 'no_answer') {");
@@ -72,12 +71,12 @@ const reply = (body, ok = true) => () => ({ ok, json: async () => body });
     }
     const chat = [], banners = [], resent = [], heard = [];
     const world = {
-        data: { type: 'error', code: 'no_answer' }, text: 'what now', opts: { spoken: true },
+        data: { type: 'error', code: 'no_answer' }, text: 'what now', opts: { spoken: true }, turn: { over: false },
         console: { error: () => {} }, TranscriptPanel: { removeThinking: () => {} }, FaceModule: { setMood: () => {} },
         StatusModule: { update: (state, label) => heard.push(label) },
     };
     const app = {
-        _voiceActive: true, stt: { resume: () => heard.push('resume') }, callbacks: { onListening: () => heard.push('on') },
+        _voiceActive: true, _soundsFor: () => 0, stt: { resume: () => heard.push('resume') }, callbacks: { onListening: () => heard.push('on') },
         addSystemMessage: (line) => chat.push(line),
         _showTTSErrorBanner: (...a) => banners.push(a),
         sendMessage: (...a) => resent.push(a),
@@ -85,6 +84,7 @@ const reply = (body, ok = true) => () => ({ ok, json: async () => body });
     new Function(...Object.keys(world), `for (;;) { ${SRC.slice(start, end)} break; }`.replace('continue;', 'break;'))
         .call(app, ...Object.values(world));
     assert.deepStrictEqual(chat, ['No answer came']);
+    assert.strictEqual(world.turn.over, true, 'the turn is over');
     assert.strictEqual(banners[0][1], 'Try again');
     banners[0][2]();
     assert.deepStrictEqual(resent, [['what now', { spoken: true }]]);

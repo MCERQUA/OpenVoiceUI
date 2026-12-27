@@ -2626,50 +2626,10 @@ connectAiradio();
             // server queues the failure for the agent's next turn (routes/suno.py
             // SUNO-REJECT-SURFACED); this says it now — after the agent's own sentence finishes,
             // so it never talks over it. Deliberately plain: no cause, no promise.
-            // The line stays on screen until the person closes it.
-            _keepOnScreen(line) {
-                let box = document.getElementById('song-refused-line');
-                let lineEl;
-                if (!box) {
-                    box = document.createElement('div');
-                    box.id = 'song-refused-line';
-                    box.setAttribute('role', 'alert');
-                    box.style.position = 'fixed';
-                    box.style.top = '54px';
-                    box.style.left = '0';
-                    box.style.right = '0';
-                    box.style.margin = '0 auto';
-                    box.style.maxWidth = '560px';
-                    box.style.zIndex = '10050';
-                    box.style.background = '#8b0000';
-                    box.style.color = '#f2d6d6';
-                    box.style.padding = '12px';
-                    box.style.textAlign = 'center';
-                    lineEl = document.createElement('div');
-                    lineEl.id = 'song-refused-text';
-                    const button = document.createElement('button');
-                    button.type = 'button';
-                    button.textContent = 'Close';
-                    button.style.minHeight = '44px';
-                    button.style.marginTop = '8px';
-                    button.addEventListener('click', () => {
-                        const gone = document.getElementById('song-refused-line');
-                        if (gone) gone.remove();
-                    });
-                    box.appendChild(lineEl);
-                    box.appendChild(button);
-                    document.body.appendChild(box);
-                } else {
-                    lineEl = document.getElementById('song-refused-text');
-                }
-                if (lineEl) lineEl.textContent = line;
-            },
-
             async _announceFailure(kind) {
                 const what = kind === 'jingle' ? 'jingle' : 'song';
                 const line = `Heads up, that ${what} didn't go through.`;
                 TranscriptPanel?.addMessage('system', line);
-                this._keepOnScreen(line);
                 await this._sayOwn('song_refused');
             },
 
@@ -6329,13 +6289,14 @@ connectAiradio();
                                 // mic. Nothing is spoken here — and no new SpeechRecognition
                                 // object: only resume/start on the one the call already has.
                                 if (data.type === 'error' && data.code === 'no_answer') {
+                                    turn.over = true;
                                     console.error('Stream error: no_answer');
                                     this.addSystemMessage('No answer came');
                                     this._showTTSErrorBanner('No answer came', 'Try again', () => this.sendMessage(text, opts));
                                     TranscriptPanel.removeThinking();
                                     FaceModule.setMood('neutral');
                                     StatusModule.update('idle', 'READY');
-                                    if (this._voiceActive && this.stt) {
+                                    if (this._voiceActive && this.stt && !this._soundsFor()) {
                                         if (this.stt.resume) {
                                             this.stt.resume();
                                         } else {
