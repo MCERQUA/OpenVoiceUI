@@ -32,6 +32,14 @@
  *   (and context, an AudioContext, to be woken on time).
  *   fn({index, time, inBar, in}): `in` is the seconds left until the beat is heard (below 0: late). With `ahead`
  *   seconds, fn is called that much early, to schedule a sound at context.currentTime + in.
+ *
+ * In the app's canvas (the frame #canvas-iframe):
+ * - <html> gets the class in-app, and --app-top / --app-side say how much room the app's own buttons take. A page
+ *   keeps its controls inside that; both are 0 outside the app.
+ * - a song that starts (a Player, or an <audio>/<video> of the page) pauses the app's own music player.
+ * - when the app closes the canvas, SongKit.onAway(fn) is called, then every Player and media element is paused and
+ *   their audio clocks suspended. While the canvas is closed nothing starts: a song asked for then stays paused.
+ * SongKit.away() -> the canvas is closed just now.
  */
 (function (root) {
   'use strict';
@@ -272,6 +280,42 @@
     return outs;
   }
 
+  /* ── inside the app's canvas ──────────────────────────── */
+  const players = new Set(), leavers = [];
+  const framed = () => !!root.parent && root.parent !== root;
+  // the app hides the canvas with display:none, which takes the frame's boxes away
+  function away() {
+    try { const f = root.frameElement; return !!f && !f.getClientRects().length; } catch (e) { return false; }
+  }
+  function quietApp() {
+    if (framed()) root.parent.postMessage({ type: 'canvas-action', action: 'pause-music' }, root.location.origin);
+  }
+  function leave() {
+    for (const fn of leavers) { try { fn(); } catch (e) { console.error(e); } }
+    const clocks = new Set();
+    for (const p of players) { p.pause(); clocks.add(p.context); }
+    for (const m of root.document.querySelectorAll('audio, video')) m.pause();
+    // what a page plays past the players (pads, clicks, an echo's tail) stops with the clock
+    for (const c of clocks) if (c.state === 'running' && c.suspend) c.suspend().catch(() => {});
+  }
+  const onAway = fn => { leavers.push(fn); };
+  if (root.document && root.addEventListener) {
+    let inApp = false;
+    try { inApp = !!root.frameElement && root.frameElement.id === 'canvas-iframe'; } catch (e) { /* another site's frame */ }
+    const style = root.document.createElement('style');
+    // Over the frame: side tabs 44px wide, corner buttons that end 50px from the edges, and along the top, between the
+    // corners, the settings tab and the report button (the lower one ends 38px down). Narrow upright phones: 50px.
+    style.textContent = ':root{--app-top:0px;--app-side:0px}:root.in-app{--app-top:40px;--app-side:52px}'
+      + '@media (orientation:portrait) and (max-width:768px){:root.in-app{--app-side:50px}}';
+    root.document.head.appendChild(style);
+    if (inApp) root.document.documentElement.classList.add('in-app');
+    root.addEventListener('message', e => {
+      if (e.origin !== root.location.origin || e.source !== root.parent || !e.data || e.data.type !== 'canvas-hidden') return;
+      leave();
+    });
+    root.document.addEventListener('play', e => { if (away()) e.target.pause(); else if (!e.target.muted) quietApp(); }, true);
+  }
+
   /* ── stems on one clock ───────────────────────────────── */
   class Player {
     constructor({ context, output, lead = 0.05 } = {}) {
@@ -292,6 +336,7 @@
 
     async load(urls) {
       this.unload();
+      players.add(this);
       const no = this._loadNo;
       const got = await Promise.all(Object.entries(urls).map(async ([name, url]) => {
         try {
@@ -661,10 +706,12 @@
     }
 
     play({ lead } = {}) {
+      if (away()) return;
       if (this.context.state === 'suspended' && this.context.resume) this.context.resume().catch(() => {});
       this._endBrake();
       if (this.playing || !this._tracks.length) return;
       if (this._pos >= this.duration - 0.01) this._pos = 0;
+      quietApp();
       this._start(lead);
     }
 
@@ -727,7 +774,7 @@
     }
   }
 
-  const SongKit = { load, Player, beatAt, nextBeat, sectionAt, onBeat, stretch, options };
+  const SongKit = { load, Player, beatAt, nextBeat, sectionAt, onBeat, stretch, options, away, onAway };
   if (typeof module === 'object' && module.exports) module.exports = SongKit;
   else root.SongKit = SongKit;
 })(typeof globalThis === 'object' ? globalThis : this);

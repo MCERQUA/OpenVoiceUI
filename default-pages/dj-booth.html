@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 1.0.0 -->
+<!-- openvoiceui-version: 1.1.0 -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -15,7 +15,7 @@
   }
   :root {
     /* the app's own edge tabs and corner bubbles frame the page: controls stay inside these columns */
-    --inset-x:52px;
+    --inset-x:max(52px, var(--app-side, 0px));
     --a:#38bdf8; --b:#f59e0b; --line:rgba(148,163,184,.24); --card:#0b101b;
   }
   .hidden { display:none !important; }
@@ -30,10 +30,13 @@
   button svg { width:20px; height:20px; display:block; margin:0 auto; }
 
   #app {
-    height:100%; height:100dvh; display:grid; gap:4px;
+    /* below the app's buttons, so nothing scrolls under them */
+    margin-top:var(--app-top, 0px); height:calc(100% - var(--app-top, 0px)); height:calc(100dvh - var(--app-top, 0px)); display:grid; gap:4px;
     padding:calc(4px + env(safe-area-inset-top)) var(--inset-x) calc(4px + env(safe-area-inset-bottom));
+    /* what does not fit is scrolled to; the bar with the crossfader stays in sight */
+    overflow-y:auto; overscroll-behavior:contain;
     grid-template-columns:minmax(0,1fr) minmax(0,1fr);
-    grid-template-rows:minmax(30px,44px) minmax(30px,44px) minmax(0,1fr) auto;
+    grid-template-rows:minmax(30px,44px) minmax(30px,44px) minmax(min-content,1fr) auto;
     grid-template-areas:"wa wa" "wb wb" "da db" "bar bar";
   }
   #deck-A { grid-area:da; --tint:var(--a); }
@@ -56,7 +59,7 @@
   .tabs { display:grid; grid-template-columns:repeat(6, minmax(0,1fr)); gap:2px; flex:0 0 auto; }
   .tabs button { min-width:0; font-size:12px; padding:0; border-radius:8px; background:transparent; }
   .tabs button.on { background:#1f2937; border-color:var(--tint); color:var(--tint); }
-  .panels { flex:1; min-height:0; position:relative; }
+  .panels { flex:1 0 92px; min-height:0; position:relative; }
   .panel { position:absolute; inset:0; display:none; overflow:auto; align-content:flex-start; flex-wrap:wrap; gap:4px; }
   .panel.on { display:flex; align-content:stretch; }
   .panel.p-voice.on .note { align-self:flex-end; }
@@ -86,7 +89,7 @@
   .p-voice button, .p-fx button { flex:1 1 45%; }
   .p-fx button { flex-basis:22%; }
 
-  #bar { grid-area:bar; display:flex; align-items:center; gap:4px 6px; min-width:0; }
+  #bar { grid-area:bar; display:flex; align-items:center; gap:4px 6px; min-width:0; position:sticky; bottom:0; z-index:3; background:#05070c; }
   #bar .xwrap { flex:1; min-width:120px; display:flex; align-items:center; gap:6px; font-weight:800; }
   #x { flex:1; min-width:0; --tint:#e2e8f0; }
   #x::-webkit-slider-thumb { width:22px; height:34px; margin-top:-14px; }
@@ -96,28 +99,28 @@
   #master { width:76px; }
   #keys { display:none; }
 
-  #sheet { position:fixed; z-index:20; inset:0 var(--inset-x); background:#070b14; border:1px solid var(--line); display:none; flex-direction:column; gap:6px; padding:6px 8px; }
+  #sheet { position:fixed; z-index:20; inset:var(--app-top, 0px) var(--inset-x) 0; background:#070b14; border:1px solid var(--line); display:none; flex-direction:column; gap:6px; padding:6px 8px; }
   #sheet.open { display:flex; }
   #sheet header { display:flex; gap:6px; }
   #search { flex:1; min-width:0; height:44px; border-radius:10px; border:1px solid var(--line); background:#0f172a; padding:0 12px; font-size:16px; user-select:text; -webkit-user-select:text; }
   #list { flex:1; overflow:auto; display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%,330px),1fr)); gap:4px; align-content:start; }
   .song { display:flex; align-items:center; gap:6px; background:var(--card); border:1px solid var(--line); border-radius:10px; padding:4px 4px 4px 10px; }
   .song .i { flex:1; min-width:0; }
-  .song .t { font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .song .t { font-weight:700; overflow-wrap:anywhere; line-height:1.25; }
   .song .s { font-size:12px; color:#94a3b8; margin-top:2px; }
   .song button:first-of-type { border-color:var(--a); color:var(--a); }
   .song button:last-of-type { border-color:var(--b); color:var(--b); }
   #empty { color:#94a3b8; padding:20px; text-align:center; grid-column:1/-1; }
 
-  #toast { position:fixed; z-index:40; left:50%; top:6px; transform:translateX(-50%); max-width:calc(100% - 2*var(--inset-x)); width:max-content; background:#111827; border:1px solid #3b82f6; border-radius:10px; padding:9px 14px; font-weight:700; text-align:center; opacity:0; pointer-events:none; transition:opacity .25s; }
+  #toast { position:fixed; z-index:40; left:50%; top:calc(6px + var(--app-top, 0px)); transform:translateX(-50%); max-width:calc(100% - 2*var(--inset-x)); width:max-content; background:#111827; border:1px solid #3b82f6; border-radius:10px; padding:9px 14px; font-weight:700; text-align:center; opacity:0; pointer-events:none; transition:opacity .25s; }
   #toast.show { opacity:1; }
 
   /* ── phone held upright ─────────────────────────────── */
   @media (orientation:portrait) and (max-width:700px) {
-    :root { --inset-x:48px; }
+    :root { --inset-x:max(48px, var(--app-side, 0px)); }
     #app {
       grid-template-columns:minmax(0,1fr);
-      grid-template-rows:minmax(0,1fr) minmax(30px,56px) minmax(30px,56px) minmax(0,1fr) auto;
+      grid-template-rows:minmax(min-content,1fr) minmax(30px,56px) minmax(30px,56px) minmax(min-content,1fr) auto;
       grid-template-areas:"da" "wa" "wb" "db" "bar";
     }
     #bar { flex-wrap:wrap; }
@@ -127,13 +130,14 @@
     #keep { order:2; }
     #master-wrap { order:3; flex:1; }
     #master { flex:1; min-width:0; }
-    .tabs button { font-size:11px; }
+    /* six names do not fit one row of a phone: two rows of three */
+    .tabs { grid-template-columns:repeat(3, minmax(0,1fr)); }
     .p-loops button { flex-basis:44px; }
     .p-fx button { flex-basis:45%; }
     .ov { flex-basis:56px; }
   }
   @media (max-height:430px) {
-    #app { gap:3px; grid-template-rows:minmax(26px,40px) minmax(26px,40px) minmax(0,1fr) auto; }
+    #app { gap:3px; grid-template-rows:minmax(26px,40px) minmax(26px,40px) minmax(min-content,1fr) auto; }
     .deck { gap:3px; }
     .ov { flex-basis:46px; }
   }
@@ -141,18 +145,23 @@
 
   /* ── room for everything: no tabs ───────────────────── */
   @media (min-width:900px) and (min-height:700px) {
-    :root { --inset-x:56px; }
+    :root { --inset-x:max(56px, var(--app-side, 0px)); }
     body { font-size:14px; }
-    #app { gap:8px; grid-template-rows:minmax(60px,1fr) minmax(60px,1fr) auto auto; }
+    #app { gap:6px; grid-template-rows:minmax(40px,1fr) minmax(40px,1fr) minmax(min-content,auto) auto; }
     .ov { flex-basis:58px; }
     .tabs { display:none; }
-    .panels { flex:0 0 auto; display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+    .panels { flex:0 0 auto; min-height:0; display:grid; grid-template-columns:1fr 1fr; gap:8px; }
     .panel, .panel.on { position:static; display:flex; overflow:visible; align-content:flex-start; }
     .panel.p-voice.on .note { align-self:auto; }
     .panel > h3 { display:block; width:100%; font-size:11px; letter-spacing:1px; text-transform:uppercase; color:#94a3b8; }
     .p-cues, .p-cues.on, .p-sound, .p-sound.on { grid-column:1/-1; }
     .p-sound, .p-sound.on { flex-wrap:wrap; height:122px; align-content:flex-start; }
     .p-sound .fader { height:104px; }
+    /* in the app, its top buttons take 40px: the faders are shorter, so the pads still show without scrolling */
+    :root.in-app .p-sound { height:92px; }
+    :root.in-app .p-sound .fader { height:74px; }
+    :root.in-app .panels { row-gap:5px; }
+    :root.in-app #app { gap:4px; }
     #keys { display:block; font-size:11px; color:#94a3b8; line-height:1.5; max-width:250px; }
     #master { width:110px; }
   }
@@ -184,6 +193,8 @@
   <div id="list"></div>
 </div>
 <div id="toast" role="status"></div>
+<!-- the app's own 25px page padding would push this full-screen page off the screen (as desktop.html does) -->
+<style>html,body{padding:0!important}</style>
 
 <script src="/pages/_shared/song-kit.js"></script>
 <script>
@@ -906,6 +917,12 @@ function setKeepGoing(on) {
   booth.dirty = true;
   if (on && !booth.mix) { const d = onAir(); if (d) arm(d).then(render); else autoMix(); }
 }
+
+/* the app closed the canvas: both decks stop where they are and wait for the person */
+if (window.SongKit && SongKit.onAway) SongKit.onAway(() => {
+  if (booth.mix) cancelMix();
+  for (const d of [decks.A, decks.B]) if (d.player.playing) pause(d);
+});
 
 /* ── pads, made here ─────────────────────────────────── */
 const padOut = gain(0.45);
