@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -117,6 +118,7 @@ class Stub:
         self.posts.clear()
         self.polls, self.stops = 0, 0
         self.stems = {'one.wav'}
+        self.slow, self.stems_gone = 0, False      # songs whose kit takes long; stem files that do not arrive
 
     def kit(self, name):
         stem = name[:-4]
@@ -136,6 +138,7 @@ class Stub:
                  for n, (t, _, s) in SONGS.items()]
         songs.append({'filename': 'loud.wav', 'title': 'Loud', 'url': '/generated_music/loud.wav', 'duration_seconds': 20})
         songs.append({'filename': 'hum.wav', 'title': 'Long Note', 'url': '/generated_music/hum.wav', 'duration_seconds': 40})
+        slow = lambda: [{'filename': f'slow{i}.wav', 'title': f'Slow {i}', 'url': '/generated_music/bare.wav'} for i in range(self.slow)]
 
         @app.after_request
         def csp(resp):
@@ -158,6 +161,8 @@ class Stub:
         @app.route('/music/<name>')
         @app.route('/stems/<name>')
         def song(name):
+            if self.stems_gone and request.path.startswith('/stems/'):
+                return Response('gone', status=404)
             return send_file(self.folder / name, conditional=True)
 
         @app.route('/api/music')
@@ -173,8 +178,10 @@ class Stub:
             body = request.get_json(silent=True) or {}
             action = body.get('action') or request.args.get('action')
             if action == 'list':
-                return jsonify(songs=songs)
+                return jsonify(songs=slow() + songs)
             if action == 'song_kit':
+                if request.args['filename'].startswith('slow'):
+                    time.sleep(4)
                 return jsonify(self.kit(request.args['filename']))
             self.posts.append(action)
             if action == 'stem_separate':
@@ -226,7 +233,7 @@ SIZES = {'phone': dict(viewport={'width': 390, 'height': 844}, is_mobile=True, h
 
 
 class Booth:
-    def __init__(self, browser, stub, size='desktop', tap=False):
+    def __init__(self, browser, stub, size='desktop', tap=False, listed=True):
         self.context = browser.new_context(**SIZES[size])
         self.page = self.context.new_page()
         self.errors, self.size = [], size
@@ -234,7 +241,8 @@ class Booth:
         self.page.on('console', lambda m: m.type == 'error' and 'broken' not in m.text and self.errors.append(m.text))
         self.page.goto(stub.url + '/pages/dj-booth.html')
         self.page.wait_for_function('booth.tracks.length > 5')
-        self.page.evaluate('booth.kitsRead')
+        if listed:
+            self.page.evaluate('booth.kitsRead')
         if tap:
             self.page.evaluate(TAP)
 
@@ -494,6 +502,24 @@ def test_auto_mix_from_nothing_and_blend_now(browser, stub):
     s.close()
 
 
+def test_auto_mix_reads_the_missing_tempos_before_it_chooses(browser, stub):
+    stub.slow = 3                                    # three songs at the head of the list hold up the reading ahead
+    s = Booth(browser, stub, listed=False)
+    s.load('A', 'Quick Start')
+    s.press('A', 'play')
+    s.wait(0.5)
+    assert s.js('booth.tracks.filter(t => !t.kit).length') >= 8, 'the list is not read yet'
+    asked = time.monotonic()
+    s.page.click('#automix')
+    s.page.wait_for_function('booth.mix && booth.mix.to.track', timeout=10000)
+    took = time.monotonic() - asked
+    chosen = s.js('booth.mix.to.track.title')
+    print(f'\n  list unread: chose {chosen} after {took:.2f} s')
+    assert chosen == 'Morning Drive', 'the same tempo, not the first in the list'
+    assert took < 2.5, 'the listener does not wait for the slow ones'
+    s.close()
+
+
 # ── levels ──────────────────────────────────────────────────────────────────
 
 def test_nothing_clips_with_everything_up(browser, stub):
@@ -718,6 +744,85 @@ def test_vinyl_stop_stops_where_the_record_does(browser, stub, keep):
     s.press('A', 'play')
     s.wait(1)
     assert stopped < s.js('booth.decks.A.player.time') < stopped + 1.3, 'it goes on from there'
+    s.close()
+
+
+# ── the ends of a song ──────────────────────────────────────────────────────
+
+SPY = """() => { const d = booth.decks.A, p = d.player; window.asked = [];
+  const seek = p.seek.bind(p), loop = p.setLoop.bind(p);
+  p.seek = t => { asked.push(['seek', t]); seek(t); };
+  p.setLoop = (a, b) => { if (a !== null) asked.push(['loop', a, b]); loop(a, b); }; }"""
+
+
+def test_no_time_outside_the_song_reaches_the_player(browser, stub):
+    s = Booth(browser, stub)
+    s.load('A', 'Quick Start')                       # beats every 0.5 s from 0.5 s, 36 s long
+    s.js(SPY)
+    inside = lambda: [a for a in s.js('asked') if any(t < 0 or t > 36 for t in a[1:])]
+    wrong = []
+
+    def check(what, code):
+        s.js('asked.length = 0')
+        s.js(code)
+        wrong.extend((what, x) for x in inside())
+
+    check('back 4 from just after the first beat', '(seek(booth.decks.A, 0.7), asked.length = 0, jumpBeats(booth.decks.A, -4))')
+    assert abs(s.js('booth.decks.A.player.time') - 0.2) < 0.01, 'as far from a beat as before'
+    check('nudge at the very start', '(seek(booth.decks.A, 0), asked.length = 0, nudge(booth.decks.A, -1))')
+    check('longer loop just before the second beat',
+          '(seek(booth.decks.A, 1), setLoop(booth.decks.A, 1), seek(booth.decks.A, 0.99), asked.length = 0, setLoop(booth.decks.A, 4))')
+    loop = s.js('booth.decks.A.player.loop')
+    assert abs(loop['b'] - loop['a'] - 2) < 1e-6, f'four beats, not {(loop["b"] - loop["a"]) * 2:.1f}'
+    check('16 beats at the end', '(setLoop(booth.decks.A, 0), seek(booth.decks.A, 34), asked.length = 0, setLoop(booth.decks.A, 16))')
+    loop = s.js('booth.decks.A.player.loop')
+    assert abs(loop['b'] - loop['a'] - 8) < 1e-6, 'sixteen whole beats'
+    check('ahead 4 at the end', '(setLoop(booth.decks.A, 0), seek(booth.decks.A, 35), asked.length = 0, jumpBeats(booth.decks.A, 4))')
+    assert s.js('booth.decks.A.player.time') <= 36
+    assert wrong == []
+    # a vinyl stop in the last moment: the deck ends at the end
+    s.js('seek(booth.decks.A, 35.7)')
+    s.press('A', 'play')
+    s.wait(0.05)
+    s.js('asked.length = 0')
+    s.js('vinylStop(booth.decks.A)')
+    s.page.wait_for_function('!booth.decks.A.player.playing && !booth.decks.A.busy', timeout=5000)
+    assert inside() == [] and 35.7 < s.js('booth.decks.A.player.time') <= 36
+    s.close()
+
+
+def test_stems_are_only_taken_when_they_are_there(browser, stub):
+    s = Booth(browser, stub)
+    got = s.js("""() => [ { instrumental: '/i' }, { vocal: '/v' }, { vocal: '/v', drums: '/d', bass: '/b' } ].map(stems =>
+      stemSet({ stems, has: part => !!(stems.vocal && (stems.instrumental || (stems.drums && stems.bass))) }))""")
+    real = s.js("""async () => { const kit = await SongKit.load('two.wav'); kit.stems = { instrumental: '/i' };
+      return stemSet(kit); }""")
+    assert got[:2] == [None, None] and real is None
+    assert sorted(got[2]) == ['bass', 'drums', 'vocal'] and all(got[2].values())
+    s.close()
+
+
+def test_a_bought_split_that_does_not_load_is_not_called_ready(browser, stub):
+    s = Booth(browser, stub)
+    s.load('A', 'City Lights')
+    s.tab('A', 'voice')
+    s.js('SongKit.options.pollMs = 100')
+    s.js("window.said = []; new MutationObserver(() => said.push(document.getElementById('toast').textContent))"
+         ".observe(document.getElementById('toast'), { childList: true })")
+    stub.stems_gone = True
+    s.page.click('#deck-A .buy')
+    s.page.wait_for_function('said.length > 0', timeout=10000)
+    s.wait(0.5)
+    told = s.js('said.join(" / ")')
+    assert 'are ready' not in told, told
+    assert 'paid' in told and 'saved' in told
+    stub.stems_gone = False                           # the next tap loads what was bought, free
+    assert s.page.inner_text('#deck-A .buy') == 'Load voice and music: free'
+    s.page.click('#deck-A .buy')
+    s.page.wait_for_selector('#deck-A .stem-voice', timeout=10000)
+    assert 'are ready' in s.js('said.join(" / ")') and stub.posts.count('stem_separate') == 1
+    assert s.errors and all('404' in e for e in s.errors), s.errors     # the missing files, and nothing else
+    s.errors.clear()
     s.close()
 
 

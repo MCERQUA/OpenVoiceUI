@@ -295,16 +295,21 @@ function aligned(f, t, ref, at, bar) {
 }
 
 /* ── moving in a song ────────────────────────────────── */
-function seek(d, t) { d.player.seek(t); d.lastSeek = ctx.currentTime; d.endedAt = false; booth.dirty = true; }
+function seek(d, t) { d.player.seek(clamp(t, 0, d.player.duration)); d.lastSeek = ctx.currentTime; d.endedAt = false; booth.dirty = true; }
+/* a beat number that lies in the song, stepped by whole beats (or bars) so the place in the bar is kept */
+function inSong(d, num, step) {
+  while (beatTime(d, num) > d.player.duration - 0.01) num -= step;
+  while (beatTime(d, num) < 0) num += step;
+  return beatTime(d, num);
+}
 
 /* a jump while playing lands on the same place in the bar, so two decks in time stay in time */
 function jumpTo(d, t) {
   if (d.loopN) setLoop(d, 0);
   if (d.player.playing && d.grid) {
     const now = barNum(d, posAt(d, ctx.currentTime + LEAD));
-    let num = now + 4 * Math.round((barNum(d, t) - now) / 4);
-    while (beatTime(d, num + downbeat(d)) < 0) num += 4;
-    t = beatTime(d, num + downbeat(d));
+    const num = now + 4 * Math.round((barNum(d, t) - now) / 4);
+    t = inSong(d, num + downbeat(d), 4);
   }
   seek(d, t);
 }
@@ -312,7 +317,7 @@ function jumpBeats(d, n) {
   if (!d.grid) return;
   const from = posAt(d, ctx.currentTime + LEAD);
   if (d.loopN) setLoop(d, 0);
-  seek(d, beatTime(d, beatNum(d, from) + n));
+  seek(d, inSong(d, beatNum(d, from) + n, 1));
 }
 
 function setLoop(d, n) {
@@ -321,7 +326,10 @@ function setLoop(d, n) {
   let here = Math.max(0, Math.floor(beatNum(d, now) + 1e-6));
   if (d.player.playing && beatTime(d, here + 1) - now < 0.03) here++;      // too close to the turn to catch it
   // a new length keeps the old start where it can, so the sound does not jump
-  const first = d.loopN ? d.loopAt + n * Math.floor((here - d.loopAt) / n) : here;
+  let first = Math.max(0, d.loopN ? d.loopAt + n * Math.floor((here - d.loopAt) / n) : here);
+  // all n beats must lie in the song, or the loop would be cut short and fall out of time
+  while (first > 0 && beatTime(d, first + n) > d.player.duration) first--;
+  if (beatTime(d, first + n) > d.player.duration) { toast(`This song is too short for a loop of ${n} beats`); return; }
   d.loopN = n; d.loopAt = first;
   d.player.setLoop(beatTime(d, first), beatTime(d, first + n));
   booth.dirty = true;
@@ -568,8 +576,10 @@ async function buyStems(d, event) {
     booth.kits.set(name, Promise.resolve(fresh));
     if (no !== d.loadNo) return;
     d.kit = fresh;
-    await useStems(d, no);
-    toast(`Deck ${d.name}: voice and music are ready`);
+    const taken = await useStems(d, no);
+    if (no !== d.loadNo) return;
+    toast(taken ? `Deck ${d.name}: voice and music are ready`
+      : `Deck ${d.name}: the split is paid and saved, but did not load. Tap "Load voice and music" under Voice to try again.`);
   } catch (e) { toast(e.message); }
   if (no === d.loadNo) renderDeck(d);
 }
@@ -577,12 +587,12 @@ async function buyStems(d, event) {
    song will have reached by then, and the song fades out under them over 10 ms */
 async function useStems(d, no) {
   const stems = stemSet(d.kit);
-  if (!stems) return;
+  if (!stems) return false;
   const into = gain(0);
   into.connect(d.player.output);
   const spare = new SongKit.Player({ context: ctx, output: into, lead: LEAD });
   const got = await spare.load(stems);
-  if (got.failed.length || no !== d.loadNo || d.busy) { spare.unload(); into.disconnect(); return; }
+  if (got.failed.length || no !== d.loadNo || d.busy) { spare.unload(); into.disconnect(); return false; }
   const old = d.player, deckIn = old.output;
   await spare.setRate(old.rate, { keepPitch: d.keep });
   if (old.loop) spare.setLoop(old.loop.a, old.loop.b);
@@ -621,6 +631,7 @@ async function useStems(d, no) {
   d.retire = retire;
   if (when) at(end + 0.02, retire); else retire();
   booth.dirty = true;
+  return true;
 }
 
 /* ── auto mix ────────────────────────────────────────── */
@@ -636,7 +647,22 @@ function nearest(from) {
   };
   return pool.sort((a, b) => far(a) - far(b))[0] || null;
 }
+/* Choosing by tempo needs the tempos. What is not read yet is asked for now, for as long as the music can spare:
+   0.8 s with more than 12 s of the song left, not at all otherwise. */
+async function readTempos(from) {
+  if (!from || !from.player.playing || !from.grid) return;          // nothing to compare with, or silence: no waiting
+  if ((from.player.duration - pos(from)) / from.player.rate < 12) return;
+  const missing = booth.tracks.filter(t => t.playlist === 'generated' && !t.kit)
+    .sort((a, b) => booth.kits.has(a.filename) - booth.kits.has(b.filename));       // the ones nobody waits for yet
+  let late = false;
+  const worker = async () => { while (!late && missing.length) await kitOf(missing.shift()); };
+  await Promise.race([Promise.all([worker(), worker(), worker(), worker()]), new Promise(r => setTimeout(r, 800))]);
+  late = true;
+}
 async function loadNext(d, from) {
+  const no = d.loadNo;
+  await readTempos(from);
+  if (d.loadNo !== no) return !!d.track;                            // the person picked a song meanwhile
   for (let tries = 0; tries < 4; tries++) {
     const next = nearest(from);
     if (!next) return false;
