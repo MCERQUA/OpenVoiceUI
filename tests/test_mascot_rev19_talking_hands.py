@@ -147,3 +147,24 @@ def test_an_arm_that_goes_through_straight_does_not_throw_its_elbow_round():
     for j in ("RightHand", "LeftHand", "RightForeArm", "LeftForeArm"):
         worst = max(math.dist(a, b) * 100 for a, b in zip(P[j][60:], P[j][61:]))
         assert worst < 5.5, f"{j} goes {worst:.1f} cm in one frame"
+
+
+COUNTS = """
+const { Acting, fingersFor } = await import(%(js)s);
+const words = ['Three things to fix.', 'Second, the menu.', 'Step 4 is the photo.', '2. The phone number.', 'First, the logo.', 'Number nine is new.', '1200 calls came in.', 'Remember the logo.'];
+const shown = {};
+for (const text of ['One, the logo.', 'Two, the menu.', 'Three, the photos.']) {
+  const A = new Acting(); let best = 0;
+  for (let u = 0; u < 1.1; u += 1 / 60) { const p = A.step(1 / 60, { state: 'speaking', amp: .6, text, busy: false }); for (const k of ['L_', 'R_']) if (p[k + 'w'] > 0.6) best = Math.max(best, p[k + 'ct']); }
+  shown[text] = +best.toFixed(2);
+}
+process.stdout.write(JSON.stringify({ n: words.map(fingersFor), shown }));
+"""
+
+
+def test_he_holds_up_as_many_fingers_as_he_says():
+    r = subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", COUNTS % {"js": json.dumps(ACTING.as_uri())}], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr[-800:]
+    out = json.loads(r.stdout)
+    assert out["n"] == [3, 2, 4, 2, 1, 1, 1, 1]
+    assert [round(v) for v in out["shown"].values()] == [1, 2, 3], out["shown"]

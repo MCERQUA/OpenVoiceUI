@@ -11,6 +11,7 @@
  *   - a closed hand whose thumb was stretched on purpose (thumbs up, gun, phone) gets it standing square out of the fist;
  *   - a hand that talks is loose and still (`lo`): the standing recording clenches one hand now and then, which held out in front reads as squeezing;
  *   - a finger snap: `ck` pressed together before it, `rl` let go (two channels of the Pose);
+ *   - a number: the fingers that count are straight, the others folded (from a sign, or `ct` while he talks);
  *   - put(): any shape for a hand that touches something (contact.js).
  * Runs before contact.js: that one lands the fingertip where it is now.
  */
@@ -40,6 +41,8 @@ export const GRIPS = {
   shh: { Thumb: [[35.9, -84, -32.5], [20.3, 0, -0.4], [21, 0, 0]], Index: [[2, 0, 0], [3, 0, 0], [2, 0, 0]], Middle: [[77.7, 0.3, -1.5], [94.5, 0, 0], [60.4, 0, 0]], Ring: [[78.3, 8, -3.7], [95.2, 0, 0], [60.5, 0, 0]], Pinky: [[80.8, 13.7, -3.4], [99.8, 0, 0], [62, 0, 0]] },
   // thumb and little finger out, the three between them folded: a telephone
   phone: { Thumb: [[3.2, -4.4, -56.4], [-2.3, 0, -11.4], [-7.1, 0, 0]], Index: [[78.7, -7.9, 1.6], [92.8, 0, 0], [60.2, 0, 0]], Middle: [[77.7, 0.3, -1.5], [94.5, 0, 0], [60.4, 0, 0]], Ring: [[78.3, 8, -3.7], [95.2, 0, 0], [60.5, 0, 0]], Pinky: [[8, 0, 24], [6, 0, 0], [4, 0, 0]] },
+  // a number: the fingers that are up are straight and a little apart, so that they can be counted (the thumb: limbs.js TUCK)
+  count: { Index: [[4, 0, -7], [3, 0, 0], [2, 0, 0]], Middle: [[2, 0, -1], [3, 0, 0], [2, 0, 0]], Ring: [[4, 0, 5], [3, 0, 0], [2, 0, 0]], Pinky: [[6, 0, 12], [4, 0, 0], [3, 0, 0]] },
   // a bit of cloth between thumb and fingertips
   pinch: { Thumb: [[30, -30, -12], [18, 0, 0], [16, 0, 0]], Index: [[44, 2, 0], [40, 0, 0], [22, 0, 0]], Middle: [[47, 1, 0], [43, 0, 0], [24, 0, 0]], Ring: [[52, 4, -2], [50, 0, 0], [30, 0, 0]], Pinky: [[56, 3, -1], [54, 0, 0], [33, 0, 0]] },
   // round a stick, and round a glass: closed as far as the thing that is not there leaves room, the thumb opposite the fingers
@@ -68,7 +71,7 @@ export class GripLayer {
     this.hands = SIDES.map((s, i) => {
       const bones = [], grips = {}; for (const f of FINGERS) for (let j = 1; j <= 3; j++) bones.push(rig.bones[s + 'Hand' + f + j] || null);
       for (const n in GRIPS) { const g = grips[n] = new Array(15).fill(null); FINGERS.forEach((f, k) => { if (GRIPS[n][f]) for (let j = 0; j < 3; j++) g[k * 3 + j] = jointOf(GRIPS[n][f][j], !i); }); }
-      return { hd: rig.bones[s + 'Hand'], bones, grips, ok: bones.every(Boolean), ck: 0, rl: 0, lo: 0, th: 0, ix: 0, pk: 0, m: 0, w: { fist: 0, over: 0, out: 0 } };
+      return { hd: rig.bones[s + 'Hand'], bones, grips, ok: bones.every(Boolean), ck: 0, rl: 0, lo: 0, ct: 0, th: 0, ix: 0, pk: 0, m: 0, w: { fist: 0, over: 0, out: 0 } };
     });
     rig.snapping = this.hands;      // body.js arm() writes ck and rl of this frame here
   }
@@ -90,12 +93,15 @@ export class GripLayer {
       const S = this.rig.shaped && this.rig.shaped[h], own = S ? S.w : 0, is = (seen, said) => seen * (1 - own) + (own ? said * own : 0); if (S) S.w = 0;      // a sign says itself how the hand is shaped; a recording or a dance move shows it
       const th = ease('th', is(sstep(turnX(H.bones[1].quaternion), 2, 12), S ? 1 - S.out : 0)), i1 = ease('ix', is(sstep(this.bend(H, 1), 150, 185), S && S.ix)), p1 = ease('pk', is(sstep(this.bend(H, 4), 165, 200), S && S.pk));
       const m = H.m += clamp(is(sstep(Math.min(this.bend(H, 2), this.bend(H, 3)), 165, 200) * keep, S && S.m) - H.m, -go, go), ix = m * i1, pk = m * p1;
+      const ct = H.ct, said = clamp(ct, 0, 1); H.ct = 0; if (ct > 1.002) { const T = this.rig.thumbAcross || (this.rig.thumbAcross = [0, 0]); T[h] = Math.max(T[h] || 0, clamp(ct - 1, 0, 1)); }
       if (this.arms.arms[h]) this.arms.thumbs(h);
       w.fist = ix * th; w.over = (m - ix) * th; w.out = m * (1 - th);
       if (m > 0.002) {
         this.put(h, 'fist', m, 2); this.put(h, 'fist', m, 3); this.put(h, 'fist', ix, 1); this.put(h, 'fist', pk, 4);
         if (w.out > 0.002) this.put(h, 'out', w.out, 0); if (m * th > 0.002) { this.put(h, 'over', m * th, 0); this.put(h, 'fist', i1 * m * th, 0); }
       }
+      if (S && S.nr > 0.002) { for (let k = 0; k < 4; k++) { this.put(h, 'count', S.nr * clamp((0.3 - S.up[k]) / 0.4, 0, 1), k + 1); this.put(h, 'fist', S.nr * clamp((S.up[k] - 0.4) / 0.4, 0, 1), k + 1); } S.nr = 0; }
+      if (said > 0.002) for (let k = 0; k < 4; k++) { const up = clamp(ct - k, 0, 1); this.put(h, 'fist', said * (1 - up), k + 1); this.put(h, 'count', up, k + 1); }
       if (S && S.exact) { this.put(h, S.exact, S.ew); S.exact = ''; }
       if (H.ck + H.rl > 0.002) {      // shares of one hand: ck pressed, rl let go, the rest as the pose has it
         if (H.ck < 0.998) this.put(h, 'snap', H.rl / (1 - H.ck)); this.put(h, 'cock', H.ck);

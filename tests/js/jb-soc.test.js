@@ -91,6 +91,17 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         }
     });
 
+    await test('a waiting post tells the manager side who approves it, and tells nobody else', () => {
+        const soc = load();
+        const html = (over) => soc.cardHtml(soc.normalizeCard(post(over)), {});
+        const team = { role: 'team', can_approve: false, can_edit: true };
+        assert.ok(html({ view: 'waiting', you: team }).includes('The owner approves this post. You can ask for changes.'));
+        assert.ok(!html().includes('data-jbs-who'), 'the owner has the button, not the sentence');
+        assert.ok(!html({ view: 'waiting', you: { role: 'owner', can_approve: false, can_edit: true } }).includes('data-jbs-who'));
+        assert.ok(!html({ view: 'waiting', you: { role: 'agent', can_approve: false, can_edit: true } }).includes('data-jbs-who'));
+        assert.ok(!html({ view: 'waiting', you: {} }).includes('data-jbs-who'), 'no role from the server: nothing is claimed');
+        ['draft', 'approved', 'published', 'withdrawn'].forEach((st) => assert.ok(!html({ state: st, effective_state: st, view: 'all', you: team }).includes('data-jbs-who'), st));
+    });
     await test('the buttons are the server\'s answer: owner approves, team sends and asks, agent and view-only get none', () => {
         const soc = load();
         const owner = soc.cardHtml(soc.normalizeCard(post()), {});

@@ -37,11 +37,17 @@ release, the dry-run record), never read from `state` alone. A post is OWNER-APP
 Anything else is NOT-APPROVED (with the reason). The host publisher (operator-repo scripts/social/soc-publisher.py)
 re-derives the same verdict from the timeline with the REGISTRY's owner ids: two readers, two sources of owners.
 
-Postiz: this engine version never sends anything to Postiz. publisher_mode is off by default; dry_run lets the host
-publisher fetch the publish bundle and log the exact payload it WOULD send (an soc_publish_dry_run row on the post);
-live is refused (409 live_not_available) until Mike answers and the publisher is PROVEN. Where the platform switch
-SOC_POSTIZ_DRAFT_TENANTS (container env) names this business, the host publisher may push a REAL Postiz DRAFT of an
-owner-approved post (a person schedules it in Postiz) and records it here (mode draft: approved -> in_postiz).
+Postiz: this engine never sends anything to Postiz. publisher_mode is off by default; dry_run lets the host publisher
+fetch the publish bundle and log the exact payload it WOULD send (an soc_publish_dry_run row on the post). Where the
+platform switch SOC_POSTIZ_DRAFT_TENANTS (container env) names this business, the host publisher may push a REAL Postiz
+DRAFT of an owner-approved post (a person schedules it in Postiz) and records it here (approved -> in_postiz).
+publisher_mode = live means: an owner-approved post WITH a day and time is put into Postiz as a scheduled post and goes
+out by itself. It takes a second platform switch, SOC_POSTIZ_SCHEDULE_TENANTS; unset = refused (409 live_not_available).
+A scheduled post is taken out again with /posts/<id>/unschedule: that is a REQUEST, the post counts as out only when the
+host publisher took it out of Postiz and read that back (mode recalled).
+
+Without Postiz (or on a platform that is not connected): GET /due lists the approved posts whose time has come, with the
+exact words per platform and the pictures; a person posts them and says so with /posts/<id>/posted (soc_post.by_hand).
 """
 from __future__ import annotations
 
@@ -89,6 +95,10 @@ PLATFORMS = ('facebook', 'instagram', 'google_business', 'youtube', 'tiktok', 'l
 PER_PLATFORM_KEYS = ('hook', 'copy', 'comment_question', 'contact_line', 'hashtags', 'first_comment', 'alt_text',
                      'ig_collab', 'gbp_cta', 'raw_text')
 PRE_PUBLISH = ('draft', 'awaiting_approval', 'changes_requested', 'revised', 'approved')
+SENT_LIKE = ('in_postiz', 'published', 'failed', 'drift')      # went to Postiz (or out) at least once
+MIN_LEAD_MIN = 15          # a post closer than this to its time is not handed to the scheduler any more
+LATE_MIN = 45              # a scheduled post this long past its time without word from Postiz is "not confirmed"
+SOON_MIN = 10              # taking a post out this close to its time may be too late; the answer says so
 EDITABLE = ('draft', 'awaiting_approval', 'changes_requested', 'revised', 'approved')
 APPROVED_LIKE = ('approved', 'in_postiz', 'published')
 CLOSED = ('rejected', 'withdrawn', 'expired')
@@ -166,6 +176,13 @@ def draft_push_allowed(store) -> bool:
     return bool(getattr(store, 'tenant', None)) and store.tenant in names
 
 
+def schedule_push_allowed(store) -> bool:
+    """Platform switch (container env, never a setting an owner or agent can flip): SOC_POSTIZ_SCHEDULE_TENANTS names
+    the businesses whose approved posts may go out by themselves on their day. Unset = nowhere."""
+    names = {x.strip() for x in os.getenv('SOC_POSTIZ_SCHEDULE_TENANTS', '').split(',') if x.strip()}
+    return bool(getattr(store, 'tenant', None)) and store.tenant in names
+
+
 def approvers(settings) -> set:
     owners, _ = owner_logins()
     narrowed = {a for a in (settings.get('approvers') or []) if a in owners}
@@ -228,6 +245,7 @@ def settings_of(store, *, conn=None) -> dict:
     out['_id'] = rec['id'] if rec else None
     out['_version'] = rec['version'] if rec else 0
     out['_draft_push'] = draft_push_allowed(store)
+    out['_schedule_push'] = schedule_push_allowed(store)
     return out
 
 
@@ -243,6 +261,43 @@ def content_of(v: dict) -> dict:
 def content_hash(v: dict) -> str:
     blob = json.dumps(content_of(v), sort_keys=True, separators=(',', ':'), ensure_ascii=False)
     return hashlib.sha256(blob.encode('utf-8')).hexdigest()
+
+
+# One shared caption can carry every platform's words under headings ("FACEBOOK:" ... "INSTAGRAM:" ...).
+# Same rule as captionFor / splitCaption in jb/v1/social-approvals.js: what the owner read is what goes out.
+_HEADINGS = {**{w: 'google_business' for w in ('google business profile', 'google business', 'google my business',
+                                               'gbp', 'google')},
+             'facebook': 'facebook', 'fb': 'facebook', 'instagram': 'instagram', 'ig': 'instagram',
+             'youtube': 'youtube', 'tiktok': 'tiktok', 'linkedin': 'linkedin', 'twitter': 'x', 'x': 'x'}
+_HEADING_RE = re.compile(r'^[ \t]*([A-Za-z][A-Za-z ]{1,22}?)[ \t]*:[ \t]*$', re.M)
+
+
+def split_caption(text) -> dict:
+    text = str(text or '')
+    hits = [(m, _HEADINGS[m.group(1).strip().lower()]) for m in _HEADING_RE.finditer(text)
+            if m.group(1).strip().lower() in _HEADINGS]
+    if len(hits) < 2:
+        return {}
+    out = {}
+    for i, (m, key) in enumerate(hits):
+        body = text[m.end():hits[i + 1][0].start() if i + 1 < len(hits) else None].strip()
+        if body:
+            out.setdefault(key, body)
+    return out if len(out) >= 2 else {}
+
+
+def words_for(v: dict, platform: str) -> str:
+    """The exact words one platform carries: its own text, else its part of the shared caption, else the shared
+    caption; then the hashtags the card shows under it, except those already in the text."""
+    cap = (v.get('per_platform') or {}).get(platform) or {}
+    text = cap.get('raw_text') or '\n\n'.join(x for x in (cap.get('hook'), cap.get('copy'), cap.get('comment_question'),
+                                                          cap.get('contact_line')) if x) \
+        or split_caption(v.get('caption')).get(platform) or v.get('caption') or ''
+    tags = cap.get('hashtags') if cap.get('hashtags') is not None else (v.get('hashtags') or [])
+    have = {w.lower().rstrip('.,;:!?)') for w in re.findall(r'#\S+', text)}
+    tags = ['#' + str(t).lstrip('#') for t in tags if str(t).strip('# ')]
+    more = ' '.join(t for t in dict.fromkeys(tags) if t.lower() not in have)
+    return text + ('\n\n' if text and more else '') + more
 
 
 def _check_platforms(platforms, settings):
@@ -391,15 +446,17 @@ def effective_state(post, now=None):
     return s
 
 
-def approval_verdict(store, post, settings=None, version=None, events=None, *, conn=None) -> dict:
+def approval_verdict(store, post, settings=None, version=None, events=None, *, conn=None,
+                     states=APPROVED_LIKE) -> dict:
     """The server-side verdict (module docstring). Never trusts `state` alone.
+    states: which states may count (a post that failed in Postiz keeps the approval the owner gave its words).
     events: the post's timeline when the caller already read it (inside a write transaction: store.timeline_on)."""
     settings = settings or settings_of(store, conn=conn)
     version = version or _version(store, post, conn=conn)
     state = effective_state(post)
     n = post['data'].get('current_version')
     appr, dele = approvers(settings), delegates(settings)
-    if state not in APPROVED_LIKE:
+    if state not in states:
         return {'verdict': 'NOT-APPROVED', 'reason': f'state is {state}', 'approved_by': []}
     if events is None:
         pid = post['id']
@@ -465,14 +522,48 @@ def view_of(post, by, role, settings):
         s, 'closed')
 
 
+def is_scheduled(post) -> bool:
+    """In Postiz as a scheduled post: it goes out by itself. Also when a person put it back to draft there: Postiz may
+    post it all the same, so it counts as out only when the host publisher took it out (mode recalled)."""
+    pz = post['data'].get('postiz') if isinstance(post['data'].get('postiz'), dict) else {}
+    return post['data'].get('state') == 'in_postiz' and pz.get('mode') == 'scheduled'
+
+
+def shown_state(post):
+    """The state a person reads. 'scheduled' only when it really goes out by itself; a Postiz draft stays in_postiz."""
+    return 'scheduled' if is_scheduled(post) else effective_state(post)
+
+
+def goes_by_itself(settings) -> bool:
+    """Approved + dated is scheduled for this business: the setting AND the platform switch."""
+    return (settings.get('publisher_mode') == 'live' and bool(settings.get('_schedule_push'))
+            and settings.get('after_approve') != 'postiz_draft')
+
+
 def next_step(post, settings):
     s = effective_state(post)
+    if is_scheduled(post):
+        if (post['data'].get('postiz') or {}).get('recall'):
+            return 'Being taken out of the schedule.'
+        return 'Goes out by itself on its day. Take it out of the schedule to change it.'
     if s != 'approved':
         return None
+    if post['data'].get('by_hand'):
+        return 'Approved. Partly posted by hand; the rest is still to do.'
     if settings.get('pause_all'):
         return 'Approved. Every push is on hold (pause all is on).'
     if settings.get('publisher_mode') == 'off':
-        return 'Approved. Nothing goes to Postiz yet: the Postiz publisher is off for this business.'
+        return 'Approved. Nothing goes out by itself here: post it yourself when its time comes.'
+    if goes_by_itself(settings):
+        if settings.get('after_approve') == 'final_click' and not post['data'].get('released_at'):
+            return 'Approved. Waiting for the team\'s final "Send to Postiz" tap.'
+        when = _dt(post['data'].get('scheduled_at'))
+        if not when:
+            return 'Approved. Give it a day and a time and it goes out by itself.'
+        if when <= _now():
+            return 'Approved, but its time has passed. Pick a new time, or post it yourself.'
+        return (f'Approved. After the {settings.get("undo_window_min")}-minute undo window it is scheduled and goes '
+                'out by itself on its day.')
     if settings.get('after_approve') == 'final_click' and not post['data'].get('released_at'):
         return 'Approved. Waiting for the team\'s final "Send to Postiz" tap.'
     extra = (' Scheduling straight from approval is not switched on yet, so it goes in as a draft.'
@@ -547,6 +638,78 @@ def postiz_card_fields(pz) -> dict:
     }
 
 
+def by_hand_fields(d) -> dict:
+    """A post a person put on the page: when it went out, without claiming we saw it there."""
+    marks = d.get('by_hand') if isinstance(d.get('by_hand'), dict) else {}
+    sync = ((d.get('postiz') or {}).get('sync') or {}) if isinstance(d.get('postiz'), dict) else {}
+    ats = sorted(m.get('at') for m in marks.values() if m.get('at'))
+    return {'by_hand': marks, **({'published_at': ats[0]} if ats and not sync.get('published_at') else {})}
+
+
+# ── per platform: goes by itself, is a person's to post, is done, or did not go out ──────────────────────────────
+def platform_status(post) -> dict:
+    """{platform: {status, at?, by?, why?}}; status:
+      hand      a person posts it (no scheduler, or this platform is not connected there)
+      auto      scheduled in Postiz, goes out by itself        unconfirmed  its time passed, Postiz said nothing yet
+      draft     only a draft in Postiz: nobody scheduled it    recalling    being taken out of the schedule
+      posted    a person said it is posted                     published    Postiz says it went out
+      failed    Postiz could not post it (why = its reason)"""
+    d = post['data']
+    pz = d.get('postiz') if isinstance(d.get('postiz'), dict) else {}
+    ids = postiz_ids_of(pz)
+    by_plat = pz.get('post_ids') if isinstance(pz.get('post_ids'), dict) else {}
+    sync = pz.get('sync') if isinstance(pz.get('sync'), dict) else {}
+    states = sync.get('states') or {}
+    when, out = _dt(d.get('scheduled_at')), {}
+    if d.get('state') == 'published' and not ids and not d.get('by_hand'):
+        return {p: {'status': 'published', 'at': None} for p in d.get('platforms') or []}     # out before we kept track
+    for p in d.get('platforms') or []:
+        mark = (d.get('by_hand') or {}).get(p)
+        if mark:
+            out[p] = {'status': 'posted', 'at': mark.get('at'), 'by': mark.get('by')}
+            continue
+        # a record without a per-platform map (the first drafts) covers every platform of the post
+        pid = by_plat.get(p) if by_plat else (ids[0] if ids else None)
+        if not pid:
+            out[p] = {'status': 'hand'}
+            continue
+        ps = states.get(pid)
+        if ps == 'PUBLISHED' or (not ps and d.get('state') == 'published'):
+            out[p] = {'status': 'published', 'at': sync.get('published_at')}
+        elif ps == 'ERROR':
+            out[p] = {'status': 'failed', 'why': (sync.get('errors') or {}).get(pid) or sync.get('error')}
+        elif pz.get('mode') == 'scheduled' and pz.get('recall'):
+            out[p] = {'status': 'recalling'}
+        elif pz.get('mode') != 'scheduled':
+            out[p] = {'status': 'draft'}
+        elif when and _now() - when > timedelta(minutes=LATE_MIN):
+            out[p] = {'status': 'unconfirmed'}
+        else:
+            out[p] = {'status': 'auto'}
+    return out
+
+
+HAND_OK = ('hand', 'draft', 'failed')          # a person may post these; the others are done or on their way
+
+
+def plain_reason(why) -> str:
+    """Postiz's own error in words an owner can act on. Unknown text is said to be unknown, never guessed."""
+    t = str(why or '').lower()
+    if any(k in t for k in ('token', 'expired', 'refresh', 'session', 'reconnect', 'oauth', 'unauthorized', '401')):
+        return 'The connection to the page has ended. Connect the page again under Accounts.'
+    if any(k in t for k in ('permission', 'not allowed', 'forbidden', '403', 'blocked')):
+        return 'The platform did not allow the post. The page connection is missing a permission.'
+    if any(k in t for k in ('image', 'picture', 'photo', 'video', 'media', 'aspect', 'file size', 'format')):
+        return 'The platform did not accept the picture or video.'
+    if any(k in t for k in ('too long', 'characters', 'length')):
+        return 'The words are too long for this platform.'
+    if any(k in t for k in ('rate', 'limit', 'too many', '429')):
+        return 'The platform is taking no more posts right now. Try again later.'
+    if 'duplicate' in t:
+        return 'The platform says the same post is already there.'
+    return 'The platform did not say why in a way we can read. The team can see the exact message.'
+
+
 def card(store, post, by, role, settings, *, version=None):
     version = version or _version(store, post)
     v = version['data']
@@ -555,7 +718,7 @@ def card(store, post, by, role, settings, *, version=None):
         and (by != post.get('created_by') or may_self_approve(settings, by))
     return {
         'id': post['id'], 'record_version': post['version'], 'title': d.get('title'),
-        'state': d.get('state'), 'effective_state': effective_state(post), 'view': view_of(post, by, role, settings),
+        'state': d.get('state'), 'effective_state': shown_state(post), 'view': view_of(post, by, role, settings),
         'current_version': d.get('current_version'),
         'content': {'caption': v.get('caption') or '', 'hashtags': v.get('hashtags') or [], 'link': v.get('link'),
                     'utm': v.get('utm'), 'media': _media_out(v.get('media')), 'per_platform': v.get('per_platform')
@@ -565,7 +728,7 @@ def card(store, post, by, role, settings, *, version=None):
         'scheduled_at': d.get('scheduled_at'), 'tz': d.get('tz'), 'post_by': d.get('post_by'),
         'approve_by': d.get('approve_by'), 'occasion': d.get('occasion'), 'labels': d.get('labels') or [],
         'note': d.get('note'), 'approvals': d.get('approvals') or [], 'released_at': d.get('released_at'),
-        'postiz': d.get('postiz'), **postiz_card_fields(d.get('postiz')),
+        'postiz': d.get('postiz'), **postiz_card_fields(d.get('postiz')), **by_hand_fields(d),
         'series': d.get('series'), 'series_n': d.get('series_n'),
         'created_by': post.get('created_by'), 'created_at': post.get('created_at'),
         'updated_at': post.get('updated_at'), 'next_step': next_step(post, settings),
@@ -902,8 +1065,11 @@ def _read_social_integrations(tenant: str, st: dict, *, map_path: str | None = N
     }
 
 
-def _postiz_items(store, f, t):
+def _postiz_items(store, f, t, own=None, recalled=()):
     """Postiz-side calendar items for [f, t] from the host-published slice. Fail-closed, never raises.
+
+    own: {Postiz post id: our post id}, so an item that is one of our own posts carries post_id and is drawn once.
+    recalled: Postiz ids taken out of the schedule here; their leftover drafts there are not shown.
 
     Every item must sit on a channel in THIS tenant's own channel slice; the platform filter is
     enabled_platforms() (Facebook only for now).
@@ -919,7 +1085,10 @@ def _postiz_items(store, f, t):
     if status != 'ok':
         return {**base, 'state': 'unknown', 'says': 'The Postiz calendar could not be read right now.', 'error': err}
     allowed = {c['id'] for c in channels}
-    items = shape_items(payload['items'], allowed, plats, f, t)
+    items = [it for it in shape_items(payload['items'], allowed, plats, f, t) if it['id'] not in recalled]
+    for it in items:
+        if (own or {}).get(it['id']):
+            it['post_id'] = own[it['id']]
     days = {}
     for it in items:
         days.setdefault(it['publish_at'][:10], []).append(it)
@@ -1550,6 +1719,133 @@ def register_routes(bp, api, ctx):
                  diff={'version': p['data']['current_version'], 'content_hash': v['content_hash']}, conn=conn)
         return out(store, p, by, role, st, conn=conn)
 
+    # ── posting by hand, and taking a scheduled post out again ──
+    @route('/due', ['GET'], 'due')
+    def due():
+        """What a person has to do about approved posts, and what goes out by itself.
+        to_post: approved by the owner and not (all) out: `now` = its time has come, else later / no date. Each has the
+                 exact words per platform and the pictures. coming: scheduled, goes out by itself (can be taken out)."""
+        store, st, by, agent, role = who()
+        to_post, coming, now = [], [], _now()
+        for p in _all(store, POST):
+            d, s = p['data'], effective_state(p)
+            if s != 'approved' and s not in SENT_LIKE:
+                continue
+            plats = platform_status(p)
+            when = _dt(d.get('scheduled_at'))
+            hand = [x for x, i in plats.items() if i['status'] in HAND_OK]
+            moving = [x for x, i in plats.items() if i['status'] in ('auto', 'unconfirmed', 'recalling')]
+            if not hand and not moving:
+                continue
+            try:
+                ver = _version(store, p)
+            except SchemaError:
+                continue                                    # an incomplete post is under Problems, not here
+            pz = d.get('postiz') if isinstance(d.get('postiz'), dict) else {}
+            base_card = {'id': p['id'], 'title': d.get('title'), 'version': d.get('current_version'),
+                         'state': shown_state(p), 'scheduled_at': d.get('scheduled_at'), 'tz': d.get('tz'),
+                         'media': _media_out(ver['data'].get('media')),
+                         'platforms': [{'platform': x, 'words': words_for(ver['data'], x) if x in hand else None,
+                                        'status': i['status'], 'at': i.get('at'),
+                                        'reason': plain_reason(i.get('why')) if i['status'] == 'failed' else None}
+                                       for x, i in plats.items()]}
+            if moving:
+                ask = pz.get('recall') if isinstance(pz.get('recall'), dict) else None
+                coming.append({**base_card, 'recall': {k: ask.get(k) for k in ('then', 'scheduled_at', 'at')} if ask
+                               else None})
+            if not hand or approval_verdict(store, p, st, version=ver,
+                                            states=APPROVED_LIKE + ('failed', 'drift'))['verdict'] != 'OWNER-APPROVED':
+                continue
+            failed = any(plats[x]['status'] == 'failed' for x in hand)
+            # approved, dated, still ahead, and this business schedules by itself: the publisher takes it
+            if s == 'approved' and not d.get('by_hand') and goes_by_itself(st) and not st['pause_all'] \
+                    and when and when > now:
+                coming.append({**base_card, 'waiting': True, 'recall': None})
+                continue
+            to_post.append({**base_card, 'when': 'now' if failed or (when and when <= now) else
+                            'later' if when else 'no_date', 'failed': failed})
+        rank = {'now': 0, 'later': 1, 'no_date': 2}
+        to_post.sort(key=lambda c: (rank[c['when']], c['scheduled_at'] or '9999'))
+        coming.sort(key=lambda c: c['scheduled_at'] or '9999')
+        return jsonify({'now': _iso(now), 'to_post': to_post, 'coming': coming, 'by_itself': goes_by_itself(st),
+                        'counts': {**{k: sum(c['when'] == k for c in to_post) for k in rank}, 'coming': len(coming)},
+                        'you': {'role': role}})
+
+    @route('/posts/<pid>/posted', ['POST'], 'posted', atomic=True)
+    def posted(pid, *, conn):
+        """"I posted it": a person put this approved post on one platform by hand. {version, platform, undo?}.
+        When every platform is out the post is published; undo puts it back."""
+        store, st, by, agent, role = who(conn)
+        need(role, ('owner', 'delegate', 'team', 'agent'), 'mark a post as posted')
+        p, b = _writable_post(store, conn, pid), ctx.body()
+        same_version(p, b)
+        d, s, plat = p['data'], effective_state(p), b.get('platform')
+        source = src(b, agent)
+        if agent and not (source or {}).get('words'):
+            raise _err(422, 'words_required', 'The agent marks a post for someone with their own words (source.words)')
+        if plat not in (d.get('platforms') or []):
+            raise _err(422, 'bad_platforms', 'This post is not for that platform', allowed=d.get('platforms') or [])
+        marks = dict(d.get('by_hand') or {})
+        if b.get('undo') is True:
+            if plat not in marks:
+                raise _err(409, 'nothing_to_undo', 'That platform is not marked as posted by hand')
+            was = marks.pop(plat)
+            to = was.get('from') or 'approved' if s == 'published' else s
+            p = move(store, p, {'state': to, **({'by_hand': marks} if marks else {})}, by=by, agent=agent,
+                     source=source, event='soc_posted_undone', conn=conn, clear=None if marks else ['by_hand'],
+                     diff={'platform': plat, 'version': d['current_version'], 'from': s, 'to': to})
+            return out(store, p, by, role, st, conn=conn)
+        status = platform_status(p)[plat]['status']
+        if status in ('posted', 'published'):
+            raise _err(409, 'already_posted', 'This one is already marked as posted')
+        if status not in HAND_OK:
+            raise _err(409, 'goes_by_itself', 'This one goes out by itself. Take it out of the schedule first, or it '
+                                              'is posted twice')
+        v = approval_verdict(store, p, st, conn=conn, states=APPROVED_LIKE + ('failed', 'drift'))
+        if v['verdict'] != 'OWNER-APPROVED':
+            raise _err(409, 'not_owner_approved', 'Only a post the owner approved is posted', reason=v['reason'])
+        marks[plat] = {'at': _iso(_now()), 'by': by, 'version': d['current_version'], 'from': s}
+        left = [x for x, i in platform_status({'data': {**d, 'by_hand': marks}}).items()
+                if i['status'] not in ('posted', 'published')]
+        to = s if left else 'published'
+        p = move(store, p, {'by_hand': marks, 'state': to}, by=by, agent=agent, source=source,
+                 event='soc_posted_by_hand', conn=conn,
+                 diff={'platform': plat, 'version': d['current_version'], 'content_hash': v['content_hash'],
+                       'from': s, 'to': to, 'left': left})
+        return out(store, p, by, role, st, left=left, conn=conn)
+
+    @route('/posts/<pid>/unschedule', ['POST'], 'unschedule', atomic=True)
+    def unschedule(pid, *, conn):
+        """Ask to take a scheduled post out: {version, then: approved | withdrawn, scheduled_at?, tz?}. The host
+        publisher does it and reads it back; until then the post says "Being taken out of the schedule"."""
+        store, st, by, agent, role = who(conn)
+        need(role, ('owner', 'delegate', 'team', 'agent'), 'take a post out of the schedule')
+        p, b = _writable_post(store, conn, pid), ctx.body()
+        same_version(p, b)
+        pz = p['data'].get('postiz') if isinstance(p['data'].get('postiz'), dict) else {}
+        if pz.get('mode') != 'scheduled' or p['data'].get('state') not in ('in_postiz', 'drift'):
+            raise _err(409, 'not_scheduled', 'This post is not in the schedule')
+        if any(i['status'] == 'published' for i in platform_status(p).values()):
+            raise _err(409, 'already_posted', 'Part of this post is already out')
+        then, when = b.get('then') or 'approved', None
+        if then not in ('approved', 'withdrawn'):
+            raise _err(422, 'bad_then', 'then is approved (keep it) or withdrawn (do not post it)')
+        if b.get('scheduled_at') is not None:
+            when = _dt(b['scheduled_at'])
+            if when is None:
+                raise _err(422, 'bad_datetime', 'scheduled_at must be an ISO date-time')
+            if when <= _now():
+                raise _err(422, 'date_in_past', 'Pick a day that has not passed yet')
+        ask = {'then': then, 'at': _iso(_now()), 'by': by, **({'scheduled_at': _iso(when)} if when else {}),
+               **({'tz': b['tz'].strip()[:64]} if when and isinstance(b.get('tz'), str) and b['tz'].strip() else {})}
+        goes = _dt(p['data'].get('scheduled_at'))
+        soon = bool(goes and goes - _now() < timedelta(minutes=SOON_MIN))
+        p = move(store, p, {'postiz': {**pz, 'recall': ask}}, by=by, agent=agent, source=src(b, agent),
+                 event='soc_recall_asked', diff={**ask, 'scheduled_for': p['data'].get('scheduled_at')}, conn=conn)
+        says = ('Its time is only minutes away, so it may still go out. Look at the page.' if soon else
+                'It is being taken out of the schedule. That takes a few minutes; this page says when it is out.')
+        return out(store, p, by, role, st, may_be_too_late=soon, says=says, conn=conn)
+
     # ── repeating posts (series): one approved post, once per week / month / range, on a day the server picks ──
     def _d(raw):
         try:
@@ -2173,10 +2469,13 @@ def register_routes(bp, api, ctx):
             raise _err(400, 'bad_query', 'from and to are dates (YYYY-MM-DD)')
         if t < f or (t - f).days > 400:
             raise _err(400, 'bad_query', 'to is after from, at most 400 days apart')
-        days = {}
+        days, own, recalled = {}, {}, set()
         for p in _all(store, POST):
+            pz = p['data'].get('postiz') if isinstance(p['data'].get('postiz'), dict) else {}
+            own.update({i: p['id'] for i in postiz_ids_of(pz)})
+            recalled.update(i for i in pz.get('recalled_ids') or [] if isinstance(i, str))
             when = _dt(p['data'].get('scheduled_at'))
-            s = effective_state(p)
+            s = shown_state(p)
             if not when or not f <= when.date() <= t or (s in ('withdrawn', 'rejected')
                                                           and request.args.get('all') != '1'):
                 continue
@@ -2185,7 +2484,7 @@ def register_routes(bp, api, ctx):
                  'tz': p['data'].get('tz'), 'platforms': p['data'].get('platforms') or [],
                  'view': view_of(p, by, role, st)})
         return jsonify({'from': f.isoformat(), 'to': t.isoformat(), 'days': days,
-                        'postiz_items': _postiz_items(store, f, t)})
+                        'postiz_items': _postiz_items(store, f, t, own, recalled - set(own))})
 
     @route('/integrations', ['GET'], 'integrations')
     def integrations():
@@ -2249,7 +2548,7 @@ def register_routes(bp, api, ctx):
         return jsonify({**{k: st[k] for k in SETTINGS_DEFAULT}, 'allowed_platforms': st['allowed_platforms'],
                         'record_version': st['_version'],
                         'delegation_switch': delegation_switch(), 'owner_source': how,
-                        'draft_push': bool(st.get('_draft_push')),
+                        'draft_push': bool(st.get('_draft_push')), 'schedule_push': bool(st.get('_schedule_push')),
                         'approver_count': len([o for o in approvers(st) if o != 'local:owner']),
                         'you': {'role': role}})
 
@@ -2270,9 +2569,10 @@ def register_routes(bp, api, ctx):
             raise _err(422, 'bad_setting', 'owner_may_approve_own is true or false')
         if 'overview_simple' in patch and not isinstance(patch['overview_simple'], bool):
             raise _err(422, 'bad_setting', 'overview_simple is true or false')
-        if patch.get('publisher_mode') == 'live':
-            raise _err(409, 'live_not_available', 'Live posting to Postiz is not switched on in this version: it '
-                                                  'waits on decisions still open and a publisher with a clean record')
+        if patch.get('publisher_mode') == 'live' and not st['_schedule_push']:
+            raise _err(409, 'live_not_available', 'Posts going out by themselves is not switched on for this business')
+        if {**st, **patch}['publisher_mode'] == 'live' and {**st, **patch}['after_approve'] == 'postiz_draft':
+            raise _err(422, 'settings_conflict', 'Going out by itself needs after_approve postiz_schedule or final_click')
         if patch.get('approval_authority') == 'owner_or_delegate' and not delegation_switch():
             raise _err(409, 'delegation_not_allowed', 'Approving on the owner\'s behalf is not allowed on this '
                                                       'platform yet')
@@ -2304,11 +2604,15 @@ def register_routes(bp, api, ctx):
         return settings_get(conn=conn)
 
     # ── the publisher's door (agent key only; verdict re-derived NOW) ──
-    def publishable(store, st, p, *, conn=None):
+    def publishable(store, st, p, *, conn=None, lead=MIN_LEAD_MIN):
         if st['publisher_mode'] == 'off':
             raise _err(409, 'publisher_off', 'The Postiz publisher is off for this business')
         if st['pause_all']:
             raise _err(409, 'paused', 'Every push is on hold for this business (pause all)')
+        if st['publisher_mode'] == 'live' and not st['_schedule_push']:
+            raise _err(409, 'live_not_available', 'Posts going out by themselves is not switched on for this business')
+        if p['data'].get('by_hand'):
+            raise _err(409, 'partly_posted', 'A person already posted part of this by hand; the rest is theirs too')
         v = approval_verdict(store, p, st, conn=conn)
         if v['verdict'] != 'OWNER-APPROVED' or effective_state(p) != 'approved':
             raise _err(403, 'not_owner_approved', 'This post is not approved by the owner', reason=v['reason'])
@@ -2321,6 +2625,12 @@ def register_routes(bp, api, ctx):
             events = store.timeline(POST, pid) if conn is None else store.timeline_on(conn, POST, pid)
             if not _last_type_after(events, ('soc_released',), RESET_TYPES + ('soc_approved',)):
                 raise _err(409, 'waiting_final_click', 'Waiting for the team\'s final "Send to Postiz" tap')
+        if goes_by_itself(st):
+            when = _dt(p['data'].get('scheduled_at'))
+            if not when:
+                raise _err(409, 'no_date', 'This post has no day and time yet')
+            if when - _now() < timedelta(minutes=lead):
+                raise _err(409, 'date_too_near', 'Its time has passed or is too near; a person posts it or moves it')
         return v
 
     @route('/posts/<pid>/publish-bundle', ['GET'], 'publish_bundle')
@@ -2331,7 +2641,7 @@ def register_routes(bp, api, ctx):
         p = _post(store, pid)
         v = publishable(store, st, p)
         ver = _version(store, p)
-        media = []
+        media, plats = [], ver['data'].get('platforms') or []
         for i, m in enumerate(ver['data'].get('media') or []):
             mm = dict(m)
             f = BIZ_FILE_RE.fullmatch(str(m.get('file') or ''))
@@ -2346,10 +2656,11 @@ def register_routes(bp, api, ctx):
                         'caption': ver['data'].get('caption') or '', 'hashtags': ver['data'].get('hashtags') or [],
                         'link': ver['data'].get('link'), 'utm': ver['data'].get('utm'),
                         'per_platform': ver['data'].get('per_platform') or {},
-                        'platforms': ver['data'].get('platforms') or [], 'media': media,
+                        'platforms': plats, 'words': {x: words_for(ver['data'], x) for x in plats}, 'media': media,
                         'scheduled_at': p['data'].get('scheduled_at'), 'tz': p['data'].get('tz'),
                         'after_approve': st['after_approve'], 'publisher_mode': st['publisher_mode'],
-                        'postiz_type': 'draft', 'meta_visibility': st['meta_visibility'], 'verdict': v})
+                        'tenant': store.tenant, 'postiz_type': 'schedule' if goes_by_itself(st) else 'draft',
+                        'meta_visibility': st['meta_visibility'], 'verdict': v})
 
     @route('/posts/<pid>/publish-bundle/media/<idx>', ['GET'], 'publish_media')
     def publish_media(pid, idx):
@@ -2371,20 +2682,80 @@ def register_routes(bp, api, ctx):
         return send_file(path, mimetype=meta['content_type'], as_attachment=True, download_name=f.group(1)[:16],
                          max_age=0, conditional=False, etag=False)
 
+    def record_scheduled(store, st, p, b, by, *, conn):
+        v = publishable(store, st, p, conn=conn, lead=0)      # it is already in the schedule: the lead was checked before
+        if b.get('content_hash') != v['content_hash']:
+            raise _err(409, 'content_changed', 'The post changed after the bundle was read; read it again')
+        when = _dt(p['data'].get('scheduled_at'))
+        if _dt(b.get('scheduled_at')) != when:
+            raise _err(409, 'date_changed', 'The day or time changed after the bundle was read; read it again')
+        pz = b.get('postiz') if isinstance(b.get('postiz'), dict) else {}
+        ids, org, plats = pz.get('post_ids'), pz.get('org_id'), p['data'].get('platforms') or []
+        ok_id = re.compile(r'[A-Za-z0-9-]{8,64}').fullmatch
+        if (not isinstance(ids, dict) or not ids or any(k not in plats for k in ids)
+                or not all(isinstance(i, str) and ok_id(i) for i in ids.values()) or len(set(ids.values())) != len(ids)
+                or not isinstance(org, str) or not ok_id(org)):
+            raise _err(422, 'bad_postiz_record', 'postiz needs org_id and post_ids {platform: its Postiz post id}')
+        old = p['data'].get('postiz') if isinstance(p['data'].get('postiz'), dict) else {}
+        rec_pz = {'org_id': org, 'postiz_post_ids': list(ids.values()), 'post_ids': ids, 'mode': 'scheduled',
+                  'scheduled_for': _iso(when), 'pushed_at': _iso(_now()), 'content_hash': v['content_hash'],
+                  'version': p['data']['current_version'],
+                  **({'recalled_ids': old['recalled_ids']} if old.get('recalled_ids') else {})}
+        move(store, p, {'state': 'in_postiz', 'postiz': rec_pz}, by=by, agent=True, source=src(b, True),
+             event='soc_postiz_scheduled', diff={'from': 'approved', 'to': 'in_postiz', **rec_pz}, conn=conn)
+        return jsonify({'recorded': 'scheduled', 'post': p['id'], 'state': 'in_postiz', 'postiz': rec_pz})
+
+    def record_recalled(store, st, p, b, by, role, *, conn):
+        pz = p['data'].get('postiz') if isinstance(p['data'].get('postiz'), dict) else {}
+        if pz.get('mode') != 'scheduled' or p['data'].get('state') not in ('in_postiz', 'drift'):
+            raise _err(409, 'not_scheduled', 'This post is not in the schedule')
+        ids = b.get('postiz_post_ids')
+        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids) or set(ids) != set(postiz_ids_of(pz)):
+            raise _err(409, 'ids_differ', 'Every Postiz post of this post must be out before it counts as out')
+        ask = pz.get('recall') if isinstance(pz.get('recall'), dict) else {}
+        to = 'withdrawn' if ask.get('then') == 'withdrawn' else 'approved'
+        gone = [*(pz.get('recalled_ids') or []), *ids][-200:]
+        patch = {'state': to, 'postiz': {'org_id': pz.get('org_id'), 'mode': 'recalled', 'recalled_ids': gone,
+                                         'recalled_at': _iso(_now())}}
+        if to == 'withdrawn':
+            patch['withdrawn_from'] = 'approved'
+        elif _dt(ask.get('scheduled_at')):
+            patch['scheduled_at'] = ask['scheduled_at']
+            pb = _dt(p['data'].get('post_by'))
+            if pb and _dt(ask['scheduled_at']) > pb:
+                patch['post_by'] = ask['scheduled_at']
+            if ask.get('tz'):
+                patch['tz'] = ask['tz']
+        source, was = src(b, True), p['data'].get('state')
+        p = move(store, p, patch, by=by, agent=True, source=source, event='soc_postiz_recalled', conn=conn,
+                 diff={'from': was, 'to': to, 'postiz_post_ids': ids, 'asked_by': ask.get('by'),
+                       'why': str(b.get('why') or '')[:300] or None, 'scheduled_at': patch.get('scheduled_at')},
+                 clear=['approvals'] if to == 'withdrawn' and p['data'].get('approvals') else None)
+        if to == 'withdrawn':                    # the row that also ends the approval (RESET_TYPES)
+            store.note_activity(collection=POST, record_id=p['id'], type_='soc_withdrawn', by=by, source=source,
+                                diff={'from': was, 'asked_by': ask.get('by')}, conn=conn)
+        return jsonify({'recorded': 'recalled', 'post': p['id'], 'state': to,
+                        'scheduled_at': p['data'].get('scheduled_at')})
+
     @route('/posts/<pid>/postiz', ['POST'], 'postiz', atomic=True)
     def postiz(pid, *, conn):
         """What the publisher did. A DRY RUN (the payload it would have sent) is recorded everywhere the publisher is
         on. A REAL Postiz DRAFT (mode draft) is recorded only where the platform switch SOC_POSTIZ_DRAFT_TENANTS names
         this business and publisher_mode is dry_run: the post moves approved -> in_postiz with its Postiz ids, so the
-        publisher never pushes it twice. Scheduled / published outcomes need publisher_mode = live, which settings
-        refuse until Mike answers (409)."""
+        publisher never pushes it twice. A SCHEDULED Postiz post (mode scheduled) is recorded only where
+        SOC_POSTIZ_SCHEDULE_TENANTS names it and publisher_mode is live. mode recalled: the publisher took the post out
+        of the schedule and read that back; it is approved again (or withdrawn, as asked), with the new date."""
         store, st, by, agent, role = who(conn)
         if not agent:
             raise _err(403, 'publisher_only', 'Only the publisher records what was sent to Postiz')
         p, b = _post(store, pid, conn=conn), ctx.body()
         mode = b.get('mode')
-        if mode not in ('dry_run', 'draft', 'scheduled', 'published', 'failed'):
-            raise _err(422, 'bad_mode', 'mode is dry_run, draft, scheduled, published or failed')
+        if mode not in ('dry_run', 'draft', 'scheduled', 'recalled', 'published', 'failed'):
+            raise _err(422, 'bad_mode', 'mode is dry_run, draft, scheduled, recalled, published or failed')
+        if mode == 'recalled':
+            return record_recalled(store, st, p, b, by, role, conn=conn)
+        if mode == 'scheduled' and goes_by_itself(st):
+            return record_scheduled(store, st, p, b, by, conn=conn)
         if mode == 'draft' and st['publisher_mode'] == 'dry_run' and st.get('_draft_push'):
             v = publishable(store, st, p, conn=conn)
             if b.get('content_hash') != v['content_hash']:
@@ -2395,13 +2766,16 @@ def register_routes(bp, api, ctx):
                     or not all(isinstance(i, str) and re.fullmatch(r'[A-Za-z0-9-]{8,64}', i) for i in ids)
                     or not isinstance(org, str) or not re.fullmatch(r'[A-Za-z0-9-]{8,64}', org)):
                 raise _err(422, 'bad_postiz_record', 'postiz needs org_id and 1-10 postiz_post_ids (plain ids)')
+            per = pz.get('post_ids') if isinstance(pz.get('post_ids'), dict) else {}
+            per = {k: i for k, i in per.items() if k in (p['data'].get('platforms') or []) and i in ids}
             rec_pz = {'org_id': org, 'postiz_post_ids': ids, 'mode': 'draft', 'pushed_at': _iso(_now()),
-                      'content_hash': v['content_hash'], 'version': p['data']['current_version']}
+                      'content_hash': v['content_hash'], 'version': p['data']['current_version'],
+                      **({'post_ids': per} if per else {})}
             source = src(b, agent)
             move(store, p, {'state': 'in_postiz', 'postiz': rec_pz}, by=by, agent=True, source=source,
                  event='soc_postiz_draft', diff={'from': 'approved', 'to': 'in_postiz', **rec_pz}, conn=conn)
             return jsonify({'recorded': 'draft', 'post': pid, 'state': 'in_postiz', 'postiz': rec_pz})
-        if mode != 'dry_run' and st['publisher_mode'] != 'live':
+        if mode != 'dry_run':
             raise _err(409, 'live_not_enabled', 'Only a practice run is recorded: live posting is not switched on')
         v = publishable(store, st, p, conn=conn)
         if b.get('content_hash') != v['content_hash']:
@@ -2482,8 +2856,11 @@ def register_routes(bp, api, ctx):
             for k in METRIC_KEYS:
                 if isinstance(m.get(k), int):
                     total[k] = total.get(k, 0) + m[k]
+        errors = {k: x for k, x in (sync.get('errors') or {}).items() if k != pz_id}
+        if pstate == 'ERROR':
+            errors[pz_id] = err or 'no reason given'
         new_sync = {**sync, 'states': states, 'release_urls': urls, 'verified': verified, 'metrics': per_metrics,
-                    'metrics_total': total or None, 'error': err if pstate == 'ERROR' else None}
+                    'metrics_total': total or None, 'error': next(iter(errors.values()), None), 'errors': errors}
         if pstate == 'PUBLISHED' and not sync.get('published_at'):
             pd = _dt(b.get('publish_date'))
             new_sync['published_at'] = _iso(pd) if pd else _iso(_now())

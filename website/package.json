@@ -27,6 +27,7 @@
     "@docusaurus/module-type-aliases": "3.10.2",
     "@docusaurus/tsconfig": "3.10.2",
     "@docusaurus/types": "3.10.2",
+    "domutils": "file:./domutils-compat",
     "typescript": "~5.6.2"
   },
   "browserslist": {
@@ -49,10 +50,11 @@
     "tinypool": "2.1.2 repairs two critical advisories; Docusaurus core asks for ^1.",
     "uuid": "11.1.1 is the lowest repaired version that still allows require(); sockjs (dev server only) asks for ^8.",
     "websocket-driver": "0.8.3 repairs eight advisories; sockjs (dev server only) asks for ^0.7.",
-    "not overridden: domutils": "Repaired only in 4.x, which no longer exports isTag and hasChildren. css-select 5 and cheerio-select 2 call them, so 4.x breaks the build tools. Build-time only, over this repository's own files."
+    "domutils": "4.1.0 repairs six advisories but drops isTag and hasChildren, which css-select 4/5 and cheerio-select 2 call. ./domutils-compat is domutils 4 with those two added back."
   },
   "overrides": {
     "css-what": "^8.1.0",
+    "domutils": "$domutils",
     "parse5": "^8.1.1",
     "serialize-javascript": "^7.1.6",
     "tinypool": "^2.1.2",
