@@ -231,6 +231,10 @@ def test_dj_booth_fits(open_app, size):
         app.shot(f'dj-{tab}')
         if not tabbed:
             break
+    if size == 'desktop':       # a computer shows the whole booth at once: the pads are not cut off by the bar
+        more = frame.evaluate("document.getElementById('app').scrollHeight - document.getElementById('app').clientHeight")
+        if more > 0:
+            faults['desktop scrolls'] = more
     faults['labels cut'] = frame.evaluate("""[...document.querySelectorAll('#app button')].filter(b =>
       b.getClientRects().length && (b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1))
       .map(b => b.textContent.trim())""")

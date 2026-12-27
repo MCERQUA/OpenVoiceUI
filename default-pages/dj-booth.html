@@ -157,6 +157,11 @@
     .p-cues, .p-cues.on, .p-sound, .p-sound.on { grid-column:1/-1; }
     .p-sound, .p-sound.on { flex-wrap:wrap; height:122px; align-content:flex-start; }
     .p-sound .fader { height:104px; }
+    /* in the app, its top buttons take 40px: the faders are shorter, so the pads still show without scrolling */
+    :root.in-app .p-sound { height:92px; }
+    :root.in-app .p-sound .fader { height:74px; }
+    :root.in-app .panels { row-gap:5px; }
+    :root.in-app #app { gap:4px; }
     #keys { display:block; font-size:11px; color:#94a3b8; line-height:1.5; max-width:250px; }
     #master { width:110px; }
   }
