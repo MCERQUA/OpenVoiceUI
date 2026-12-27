@@ -50,7 +50,10 @@
         {
           "url": "/uploads/synthetic-spring-checklist.png",
           "kind": "image",
-          "alt": "Synthetic branded checklist visual"
+          "alt": "Synthetic branded checklist visual",
+          "ai_real": "no",
+          "ai_source": "drawn-graphic",
+          "ai_by": "test"
         }
       ],
       "scheduled_at": "2099-04-10T14:00:00Z",
@@ -95,7 +98,10 @@
         {
           "url": "/uploads/synthetic-crew-spotlight.png",
           "kind": "image",
-          "alt": "Synthetic crew spotlight visual"
+          "alt": "Synthetic crew spotlight visual",
+          "ai_real": "no",
+          "ai_source": "drawn-graphic",
+          "ai_by": "test"
         }
       ],
       "scheduled_at": "2099-04-14T16:30:00Z",
