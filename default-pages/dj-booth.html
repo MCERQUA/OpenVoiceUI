@@ -243,7 +243,7 @@ function makeDeck(name) {
 function blank(d) {
   return Object.assign(d, { track: null, kit: null, grid: null, beat: 0, bpm: 0, stems: null, voice: true, music: true,
     cue: 0, sync: false, keep: d.keep || false, trim: 0, loopN: 0, loopAt: 0, peaks: null, error: '', loading: false,
-    busy: false, lastSeek: 0, bendUntil: 0, base: 1, loadNo: (d.loadNo || 0) + 1, endedAt: false });
+    busy: false, lastSeek: 0, bendUntil: 0, base: 1, retire: null, loadNo: (d.loadNo || 0) + 1, endedAt: false });
 }
 
 const decks = { A: makeDeck('A'), B: makeDeck('B') };
@@ -251,7 +251,7 @@ const other = d => (d === decks.A ? decks.B : decks.A);
 const booth = { ctx, decks, master, out: ceiling, x: 0.5, keepGoing: false, mix: null, tracks: [], kits: new Map(), played: new Set(), broken: new Set(), dirty: true };
 
 /* ── where a deck is ─────────────────────────────────── */
-const posAt = (d, t) => (d.player.playing ? clamp(d.player._position(t), 0, d.player.duration) : d.player.time);
+const posAt = (d, t) => (d.player.playing ? clamp(d.player.positionAt(t), 0, d.player.duration) : d.player.time);
 const pos = d => d.player.time;
 
 /* the beat number of a moment (with the fraction), also before the first and after the last beat */
@@ -340,13 +340,16 @@ async function play(d) {
   if (ctx.state !== 'running') await ctx.resume().catch(() => {});
   quietApp();
   const ref = other(d);
-  if (d.sync && ref.player.playing && d.grid) seek(d, aligned(d, pos(d), ref, ctx.currentTime + LEAD, true));
+  const lead = leadOf(d);
+  if (d.sync && ref.player.playing && d.grid) seek(d, aligned(d, pos(d), ref, ctx.currentTime + lead, true));
   d.endedAt = false;
-  d.player.play();
+  d.player.play({ lead });
   booth.played.add(d.track.filename);
   booth.dirty = true;
 }
-function pause(d) { d.player.pause(); if (!other(d).player.playing) quietedApp = false; booth.dirty = true; }
+/* at the same pitch the first moment of sound has to be made before it can start */
+const leadOf = d => (d.keep && d.player.rate !== 1 ? 0.1 : LEAD);
+function pause(d) { if (d.retire) d.retire(); d.player.pause(); if (!other(d).player.playing) quietedApp = false; booth.dirty = true; }
 const toggle = d => (d.player.playing ? pause(d) : play(d));
 
 function cue(d) {
@@ -362,12 +365,7 @@ function cue(d) {
 async function setRate(d, rate) {
   rate = clamp(rate, 0.8, 1.2);
   d.base = rate;                                // the speed meant, without the small bends
-  if (!d.keep) { d.player.setRate(rate); return; }
-  d.busy = true;
-  const note = setTimeout(() => toast(`Deck ${d.name}: preparing this speed at the same pitch`), 300);
-  await d.player.setRate(rate, { keepPitch: true });
-  clearTimeout(note);
-  d.busy = false;
+  await d.player.setRate(rate, { keepPitch: d.keep });
 }
 
 function audible(d) { return d.xf.gain.value * d.vol.gain.value > 0.12; }
@@ -426,7 +424,7 @@ function nudge(d, dir) {
   const base = d.player.rate, LEN = 0.25;
   d.bendUntil = ctx.currentTime + LEN;
   d.player.setRate(base * (1 + dir * 0.04));
-  at(d.bendUntil, () => d.player.setRate(base));
+  at(d.bendUntil, () => { if (!d.busy) d.player.setRate(base); });     // a speed change would end a vinyl stop
 }
 
 /* ── the clock that runs things ──────────────────────── */
@@ -492,6 +490,7 @@ async function load(d, track) {
   if (d.player.playing && audible(d)) { toast(`Deck ${d.name} is playing. Pause it or fade to the other deck first.`); return false; }
   if (booth.mix) cancelMix();
   if (d.player.playing) pause(d);
+  if (d.retire) d.retire();
   d.player.unload();
   blank(d);
   d.player.setRate(1);
@@ -508,7 +507,6 @@ async function load(d, track) {
   const kit = await kitOf(track);
   if (no !== d.loadNo) return false;
   let stems = stemSet(kit);
-  for (const name of Object.keys(d.player._volumes)) d.player.setVolume(name, 1);
   let got = await d.player.load(stems || { full: track.url });
   if (no !== d.loadNo) return false;
   if (stems && got.failed.length) {                          // a missing part would be a hole: play the song itself
@@ -517,6 +515,7 @@ async function load(d, track) {
     if (no !== d.loadNo) return false;
   }
   d.loading = false;
+  for (const name of d.player.names) d.player.setVolume(name, 1);      // the player remembers the last song's voice off
   if (!got.loaded.length) {
     d.error = 'This file could not be played. Pick another song.';
     d.track = null; booth.broken.add(track.filename);
@@ -542,13 +541,14 @@ async function load(d, track) {
 /* loudness per 1/150 s, worked out in small pieces so the page stays quick */
 async function peaksOf(d, no) {
   // the player decodes once; the picture is made from the same buffers
-  const channels = d.player._tracks.flatMap(t => Array.from({ length: t.buffer.numberOfChannels }, (_, c) => [t.name, t.buffer.getChannelData(c)]));
-  const first = d.player._tracks[0].buffer, per = Math.round(first.sampleRate / 150);
+  const buffers = Object.values(d.player.buffers);
+  const channels = buffers.flatMap(b => Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c)));
+  const first = buffers[0], per = Math.round(first.sampleRate / 150);
   const out = new Float32Array(Math.ceil(d.player.duration * first.sampleRate / per));
   let rest = performance.now();
   for (let i = 0; i < out.length; i++) {
     let max = 0;
-    for (const [, data] of channels) {
+    for (const data of channels) {
       for (let j = i * per, end = Math.min(data.length, j + per); j < end; j += 2) { const v = Math.abs(data[j]); if (v > max) max = v; }
     }
     out[i] = Math.min(1, max);
@@ -573,27 +573,54 @@ async function buyStems(d, event) {
   } catch (e) { toast(e.message); }
   if (no === d.loadNo) renderDeck(d);
 }
-/* swap the full song for its stems without stopping the music */
+/* swap the full song for its stems without stopping the music: the stems start at a set moment, at the place the
+   song will have reached by then, and the song fades out under them over 10 ms */
 async function useStems(d, no) {
   const stems = stemSet(d.kit);
   if (!stems) return;
-  const spare = new SongKit.Player({ context: ctx, output: gain(0), lead: LEAD });
+  const into = gain(0);
+  into.connect(d.player.output);
+  const spare = new SongKit.Player({ context: ctx, output: into, lead: LEAD });
   const got = await spare.load(stems);
-  if (got.failed.length || no !== d.loadNo) { spare.unload(); return; }
-  const old = d.player, playing = old.playing, rate = old.rate, loop = old.loop;
-  spare._out.disconnect();
-  spare._out = old._out;
+  if (got.failed.length || no !== d.loadNo || d.busy) { spare.unload(); into.disconnect(); return; }
+  const old = d.player, deckIn = old.output;
+  await spare.setRate(old.rate, { keepPitch: d.keep });
+  if (old.loop) spare.setLoop(old.loop.a, old.loop.b);
   spare.onended = old.onended;
-  await spare.setRate(rate, { keepPitch: d.keep });
-  if (no !== d.loadNo) { spare.unload(); return; }
-  const from = playing ? posAt(d, ctx.currentTime + LEAD) : old.time;
   old.onended = null;
-  old.unload();
   d.player = spare; d.stems = stems;
-  if (loop) spare.setLoop(loop.a, loop.b);
-  spare.seek(from);
-  if (playing) spare.play();
-  setStem(d, 'voice', d.voice);
+  for (const name of spare.names) spare.setVolume(name, (name === 'vocal' ? d.voice : d.music) ? 1 : 0);
+
+  let when = 0;
+  if (old.playing) {
+    // making the first slowed moment takes time; if it took longer than allowed for, try again with more
+    for (let lead = 0.12; lead < 1; lead *= 2) {
+      when = ctx.currentTime + lead;
+      const place = old.positionAt(when);
+      spare.seek(place);
+      spare.play({ lead });
+      const late = (place - spare.positionAt(when)) / spare.rate;
+      if (late < 0.002) break;
+      when += late;
+      if (lead * 2 < 1) spare.pause();
+    }
+  } else spare.seek(old.time);
+  const fade = gain(1), end = when + 0.01;
+  fade.connect(deckIn);
+  old.output = fade;
+  if (when) {
+    fade.gain.setValueAtTime(1, when); fade.gain.linearRampToValueAtTime(0, end);
+    into.gain.setValueAtTime(0, when); into.gain.linearRampToValueAtTime(1, end);
+  }
+  const retire = () => {
+    if (d.retire !== retire) return;
+    d.retire = null;
+    old.unload(); fade.disconnect();
+    if (d.player === spare) { spare.output = deckIn; into.disconnect(); }
+  };
+  d.retire = retire;
+  if (when) at(end + 0.02, retire); else retire();
+  booth.dirty = true;
 }
 
 /* ── auto mix ────────────────────────────────────────── */
@@ -707,7 +734,7 @@ async function startMix(mix, p) {
     to.trim = 0;
     await setRate(to, m.rate);
     if (booth.mix !== mix) return;
-    if (!running) seek(to, aligned(to, to.cue, from, ctx.currentTime + LEAD, true));
+    if (!running) seek(to, aligned(to, to.cue, from, ctx.currentTime + leadOf(to), true));
   } else if (!running) seek(to, to.cue);
   const at0 = ctx.currentTime + LEAD;
   mix.state = 'on';
@@ -729,7 +756,7 @@ async function startMix(mix, p) {
     from.eq.swap.gain.linearRampToValueAtTime(0, half + beat);
   }
   to.endedAt = false;
-  to.player.play();
+  to.player.play({ lead: leadOf(to) });
   if (m) to.sync = true;
   booth.played.add(to.track.filename);
   booth.dirty = true;
@@ -826,13 +853,15 @@ function vinylStop(d) {
   if (!d.player.playing || d.busy) { toast(`Deck ${d.name} is not playing`); return; }
   if (booth.mix) cancelMix();
   d.sync = false;
-  const t0 = ctx.currentTime, LEN = 1.2, from = posAt(d, t0), rate = d.player.rate, no = d.loadNo;
-  for (const s of d.player._sources) {
-    s.playbackRate.setValueAtTime(s.playbackRate.value, t0);
-    s.playbackRate.linearRampToValueAtTime(0.02, t0 + LEN);
-  }
+  if (d.retire) d.retire();
+  const no = d.loadNo;
   d.busy = true;
-  at(t0 + LEN, () => { d.busy = false; if (no !== d.loadNo) return; pause(d); seek(d, from + rate * LEN / 2); });
+  d.player.brake(1.2).then(() => {                 // ends paused, where the record stopped
+    if (no !== d.loadNo) return;
+    d.busy = false;
+    if (!other(d).player.playing) quietedApp = false;
+    booth.dirty = true;
+  });
 }
 function echoOut(d) {
   if (!d.player.playing || d.busy) { toast(`Deck ${d.name} is not playing`); return; }

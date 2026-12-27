@@ -39,11 +39,32 @@ registerProcessor('tap', class extends AudioWorkletProcessor {
     return true;
   }
 });
+registerProcessor('level', class extends AudioWorkletProcessor {
+  constructor() { super(); this.sum = [0, 0]; this.n = 0; }
+  process(inputs, outputs) {
+    for (let ch = 0; ch < 2; ch++) { const d = inputs[0] && inputs[0][ch]; if (d) for (const v of d) this.sum[ch] += v * v; }
+    outputs[0].forEach(o => o.fill(1e-6));
+    this.n += 128;
+    if (this.n >= 960) { this.port.postMessage(this.sum.map(x => Math.sqrt(x / this.n))); this.sum = [0, 0]; this.n = 0; }
+    return true;
+  }
+});
 """
+# what goes into a deck, both sides, in pieces of 20 ms
+LEVELS = """async deck => {
+  const c = booth.ctx, into = booth.decks[deck].player.output;
+  if (!window.levelReady) { window.levelReady = c.audioWorklet.addModule('/tap.js'); }
+  await window.levelReady;
+  const node = new AudioWorkletNode(c, 'level', { channelCount: 2, channelCountMode: 'explicit', outputChannelCount: [1] });
+  into.connect(node); node.connect(c.destination);
+  window.levels = window.levels || {};
+  levels[deck] = [];
+  node.port.onmessage = e => levels[deck].push(e.data);
+}"""
 # channel 0: deck A, 1: deck B (both after their faders), 2: what leaves the page
 TAP = """async () => {
   const c = booth.ctx;
-  await c.audioWorklet.addModule('/tap.js');
+  await (window.levelReady = window.levelReady || c.audioWorklet.addModule('/tap.js'));
   const tap = new AudioWorkletNode(c, 'tap', { channelCount: 3, channelCountMode: 'explicit', channelInterpretation: 'discrete', outputChannelCount: [1] });
   const merge = c.createChannelMerger(3);
   booth.decks.A.xf.connect(merge, 0, 0); booth.decks.B.xf.connect(merge, 0, 1); booth.out.connect(merge, 0, 2);
@@ -64,25 +85,31 @@ def sheet(bpm, seconds):
         {'t0': mark(6), 't1': mark(total - 5), 'kind': 'hook'}, {'t0': mark(total - 5), 't1': seconds, 'kind': 'outro'}]}
 
 
-def ffmpeg(path, expr, seconds):
-    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', f"aevalsrc='{expr}|{expr}':s=48000:d={seconds}",
+def ffmpeg(path, left, right, seconds):
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', f"aevalsrc='{left}|{right}':s=48000:d={seconds}",
                     str(path)], check=True)
 
 
-def clicks(path, bpm, seconds):
+def both_and_stems(folder, name, expr, seconds):
+    """The song, and its stems: the voice is the left side, the music the right, so each can be heard apart."""
+    ffmpeg(folder / f'{name}.wav', expr, expr, seconds)
+    ffmpeg(folder / f'{name}-vocal.wav', expr, '0', seconds)
+    ffmpeg(folder / f'{name}-instrumental.wav', '0', expr, seconds)
+
+
+def click(bpm):
     step = 60 / bpm
-    ffmpeg(path, f'0.8*sin(2*PI*1000*t)*gte(t,{step - 0.005})*lt(mod(t+0.0000001,{step}),0.01)', seconds)
+    return f'0.8*sin(2*PI*1000*t)*gte(t,{step - 0.005})*lt(mod(t+0.0000001,{step}),0.01)'
 
 
 class Stub:
     def __init__(self, folder):
         self.folder, self.posts, self.stems, self.polls, self.stops = folder, [], set(), 0, 0
         for name, (_, bpm, seconds) in SONGS.items():
-            clicks(folder / f'{name}.wav', bpm, seconds)
-        clicks(folder / 'vocal.wav', 120, 90)
-        clicks(folder / 'instrumental.wav', 120, 90)
-        clicks(folder / 'bare.wav', 100, 30)
-        ffmpeg(folder / 'loud.wav', '0.99*sin(2*PI*90*t)', 20)
+            both_and_stems(folder, name, click(bpm), seconds)
+        both_and_stems(folder, 'hum', '0.5*sin(2*PI*440*t)', 40)
+        ffmpeg(folder / 'bare.wav', click(100), click(100), 30)
+        ffmpeg(folder / 'loud.wav', '0.99*sin(2*PI*90*t)', '0.99*sin(2*PI*90*t)', 20)
         (folder / 'broken.wav').write_bytes(b'this is not a song' * 100)
         self.reset()
 
@@ -98,7 +125,7 @@ class Stub:
             cue = {'url': '/x', 'sheet': sheet(bpm, seconds)}
         else:
             title, bpm, seconds, cue = stem.title(), None, 20, None
-        stems = {p: f'/stems/{p}.wav' for p in ('vocal', 'instrumental')} if name in self.stems else {}
+        stems = {p: f'/stems/{stem}-{p}.wav' for p in ('vocal', 'instrumental')} if name in self.stems else {}
         missing = [] if stems else [{'part': 'stems', 'action': 'stem_separate', 'note': 'paid: 10 credits vocal + instrumental, 50 all stems'}]
         return {'action': 'song_kit', 'filename': name, 'title': title, 'file': {'url': '/generated_music/' + name, 'duration': seconds},
                 'bpm': bpm, 'cue': cue, 'lyrics': None, 'stems': stems, 'midi': [], 'cover_images': [], 'missing': missing}
@@ -108,6 +135,7 @@ class Stub:
         songs = [{'filename': f'{n}.wav', 'title': t, 'url': f'/generated_music/{n}.wav', 'duration_seconds': s}
                  for n, (t, _, s) in SONGS.items()]
         songs.append({'filename': 'loud.wav', 'title': 'Loud', 'url': '/generated_music/loud.wav', 'duration_seconds': 20})
+        songs.append({'filename': 'hum.wav', 'title': 'Long Note', 'url': '/generated_music/hum.wav', 'duration_seconds': 40})
 
         @app.after_request
         def csp(resp):
@@ -324,15 +352,34 @@ def test_keep_pitch_and_half_tempo(browser, stub):
     s.press('B', 'keep-pitch')
     s.press('A', 'play')
     s.press('B', 'sync')
-    s.page.wait_for_function('!booth.decks.B.busy && booth.decks.B.player._tracks.every(t => t.slow)')
     s.press('B', 'play')
     s.wait(1)
-    began = s.js('booth.ctx.currentTime')
-    s.wait(12)
+    began, edges = s.js('booth.ctx.currentTime'), []
+
+    def do(seconds, action):
+        s.wait(seconds)
+        edges.append(s.js('booth.ctx.currentTime'))
+        action()
+
+    s.wait(8)
+    steady = s.js('booth.ctx.currentTime')
+    s.tab('B', 'loops')
+    loop = 'button[aria-label="Loop 4 beats"]'
+    do(0, lambda: s.page.click(f'#deck-B {loop}'))
+    do(5, lambda: s.page.click(f'#deck-B {loop}'))
+    do(3, lambda: s.page.click('#deck-B button:has-text("Ahead 4")'))
+    do(3, lambda: s.tempo('A', 3))
+    s.wait(6)
     ended = s.js('booth.ctx.currentTime')
     got = s.heard()
-    worst = max(offsets(got['clicks'][0], got['clicks'][1], began, ended))[0]
-    print(f'\n  keep pitch, 126 to 120 BPM: worst {worst * 1000:.1f} ms')
+    a, b = got['clicks'][0], got['clicks'][1]
+    calm = max(offsets(a, b, began, steady))[0]
+    all_ = sorted(x for x, _ in offsets(a, b, began, ended))
+    worst, at = max(offsets(a, b, began, ended, edges + [e + 0.25 for e in edges]))
+    print(f'\n  keep pitch, 126 to 120 BPM: worst {calm * 1000:.1f} ms in 8 s of plain play; {ended - began:.0f} s with a loop, '
+          f'a jump and a tempo change: worst {worst * 1000:.1f} ms (at {at - began:.1f} s), median {all_[len(all_) // 2] * 1000:.1f} ms, '
+          f'{sum(x > 0.025 for x in all_)} of {len(all_)} beats over 25 ms')
+    assert calm < 0.025
     assert worst < 0.025
     # half and double: a 63 BPM grid against 126 keeps its speed
     match = s.js("""() => { const slow = { ...booth.decks.A, grid: booth.decks.A.grid, beat: 60 / 62 };
@@ -516,7 +563,7 @@ def test_nothing_is_ordered_without_the_price_button(browser, stub, size):
     buy.dblclick()
     page.wait_for_selector('#deck-A .stem-voice', state='attached', timeout=10000)
     assert stub.posts.count('stem_separate') == 1
-    assert s.js('booth.decks.A.player._tracks.map(t => t.name).sort()') == ['instrumental', 'vocal']
+    assert s.js('booth.decks.A.player.names.sort()') == ['instrumental', 'vocal']
     s.close()
 
 
@@ -528,10 +575,24 @@ def test_the_voice_of_one_over_the_music_of_the_other(browser, stub):
     for deck, part in (('A', 'music'), ('B', 'voice')):                 # two taps
         s.tab(deck, 'voice')
         s.press(deck, f'stem-{part}')
-    gains = s.js("""() => ['A', 'B'].map(n => Object.fromEntries(booth.decks[n].player._tracks.map(t => [t.name, t.gain.gain.value])))""")
-    assert gains == [{'vocal': 1, 'instrumental': 0}, {'vocal': 0, 'instrumental': 1}]
+    for deck in 'AB':
+        s.js(LEVELS, deck)
+        s.press(deck, 'play')
+
+    def sides(deck):
+        """(voice, music) heard going into the deck: the loudest 20 ms of the last second."""
+        s.js(f'levels.{deck}.length = 0')
+        s.wait(1.2)
+        got = s.js(f'levels.{deck}')
+        return tuple(max(x[i] for x in got) > 0.01 for i in (0, 1))
+
+    assert sides('A') == (True, False), 'A: the voice alone'
+    assert sides('B') == (False, True), 'B: the music alone'
+    s.press('A', 'play')
     s.load('A', 'City Lights')
-    assert s.js('booth.decks.A.player._tracks.map(t => t.gain.gain.value)') == [1, 1], 'a new song starts with both on'
+    s.js(LEVELS, 'A')
+    s.press('A', 'play')
+    assert sides('A') == (True, True), 'a new song starts with both on'
     assert stub.posts == []
     s.close()
 
@@ -582,6 +643,81 @@ def test_auto_mix_with_both_decks_already_heard(browser, stub):
     s.page.click('#automix')
     s.page.wait_for_function("booth.mix && booth.mix.state === 'on'", timeout=5000)
     assert s.js('booth.decks.B.player.playing && booth.decks.B.player.time') > was - 0.5, 'not started again'
+    s.close()
+
+
+# ── the song script: the swap to stems and the vinyl stop ───────────────────
+
+def speed(s, keep, percent):
+    s.tab('A', 'tempo')
+    if keep:
+        s.press('A', 'keep-pitch')
+    s.tempo('A', percent)
+
+
+@pytest.mark.parametrize('keep', (False, True), ids=('varispeed', 'same-pitch'))
+def test_split_while_it_plays_no_gap_no_jump(browser, stub, keep):
+    s = Booth(browser, stub, 'desktop', tap=True)
+    stub.stems.clear()
+    page = s.page
+    page.evaluate('SongKit.options.pollMs = 100')
+    # a long note hears a gap, clicks hear a jump
+    for title in ('Long Note', 'City Lights'):
+        s.load('A', title)
+        if title == 'Long Note':
+            speed(s, keep, -5)
+        else:
+            s.tempo('A', -5)
+        s.js(LEVELS, 'A')
+        s.press('A', 'play')
+        s.wait(2)
+        s.js('levels.A.length = 0')
+        began = s.js('booth.ctx.currentTime')
+        before = s.js('[booth.ctx.currentTime, booth.decks.A.player.positionAt(booth.ctx.currentTime), booth.decks.A.player.rate]')
+        s.tab('A', 'voice')
+        page.click('#deck-A .buy')
+        page.wait_for_selector('#deck-A .stem-voice', timeout=10000)
+        page.wait_for_function('!booth.decks.A.retire')
+        s.wait(2)
+        after = s.js('[booth.ctx.currentTime, booth.decks.A.player.positionAt(booth.ctx.currentTime)]')
+        assert s.js('booth.decks.A.player.playing && booth.decks.A.player.names.length === 2')
+        jump = (after[1] - before[1]) - (after[0] - before[0]) * before[2]
+        if title == 'Long Note':
+            got = s.js('levels.A')
+            low = min(min(x) for x in got) / 0.3536
+            print(f'\n  swap to stems, {"same pitch" if keep else "varispeed"}: quietest 20 ms {low * 100:.0f} % of the note, '
+                  f'position off by {jump * 1000:.1f} ms')
+            assert len(got) > 100 and low > 0.6, 'no gap'
+        else:
+            heard = [t for t in s.heard()['clicks'][0] if began - 1 <= t <= s.js('booth.ctx.currentTime')]
+            beat = 60 / 126 / 0.95
+            uneven = max(abs(y - x - beat) for x, y in zip(heard, heard[1:]))
+            print(f'  clicks across the swap: {len(heard)}, spacing off by {uneven * 1000:.1f} ms at most, position by {jump * 1000:.1f} ms')
+            assert len(heard) >= 7 and uneven < 0.015, 'no jump'
+        assert abs(jump) < 0.015
+        s.press('A', 'play')
+    s.close()
+
+
+@pytest.mark.parametrize('keep', (False, True), ids=('varispeed', 'same-pitch'))
+def test_vinyl_stop_stops_where_the_record_does(browser, stub, keep):
+    s = Booth(browser, stub)
+    s.load('A', 'Long Note')
+    speed(s, keep, -5)
+    s.press('A', 'play')
+    s.wait(2)
+    at0, place, rate = s.js("""() => { const d = booth.decks.A, t = booth.ctx.currentTime,
+      got = [t, d.player.positionAt(t), d.player.rate]; vinylStop(d); return got; }""")
+    s.page.wait_for_function('!booth.decks.A.player.playing && !booth.decks.A.busy', timeout=5000)
+    stopped = s.js('booth.decks.A.player.time')
+    want = place + rate * (0.06 + 1.2 / 2)          # the braking starts 60 ms on and covers half its length
+    s.wait(0.5)
+    print(f'\n  vinyl stop, {"same pitch" if keep else "varispeed"}: stopped {(stopped - want) * 1000:+.1f} ms from the expected place')
+    assert abs(stopped - want) < 0.03
+    assert s.js('booth.decks.A.player.time') == stopped
+    s.press('A', 'play')
+    s.wait(1)
+    assert stopped < s.js('booth.decks.A.player.time') < stopped + 1.3, 'it goes on from there'
     s.close()
 
 
