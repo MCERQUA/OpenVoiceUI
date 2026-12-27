@@ -115,6 +115,7 @@ suno '{"action":"midi_info","filename":"acme-anthem.mp3"}'
    `pitch` picks the lane.
 4. Sync to `beats` in the cue sheet. Copy finished files into `canvas-pages/_data/`. Never make them again per play.
    Save `filename`, `task_id`, `audio_id` in the game's notes.
+5. A ready rhythm game for any saved song: `[CANVAS:beat-game]`. It orders nothing by itself.
 
 ## Sing-along
 

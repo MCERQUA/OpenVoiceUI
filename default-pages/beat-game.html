@@ -1,0 +1,1287 @@
+<!DOCTYPE html>
+<!-- openvoiceui-version: 1.0.0 -->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Beat Game</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { height:100%; overflow:hidden; }
+  body {
+    font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;
+    background:#05070c; color:#e2e8f0; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none;
+  }
+  :root {
+    /* the app's edge tabs and corner bubbles frame a content column: buttons and text stay inside it */
+    --inset-x:56px; --accent:#3b82f6; --accent-dim:rgba(59,130,246,.35);
+  }
+  #field { position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none; }
+  .screen {
+    position:fixed; inset:0; z-index:5; overflow-y:auto; overscroll-behavior:contain;
+    padding:calc(14px + env(safe-area-inset-top)) var(--inset-x) calc(24px + env(safe-area-inset-bottom));
+    background:radial-gradient(ellipse at 50% 0%, #10203f 0%, #05070c 62%);
+  }
+  .screen.see { background:rgba(3,5,10,.95); }
+  .hidden { display:none !important; }
+  .column { width:100%; max-width:640px; margin:0 auto; display:flex; flex-direction:column; gap:12px; }
+  .middle { min-height:100%; justify-content:center; }
+  h1 { font-size:clamp(1.9rem, 7vw, 3rem); font-weight:800; color:#f0f6ff; text-shadow:0 0 24px var(--accent-dim); }
+  h2 { font-size:1.35rem; font-weight:800; color:#f0f6ff; overflow-wrap:anywhere; line-height:1.25; }
+  p, .hint { font-size:15px; line-height:1.45; color:rgba(226,232,240,.75); }
+  .hint { font-size:13px; }
+  .label { font-size:12px; text-transform:uppercase; letter-spacing:1px; color:rgba(226,232,240,.55); }
+  button {
+    font:inherit; color:#e2e8f0; cursor:pointer; min-height:48px; min-width:48px; padding:10px 16px;
+    border-radius:12px; border:1px solid rgba(148,163,184,.3); background:rgba(10,16,28,.85); font-size:14px; font-weight:700;
+  }
+  button:disabled { opacity:.5; cursor:default; }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline:2px solid #f0f6ff; outline-offset:2px; }
+  button.on { border-color:var(--accent); background:rgba(59,130,246,.25); box-shadow:0 0 14px var(--accent-dim); }
+  button.main { background:var(--accent); border-color:var(--accent); color:#fff; font-size:19px; min-height:60px; border-radius:999px; box-shadow:0 0 30px var(--accent-dim); }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .row > .grow { flex:1 1 0; padding-left:6px; padding-right:6px; white-space:nowrap; }
+  .card { border:1px solid rgba(148,163,184,.16); background:rgba(10,16,28,.6); border-radius:14px; padding:12px; display:flex; flex-direction:column; gap:8px; }
+  input[type=search], select {
+    width:100%; height:48px; border-radius:12px; padding:0 14px; font-size:16px; color:#e2e8f0;
+    background:#0a101c; border:1px solid rgba(148,163,184,.3);
+  }
+  input[type=range] { -webkit-appearance:none; appearance:none; height:44px; background:transparent; flex:1; min-width:0; cursor:pointer; }
+  input[type=range]::-webkit-slider-runnable-track { height:6px; border-radius:3px; background:rgba(148,163,184,.3); }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance:none; width:22px; height:22px; margin-top:-8px; border-radius:50%; background:var(--accent); }
+  #songs { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap:8px; }
+  .track { display:flex; align-items:center; gap:12px; text-align:left; min-height:64px; padding:10px 12px; }
+  .track .art { width:40px; height:40px; border-radius:11px; flex:0 0 auto; background:linear-gradient(135deg, var(--accent), #0ea5e9); display:flex; align-items:center; justify-content:center; }
+  .track svg { width:20px; height:20px; }
+  .track .info { flex:1; min-width:0; }
+  .track .t { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:15px; }
+  .track .s { display:block; font-size:12.5px; font-weight:500; color:rgba(226,232,240,.65); margin-top:3px; }
+  #levels button { flex:1 1 0; min-height:64px; padding:8px 4px; }
+  #levels small { display:block; font-weight:500; font-size:12px; color:rgba(226,232,240,.7); }
+  #pause-btn { position:fixed; z-index:4; top:calc(10px + env(safe-area-inset-top)); left:var(--inset-x); width:48px; padding:0; display:flex; align-items:center; justify-content:center; }
+  #pause-btn svg { width:22px; height:22px; }
+  .big { font-size:clamp(3rem, 15vw, 5rem); font-weight:800; line-height:1; text-align:center; font-variant-numeric:tabular-nums; color:#f0f6ff; }
+  .center { text-align:center; }
+  #stars { display:flex; justify-content:center; gap:10px; }
+  #stars svg { width:56px; height:56px; fill:none; stroke:#64748b; stroke-width:1.6; }
+  #stars svg.got { fill:#fbbf24; stroke:#fde68a; }
+  .stats { display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; text-align:center; }
+  .stats div { border:1px solid rgba(148,163,184,.16); border-radius:12px; padding:10px 4px; }
+  .stats b { display:block; font-size:26px; font-variant-numeric:tabular-nums; }
+  .stats span { font-size:13px; color:rgba(226,232,240,.7); }
+  #tap-pad { min-height:180px; font-size:28px; border-radius:24px; touch-action:none; }
+  #tap-pad.hit { background:rgba(59,130,246,.45); }
+  .delay-val { min-width:80px; text-align:center; font-weight:800; font-variant-numeric:tabular-nums; }
+  #toast {
+    position:fixed; z-index:9; left:50%; bottom:calc(20px + env(safe-area-inset-bottom)); transform:translateX(-50%);
+    max-width:88vw; width:max-content; padding:12px 18px; border-radius:12px; font-size:14px; font-weight:600; text-align:center;
+    background:rgba(10,14,22,.96); border:1px solid rgba(148,163,184,.3); pointer-events:none;
+  }
+</style>
+</head>
+<body>
+
+<canvas id="field" aria-label="Game field" role="img"></canvas>
+<button id="pause-btn" class="hidden" aria-label="Pause"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg></button>
+
+<section class="screen" id="scr-list">
+  <div class="column">
+    <h1>Beat Game</h1>
+    <p>Pick a song. Shapes fall down the lanes: tap a lane when its shape reaches the line.</p>
+    <input type="search" id="search" placeholder="Search songs" autocomplete="off" aria-label="Search songs">
+    <div class="row">
+      <button id="tab-generated" class="grow on">AI songs</button>
+      <button id="tab-library" class="grow">Library</button>
+      <button id="open-timing" style="padding-left:10px;padding-right:10px">Timing</button>
+    </div>
+    <p id="list-note" class="center">Loading your songs</p>
+    <div id="songs"></div>
+  </div>
+</section>
+
+<section class="screen hidden" id="scr-setup">
+  <div class="column">
+    <div class="row"><button id="setup-back">Back to songs</button></div>
+    <h2 id="song-title"></h2>
+    <div class="row" id="levels" role="group" aria-label="Level">
+      <button data-level="easy">Easy<small>3 lanes</small></button>
+      <button data-level="normal">Normal<small>4 lanes, holds</small></button>
+      <button data-level="hard">Hard<small>faster, doubles</small></button>
+    </div>
+    <button class="main" id="start" disabled>Reading the song</button>
+    <p class="hint center" id="key-hint"></p>
+    <p class="hint center" id="source-line"></p>
+    <p class="center" id="best-line"></p>
+    <div class="card">
+      <span class="label">Practice</span>
+      <div class="row">
+        <label for="speed">Speed</label>
+        <input type="range" id="speed" min="60" max="100" step="5" value="100">
+        <span id="speed-val" class="delay-val">100%</span>
+      </div>
+      <label for="repeat" class="hint">Repeat one part</label>
+      <select id="repeat"></select>
+      <p class="hint">The pitch stays the same. Best scores count only for the whole song at full speed.</p>
+    </div>
+    <div class="card" id="extras">
+      <span class="label">Extras</span>
+      <p class="hint" id="extras-note"></p>
+      <button id="buy-stems" class="hidden">Get the separate voice</button>
+      <button id="buy-midi" class="hidden">Get note data</button>
+    </div>
+    <button id="setup-timing">Timing test (for Bluetooth headphones)</button>
+  </div>
+</section>
+
+<section class="screen see hidden" id="scr-pause">
+  <div class="column middle">
+    <h2 class="center">Paused</h2>
+    <button class="main" id="resume">Resume</button>
+    <div class="row">
+      <button class="grow" id="restart">Start again</button>
+      <button class="grow" id="finish">Finish</button>
+      <button class="grow" id="quit">Songs</button>
+    </div>
+    <div class="card">
+      <span class="label">Timing: if you are on the beat but it says late, press plus</span>
+      <div class="row">
+        <button class="delay-less grow" aria-label="Less delay">&minus; 10 ms</button>
+        <span class="delay-val"></span>
+        <button class="delay-more grow" aria-label="More delay">+ 10 ms</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="screen see hidden" id="scr-result">
+  <div class="column middle">
+    <h2 class="center" id="res-title"></h2>
+    <div id="stars" role="img"></div>
+    <div class="big" id="res-score">0</div>
+    <p class="center" id="res-line"></p>
+    <div class="stats">
+      <div><b id="res-perfect">0</b><span>Perfect</span></div>
+      <div><b id="res-good">0</b><span>Good</span></div>
+      <div><b id="res-miss">0</b><span>Missed</span></div>
+    </div>
+    <p class="hint center" id="res-tip"></p>
+    <button class="main" id="again">Play again</button>
+    <div class="row">
+      <button class="grow" id="next-level">Harder level</button>
+      <button class="grow" id="res-songs">Songs</button>
+    </div>
+  </div>
+</section>
+
+<section class="screen hidden" id="scr-timing">
+  <div class="column middle">
+    <h2>Timing test</h2>
+    <p>Headphones and phones play sound a little late. Press Start, then tap the big button in time with the clicks you hear. Listen, do not watch.</p>
+    <button class="main" id="timing-start">Start the clicks</button>
+    <button id="tap-pad">Tap</button>
+    <p class="center" id="timing-note"></p>
+    <div class="card">
+      <span class="label">Fine adjustment</span>
+      <div class="row">
+        <button class="delay-less grow" aria-label="Less delay">&minus; 10 ms</button>
+        <span class="delay-val" id="delay-now"></span>
+        <button class="delay-more grow" aria-label="More delay">+ 10 ms</button>
+      </div>
+    </div>
+    <p class="hint">The delay is kept for this kind of device. Run the test again when you change headphones.</p>
+    <button id="timing-done">Done</button>
+  </div>
+</section>
+
+<div id="toast" class="hidden" role="status"></div>
+<script src="/pages/_shared/song-kit.js"></script>
+
+<script>
+'use strict';
+/* Beat Game: the chart is made here from what is saved for a song (note data, else the cue sheet, else
+   the recording itself), and every hit is judged against the clock of SongKit.Player. */
+
+const $ = id => document.getElementById(id);
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const fmt = s => { s = Math.max(0, s | 0); return `${(s / 60) | 0}:${String(s % 60).padStart(2, '0')}`; };
+
+const LEVELS = {
+  easy:   { lanes: 3, gap: 0.45, perWindow: 6,  holds: false, chords: false, look: 2.2 },
+  normal: { lanes: 4, gap: 0.27, perWindow: 10, holds: true,  chords: false, look: 1.9 },
+  hard:   { lanes: 4, gap: 0.16, perWindow: 18, holds: true,  chords: true,  look: 1.6 },
+};
+const PERFECT = 0.06, GOOD = 0.13;          // seconds either side, as heard
+const LANE_COLORS = ['#22d3ee', '#4ade80', '#fbbf24', '#fb7185'];
+const LANE_NAMES = ['circle', 'diamond', 'square', 'triangle'];
+const MOODS = { intro: [16, 24, 44], verse: [10, 26, 58], build: [40, 30, 16], hook: [58, 16, 34], bridge: [8, 40, 42],
+  solo: [46, 32, 8], instrumental: [10, 36, 36], breakdown: [14, 18, 28], outro: [16, 24, 44] };
+const KIND_BOOST = { hook: 0.2, build: 0.1, solo: 0.1, bridge: -0.05, intro: -0.2, outro: -0.2, breakdown: -0.25 };
+
+/* ═══ CHART: pure functions, no chance, so one song and level always give the same chart ═══ */
+
+function hash(text) {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+
+/* The one place that enforces what a person can play. cands: {t, w (keep first when close), lane (0..3), end?, stem} */
+function tidy(cands, level, duration) {
+  const L = LEVELS[level], kept = [];
+  const order = cands.filter(c => Number.isFinite(c.t) && c.t >= 0.3 && c.t < duration - 0.2)
+    .map(c => ({ t: c.t, w: c.w, end: c.end || 0, stem: c.stem, lane: Math.min(L.lanes - 1, c.lane) }))
+    .sort((a, b) => b.w - a.w || a.t - b.t || a.lane - b.lane);
+  const at = t => { let lo = 0, hi = kept.length; while (lo < hi) { const m = (lo + hi) >> 1; if (kept[m].t < t) lo = m + 1; else hi = m; } return lo; };
+  for (const c of order) {
+    let near = 0, fits = true, together = null;
+    for (let i = at(c.t - L.gap + 1e-6); i < kept.length && kept[i].t < c.t + L.gap - 1e-6; i++) {
+      const k = kept[i];
+      if (L.chords && Math.abs(k.t - c.t) < 0.02 && k.lane !== c.lane && !together) together = k; else fits = false;
+    }
+    if (!fits) continue;
+    for (let i = at(c.t - 2); i < kept.length && kept[i].t <= c.t + 2; i++) near++;
+    if (near >= L.perWindow) continue;
+    if (together) c.t = together.t;
+    kept.splice(at(c.t), 0, c);
+  }
+  // holds: never two at once, never a double beside one, nothing else at all below the hard level
+  const out = [];
+  let holdEnd = -1;
+  for (let i = 0; i < kept.length; i++) {
+    const n = kept[i];
+    const busy = n.t < holdEnd + L.gap - 1e-6;
+    if (busy && out.length && out[out.length - 1].t === n.t) continue;
+    if (busy && (!L.chords || holdEnd >= 0 && out.some(o => o.end && o.lane === n.lane && o.end + L.gap > n.t))) continue;
+    let end = 0;
+    const doubled = (kept[i + 1] && kept[i + 1].t === n.t) || (kept[i - 1] && kept[i - 1].t === n.t);
+    if (L.holds && n.end && !busy && !doubled) {
+      end = Math.min(n.end, n.t + 4, duration - 0.2);
+      for (let j = i + 1; j < kept.length && kept[j].t < end + L.gap; j++) {
+        if (!L.chords || kept[j].lane === n.lane) { end = Math.min(end, kept[j].t - L.gap); break; }
+      }
+      if (end - n.t < 0.45) end = 0; else holdEnd = end;
+    }
+    out.push({ t: +n.t.toFixed(4), lane: n.lane, end: +end.toFixed(4), stem: n.stem });
+  }
+  return out;
+}
+
+/* the same lane three times running is dull when the lane carries no meaning of its own */
+function unstick(notes, level) {
+  const lanes = LEVELS[level].lanes;
+  for (let i = 2; i < notes.length; i++) {
+    const n = notes[i];
+    if (n.lane === notes[i - 1].lane && n.lane === notes[i - 2].lane && !n.end && notes[i - 1].t !== n.t) {
+      const lane = (n.lane + 1 + (i % (lanes - 1))) % lanes;
+      if (!notes.some(o => o !== n && o.lane === lane && o.t <= n.t + LEVELS[level].gap && Math.max(o.end, o.t) >= n.t - LEVELS[level].gap)) n.lane = lane;
+    }
+  }
+  return notes;
+}
+
+const DRUM_NAME = /drum|percussion|kick|snare|hat|cymbal|tom/i;
+function drumNote(pitch) {
+  if (pitch === 35 || pitch === 36) return { lane: 0, w: 3 };
+  if (pitch >= 37 && pitch <= 40) return { lane: 1, w: 2.8 };
+  if ([42, 44, 46].includes(pitch)) return { lane: 2, w: 1 };
+  if (pitch >= 41 && pitch <= 59) return { lane: 3, w: 2.2 };
+  return { lane: 2, w: 1 };
+}
+
+/* strong places of the song weigh more, so the easy level lands on them */
+function beatBonus(sheet, t) {
+  const beats = (sheet && sheet.beats) || [];
+  const i = SongKit.beatAt(sheet, t + 0.06);
+  if (i < 0 || Math.abs(beats[i] - t) > 0.06) return 0;
+  return (((i - (sheet.downbeat || 0)) % 4) + 4) % 4 === 0 ? 1.5 : 1;
+}
+
+function midiCands(instruments, sheet) {
+  const drums = [], tune = [];
+  const good = n => n && Number.isFinite(+n.start) && Number.isFinite(+n.pitch) && +n.start >= 0;
+  for (const ins of instruments) {
+    const name = String(ins.name || ''), isDrums = DRUM_NAME.test(name);
+    for (const n of (ins.notes || []).filter(good)) {
+      const t = +n.start, v = Number(n.velocity) || 0.5, long = (+n.end || t) - t;
+      if (isDrums) { const d = drumNote(+n.pitch); drums.push({ t, lane: d.lane, w: d.w + v * 0.9 + beatBonus(sheet, t), stem: 'drums' }); }
+      else tune.push({ t, pitch: +n.pitch, w: 1 + v + Math.min(long, 2) * 0.3 + beatBonus(sheet, t), long,
+        end: long >= 0.5 ? t + long : 0, stem: /vocal|voice/i.test(name) ? 'vocal' : 'instrumental' });
+    }
+  }
+  const pitches = tune.map(n => n.pitch).sort((a, b) => a - b);
+  for (const n of tune) n.lane = Math.min(3, Math.floor(pitches.indexOf(n.pitch) / Math.max(1, pitches.length) * 4));
+  if (drums.length < 16) return { cands: drums.concat(tune), used: drums.length ? (tune.length ? 'drums and melody' : 'drums') : 'melody', tune: true };
+  const times = drums.map(n => n.t).sort((a, b) => a - b);
+  let j = 0, filled = false;
+  const extra = [];
+  for (const n of tune.sort((a, b) => a.t - b.t)) {
+    while (j + 1 < times.length && times[j + 1] <= n.t) j++;
+    const gap = Math.min(Math.abs(n.t - times[j]), j + 1 < times.length ? Math.abs(times[j + 1] - n.t) : Infinity);
+    if (gap > 2) { extra.push({ ...n, w: n.w * 0.8 }); filled = true; }
+    else if (n.long >= 1) { extra.push({ ...n, w: 4.5 }); filled = true; }       // a long sung or played note: a hold
+  }
+  return { cands: drums.concat(extra), used: filled ? 'drums and melody' : 'drums', tune: false };
+}
+
+function cueCands(sheet, level, duration, seed) {
+  const beats = sheet.beats || [], energy = sheet.energy || [], down = sheet.downbeat || 0;
+  const L = LEVELS[level], lanes = L.lanes, out = [];
+  const patterns = lanes === 3
+    ? [[0, 1, 2, 1], [2, 1, 0, 1], [0, 2, 1, 2], [1, 0, 1, 2], [0, 0, 2, 2]]
+    : [[0, 1, 2, 3], [3, 2, 1, 0], [0, 2, 1, 3], [1, 2, 1, 2], [0, 0, 3, 3], [1, 3, 0, 2]];
+  const loud = (t0, t1) => {
+    const part = energy.slice(Math.max(0, Math.floor(t0 * 2)), Math.max(1, Math.ceil(t1 * 2)));
+    return part.length ? part.reduce((a, b) => a + b, 0) / part.length / 100 : 0.55;
+  };
+  let lastSection = null, holdUntil = -1;
+  for (let i = 0; i < beats.length; i++) {
+    const t = beats[i], next = i + 1 < beats.length ? beats[i + 1] : t + (i ? t - beats[i - 1] : 0.5);
+    const pos = (((i - down) % 4) + 4) % 4, bar = Math.floor((i - down) / 4);
+    const barStart = beats[Math.max(0, i - pos)], barEnd = beats[Math.min(beats.length - 1, i - pos + 4)];
+    const section = SongKit.sectionAt(sheet, barStart + 0.05) || SongKit.sectionAt(sheet, t);
+    const kind = (section && section.kind) || '';
+    const heat = loud(barStart, Math.max(barEnd, barStart + 1)) + (KIND_BOOST[kind] || 0);
+    const tier = heat < 0.4 ? 0 : heat < 0.72 ? 1 : 2;
+    const pattern = patterns[hash(`${seed}|${kind}|${tier}|${((bar % 4) + 4) % 4 > 1}`) % patterns.length];
+    const onBeat = level === 'easy' ? (tier === 0 ? pos === 0 : tier === 1 ? pos % 2 === 0 : true)
+      : level === 'normal' ? (tier === 0 ? pos % 2 === 0 : true) : true;
+    const offBeat = level === 'normal' ? tier === 2 && pos % 2 === 1
+      : level === 'hard' ? tier === 2 || tier === 1 && pos % 2 === 1 : false;
+    const weight = pos === 0 ? 3 : pos === 2 ? 2.5 : 2;
+    const newSection = pos === 0 && section && section !== lastSection;
+    if (pos === 0 && section) lastSection = section;
+    let end = 0;
+    if (L.holds && pos === 0 && onBeat && i + 2 < beats.length && (newSection || ((bar % 4) + 4) % 4 === 3)) {
+      end = beats[i + 2] - 0.1;
+      if (level === 'normal') holdUntil = end;
+    }
+    if (onBeat && (end || t >= holdUntil + L.gap)) {
+      out.push({ t, lane: pattern[pos], w: end ? 4 : weight, end, stem: 'vocal' });
+      if (level === 'hard' && tier === 2 && pos === 0 && !end && bar % 2 === 0)
+        out.push({ t, lane: (pattern[pos] + 2) % 4, w: 1.6, stem: 'vocal' });
+    }
+    const half = (t + next) / 2;
+    if (offBeat && half >= holdUntil + L.gap)
+      out.push({ t: half, lane: (pattern[pos] + 1 + (bar & 1)) % lanes, w: 1, stem: 'instrumental' });
+  }
+  for (const hit of sheet.hits || []) {
+    const i = SongKit.beatAt(sheet, hit + 0.15);
+    const t = i >= 0 && Math.abs(beats[i] - hit) <= 0.15 ? beats[i] : hit;
+    if (t > duration) continue;
+    const lane = hash(`${seed}|hit|${Math.round(t * 2)}`) % lanes;
+    out.push({ t, lane, w: 5, stem: 'instrumental' });
+    if (L.chords) out.push({ t, lane: (lane + 2) % 4, w: 4.9, stem: 'instrumental' });
+  }
+  return out;
+}
+
+/* Onsets of a recording with no saved data: where the spectrum suddenly grows. */
+function fft(re, im) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { let x = re[i]; re[i] = re[j]; re[j] = x; x = im[i]; im[i] = im[j]; im[j] = x; }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const step = -2 * Math.PI / len, cs = Math.cos(step), sn = Math.sin(step);
+    for (let i = 0; i < n; i += len) {
+      for (let k = 0, wr = 1, wi = 0; k < len / 2; k++) {
+        const a = i + k, b = a + len / 2, xr = re[b] * wr - im[b] * wi, xi = re[b] * wi + im[b] * wr;
+        re[b] = re[a] - xr; im[b] = im[a] - xi; re[a] += xr; im[a] += xi;
+        const t = wr * cs - wi * sn; wi = wr * sn + wi * cs; wr = t;
+      }
+    }
+  }
+}
+
+async function findOnsets(buffer) {
+  const rate = buffer.sampleRate, len = buffer.length, size = 1024, hop = 512;
+  const mono = new Float32Array(len);
+  for (let c = 0; c < buffer.numberOfChannels; c++) {
+    const data = buffer.getChannelData(c);
+    for (let i = 0; i < len; i++) mono[i] += data[i] / buffer.numberOfChannels;
+  }
+  const frames = Math.max(0, Math.floor((len - size) / hop));
+  const flux = new Float32Array(frames), centre = new Float32Array(frames), level = new Float32Array(frames);
+  const hann = Float32Array.from({ length: size }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / size));
+  const re = new Float32Array(size), im = new Float32Array(size), before = new Float32Array(size / 2);
+  for (let f = 0; f < frames; f++) {
+    let power = 0;
+    for (let i = 0; i < size; i++) { const x = mono[f * hop + i]; re[i] = x * hann[i]; im[i] = 0; power += x * x; }
+    level[f] = Math.sqrt(power / size);
+    fft(re, im);
+    let sum = 0, moment = 0, total = 1e-9;
+    for (let k = 1; k < size / 2; k++) {
+      const mag = Math.log1p(10 * Math.hypot(re[k], im[k]));
+      const rise = mag - before[k];
+      if (rise > 0) { sum += rise; moment += rise * k; total += rise; }
+      before[k] = mag;
+    }
+    flux[f] = sum; centre[f] = moment / total;
+    if (f % 1500 === 1499) await new Promise(r => setTimeout(r, 0));
+  }
+  const top = flux.reduce((a, b) => Math.max(a, b), 0);
+  const span = Math.round(0.4 * rate / hop), peak = Math.max(2, Math.round(0.05 * rate / hop)), found = [];
+  for (let f = 0; f < frames; f++) {
+    if (flux[f] < top * 0.08 || level[f] < 0.004 && (level[f + 1] || 0) < 0.004) continue;
+    let max = true;
+    for (let k = Math.max(0, f - peak); k <= Math.min(frames - 1, f + peak); k++) if (flux[k] > flux[f] || flux[k] === flux[f] && k < f) { max = false; break; }
+    if (!max) continue;
+    let mean = 0, count = 0;
+    for (let k = Math.max(0, f - span); k <= Math.min(frames - 1, f + span); k++) { mean += flux[k]; count++; }
+    if (flux[f] < mean / count * 1.5) continue;
+    // to the sample: where the sound first reaches a third of the loudest point around this frame
+    const from = Math.max(0, f * hop), to = Math.min(len, f * hop + size + hop);
+    let loudest = 0;
+    for (let i = from; i < to; i++) loudest = Math.max(loudest, Math.abs(mono[i]));
+    let start = from;
+    while (start < to && Math.abs(mono[start]) < loudest * 0.33) start++;
+    // sustained: how long the sound stays near its own loudness
+    let hold = f + 3;
+    while (hold < frames && level[hold] > level[Math.min(frames - 1, f + 3)] * 0.6 && flux[hold] < flux[f] * 0.5) hold++;
+    const held = level[Math.min(frames - 1, f + 3)] > 0.02 ? (hold - f) * hop / rate : 0;
+    found.push({ t: start / rate, strength: flux[f] / top, centre: centre[f], held });
+  }
+  return found;
+}
+
+function onsetCands(onsets) {
+  const sorted = onsets.map(o => o.centre).sort((a, b) => a - b);
+  return onsets.map(o => ({ t: o.t, w: 1 + o.strength * 3, lane: Math.min(3, Math.floor(sorted.indexOf(o.centre) / Math.max(1, sorted.length) * 4)),
+    end: o.held >= 0.6 ? o.t + o.held - 0.1 : 0, stem: 'vocal' }));
+}
+
+/* data: {name, duration, midi: [instruments] | null, sheet | null, onsets: async () => [...]}. Best source first. */
+async function makeChart(data, level) {
+  const enough = notes => notes.length >= 8;
+  const chart = (source, text, notes) => ({ level, lanes: LEVELS[level].lanes, source, text, notes });
+  if (data.midi) {
+    const m = midiCands(data.midi, data.sheet);
+    let notes = tidy(m.cands, level, data.duration);
+    if (m.tune) notes = unstick(notes, level);
+    // note data that covers only a corner of the song is not a chart of it
+    if (enough(notes) && notes[notes.length - 1].t - notes[0].t > data.duration * 0.4)
+      return chart('midi', `Made from this song's saved note data (${m.used}).`, notes);
+  }
+  if (data.sheet && (data.sheet.beats || []).length >= 8) {
+    const notes = tidy(cueCands(data.sheet, level, data.duration, data.name), level, data.duration);
+    if (enough(notes)) return chart('cue', "Made from this song's saved beat map: beats, hits, sections and loudness.", notes);
+  }
+  const notes = unstick(tidy(onsetCands(await data.onsets()), level, data.duration), level);
+  return chart('audio', 'No saved notes or beat map for this song, so the chart was made by listening to the recording.', notes);
+}
+
+/* ═══ WHAT IS KEPT: on the server (pages keep nothing in the browser), one file per kind of device ═══ */
+
+function deviceKey() {
+  const ua = navigator.userAgent;
+  const os = (ua.match(/iPhone|iPad|Android|Macintosh|Windows|Linux/) || ['other'])[0];
+  const browserName = (ua.match(/Firefox|Edg|SamsungBrowser|Chrome|Safari/) || ['other'])[0];
+  const side = [screen.width, screen.height].sort((a, b) => a - b).join('x');
+  return hash(`${os}|${browserName}|${side}|${navigator.maxTouchPoints || 0}`).toString(16);
+}
+const keptPath = `/api/canvas/data/beatgame/device-${deviceKey()}.json`;
+const kept = { offset: 0, level: 'easy', scores: {}, tested: false };
+let saveTimer = null;
+async function loadKept() {
+  try {
+    const r = await fetch(keptPath, { cache: 'no-store', credentials: 'same-origin' });
+    const d = r.ok ? await r.json() : null;
+    if (!d) return;
+    if (Number.isFinite(d.offset)) kept.offset = clamp(d.offset, -0.2, 0.5);
+    if (LEVELS[d.level]) kept.level = d.level;
+    if (d.scores && typeof d.scores === 'object') kept.scores = d.scores;
+    kept.tested = !!d.tested;
+  } catch (e) { /* defaults */ }
+}
+function saveKept() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => fetch(keptPath, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin', body: JSON.stringify(kept) }).catch(() => {}), 300);
+}
+
+/* ═══ SCREENS AND SONGS ═══ */
+
+const app = { screen: 'list', tracks: [], tab: 'generated', search: '', song: null, loadNo: 0 };
+let context = null, player = null, game = null;
+const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+let toastTimer = null;
+function toast(text) {
+  const t = $('toast');
+  t.textContent = text; t.classList.remove('hidden');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add('hidden'), 4000);
+}
+
+function show(screen) {
+  app.screen = screen;
+  for (const name of ['list', 'setup', 'pause', 'result', 'timing']) $(`scr-${name}`).classList.toggle('hidden', name !== screen);
+  $('pause-btn').classList.toggle('hidden', screen !== 'play');
+  if (screen === 'list' || screen === 'setup' || screen === 'timing') { game = null; drawIdle(); }
+}
+
+/* only one thing makes music: the app's own player is told to stop, as the sing-along page does */
+const quietTheApp = () => fetch('/api/music?action=stop').catch(() => {});
+
+function audio() {
+  if (!context) {
+    context = new (window.AudioContext || window.webkitAudioContext)();
+    player = new SongKit.Player({ context });
+    player.onended = () => { if (game && !game.done) finish(true); };
+    context.onstatechange = () => { if (context.state !== 'running' && app.screen === 'play') pause(); };
+  }
+  if (context.state === 'suspended') context.resume().catch(() => {});
+  return context;
+}
+
+async function loadTracks() {
+  const out = [];
+  let signedOut = false, failed = false;
+  try {
+    const r = await fetch('/api/suno?action=list', { credentials: 'same-origin' });
+    signedOut = r.status === 401 || r.status === 403;
+    const d = await r.json();
+    (d.songs || []).forEach(s => out.push({ ...s, playlist: 'generated' }));
+  } catch (e) { failed = true; }
+  try {
+    const r = await fetch('/api/music?action=list&playlist=library', { credentials: 'same-origin' });
+    const d = await r.json();
+    (d.tracks || d.files || []).forEach(s => out.push({ filename: s.filename, title: s.title || s.name, playlist: 'library',
+      url: (s.url_prefix || '/music/') + encodeURIComponent(s.filename), duration_seconds: s.duration_seconds || 0 }));
+  } catch (e) { /* the made songs still show */ }
+  app.tracks = out;
+  app.listNote = signedOut ? 'Sign in to the app to see your songs, then open this page again.'
+    : failed ? 'Your songs could not be loaded. Check the connection and open this page again.' : '';
+  renderTracks();
+}
+
+function renderTracks() {
+  const list = $('songs');
+  list.textContent = '';
+  for (const tab of ['generated', 'library']) $(`tab-${tab}`).classList.toggle('on', app.tab === tab);
+  const q = app.search.trim().toLowerCase();
+  const shown = app.tracks.filter(t => t.playlist === app.tab && (!q || (t.title || t.filename).toLowerCase().includes(q)));
+  for (const track of shown) {
+    const row = document.createElement('button');
+    row.className = 'track';
+    row.innerHTML = '<span class="art"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></span><span class="info"><span class="t"></span><span class="s"></span></span>';
+    row.querySelector('.t').textContent = track.title || track.filename;
+    const best = Object.keys(LEVELS).filter(l => kept.scores[`${track.filename}|${l}`])
+      .map(l => `${l} ${kept.scores[`${track.filename}|${l}`].stars} of 3 stars`);
+    row.querySelector('.s').textContent = [track.duration_seconds ? fmt(track.duration_seconds) : '', ...best].filter(Boolean).join(' · ');
+    row.onclick = () => openSong(track);
+    list.appendChild(row);
+  }
+  const note = app.listNote || (shown.length ? '' : q ? 'No songs match your search.'
+    : app.tab === 'generated' ? 'No songs here yet. Ask your assistant to make one, then come back.' : 'No songs in the library yet.');
+  $('list-note').textContent = note;
+  $('list-note').classList.toggle('hidden', !note);
+}
+
+const stemUrls = stems => stems && Object.fromEntries(
+  (stems.instrumental ? ['vocal', 'instrumental'] : Object.keys(stems)).filter(n => stems[n]).map(n => [n, stems[n]]));
+
+async function loadAudio(song) {
+  const urls = song.kit && song.kit.has('stems') ? stemUrls(song.kit.stems) : null;
+  if (urls) {
+    const res = await player.load(urls);
+    if (res.stale) return false;
+    if (!res.failed.length) { song.stems = res.loaded; return true; }
+    toast('The separate parts did not load. Playing the full song.');
+  }
+  const res = await player.load({ mix: song.track.url });
+  if (res.stale) return false;
+  if (!res.loaded.length) throw new Error('This song could not be played. The file may be damaged.');
+  song.stems = [];
+  return true;
+}
+
+async function loadMidi(kit) {
+  const files = (kit && kit.midi) || [];
+  const instruments = [];
+  for (const f of files) {
+    try {
+      const r = await fetch(f.url, { credentials: 'same-origin' });
+      const d = r.ok ? await r.json() : null;
+      for (const ins of (d && d.instruments) || []) if (ins && Array.isArray(ins.notes)) instruments.push(ins);
+    } catch (e) { /* the next source takes over */ }
+  }
+  return instruments.length ? instruments : null;
+}
+
+async function openSong(track) {
+  audio();
+  quietTheApp();
+  const no = ++app.loadNo;
+  const song = app.song = { track, kit: null, stems: [], charts: {}, data: null, error: '' };
+  player.unload();
+  $('song-title').textContent = track.title || track.filename;
+  $('speed').value = 100; $('speed-val').textContent = '100%';
+  $('repeat').textContent = ''; $('repeat').add(new Option('Whole song', ''));
+  show('setup');
+  renderSetup();
+  try {
+    if (track.playlist === 'generated') song.kit = await SongKit.load(track.filename);
+    if (no !== app.loadNo) return;
+    if (!await loadAudio(song) || no !== app.loadNo) return;
+    const sheet = (song.kit && song.kit.cue) || null;
+    let onsets = null;
+    song.data = { name: track.filename, duration: player.duration, sheet, midi: await loadMidi(song.kit),
+      onsets: () => onsets || (onsets = fetch(track.url, { credentials: 'same-origin' })
+        .then(r => r.arrayBuffer()).then(b => context.decodeAudioData(b)).then(findOnsets)) };
+    if (no !== app.loadNo) return;
+    fillRepeat(song);
+    await chartFor(kept.level);
+  } catch (e) {
+    if (no !== app.loadNo) return;
+    song.error = /could not be played/.test(e.message) ? e.message : 'This song could not be read.';
+  }
+  if (no === app.loadNo) renderSetup();
+}
+
+async function chartFor(level) {
+  const song = app.song;
+  if (!song.charts[level]) song.charts[level] = await makeChart(song.data, level);
+  return song.charts[level];
+}
+
+function fillRepeat(song) {
+  const select = $('repeat'), sheet = song.data.sheet;
+  let parts = ((sheet && sheet.sections) || []).map(s => ({ a: s.t0, b: Math.min(s.t1, player.duration - 0.05), name: s.kind || 'part' }));
+  if (!parts.length) {
+    const count = Math.max(1, Math.round(player.duration / 25));
+    if (count > 1) parts = Array.from({ length: count }, (_, i) => ({ a: i * player.duration / count,
+      b: Math.min((i + 1) * player.duration / count, player.duration - 0.05), name: `part ${i + 1}` }));
+  }
+  for (const p of parts) if (p.b - p.a > 3) select.add(new Option(`${p.name} (${fmt(p.a)} to ${fmt(p.b)})`, `${p.a},${p.b}`));
+}
+
+function renderSetup() {
+  const song = app.song;
+  if (!song) return;
+  for (const b of $('levels').children) b.classList.toggle('on', b.dataset.level === kept.level);
+  const chart = song.charts[kept.level], start = $('start');
+  const playable = chart && chart.notes.length >= 8;
+  start.disabled = !playable || !!song.busy;
+  start.textContent = song.error ? 'Cannot play this song' : !chart ? 'Reading the song' : playable ? 'Play' : 'No rhythm found';
+  $('source-line').textContent = song.error || (!chart ? '' : playable ? `${chart.text} ${chart.notes.length} notes.`
+    : 'No clear beat could be found in this recording, so there is nothing to tap. Try another song.');
+  $('key-hint').textContent = matchMedia('(pointer: fine)').matches
+    ? (LEVELS[kept.level].lanes === 3 ? 'Keys: D F J, or the arrow keys.' : 'Keys: D F J K, or the arrow keys.')
+    : 'Use both thumbs. Tap anywhere in a lane.';
+  const best = kept.scores[`${song.track.filename}|${kept.level}`];
+  $('best-line').textContent = best ? `Your best here: ${best.score} points, ${best.accuracy}%, ${best.stars} of 3 stars` : '';
+  renderExtras();
+}
+
+function renderExtras() {
+  const song = app.song, kit = song && song.kit;
+  const stems = $('buy-stems'), midi = $('buy-midi');
+  $('extras').classList.toggle('hidden', !(kit && kit.ok));
+  if (!kit || !kit.ok) return;
+  const haveStems = kit.has('stems');
+  const stemPrice = !haveStems && kit.price('stems');
+  stems.classList.toggle('hidden', !stemPrice);
+  if (stemPrice) {
+    stems.disabled = kit.buying('stems');
+    stems.textContent = kit.buying('stems') ? 'Separating the voice, about a minute' : `Get the separate voice: ${stemPrice.label}`;
+  }
+  const midiPrice = haveStems && !kit.has('midi') && kit.price('midi');
+  midi.classList.toggle('hidden', !midiPrice);
+  if (midiPrice) {
+    midi.disabled = kit.buying('midi');
+    midi.textContent = kit.buying('midi') ? 'Getting the note data' : `Get note data for a closer chart: ${midiPrice.label}`;
+  }
+  $('extras-note').textContent = haveStems ? 'This song has separate parts: miss a note and a part drops out for a moment.'
+    : 'Optional. With separate parts, a missed note makes the voice drop out for a moment. The game works without it.';
+}
+
+async function buy(part, event) {
+  const song = app.song;
+  if (!song || !song.kit || song.kit.buying(part)) return;
+  const order = song.kit.buy(part, event);
+  renderExtras();
+  try {
+    const fresh = await order;
+    if (app.song !== song) return;
+    song.fresh = fresh;
+    if (app.screen === 'setup') await useFresh();
+  } catch (e) {
+    if (app.song !== song) return;
+    toast(e.message);
+    renderExtras();
+  }
+}
+/* a finished order is taken in on the song screen, never under a running game */
+async function useFresh() {
+  const song = app.song;
+  if (!song || !song.fresh) return;
+  song.kit = song.fresh; song.fresh = null;
+  song.busy = true;
+  renderSetup();
+  try {
+    if (song.kit.has('stems') && !song.stems.length && !await loadAudio(song)) return;
+    song.data.midi = await loadMidi(song.kit);
+    song.charts = {};
+    await chartFor(kept.level);
+  } catch (e) { toast(e.message); }
+  song.busy = false;
+  if (app.song === song) renderSetup();
+}
+
+/* ═══ PLAY ═══ */
+
+let starting = false;                          // a double click must not start the song twice
+async function startGame() {
+  if (starting) return;
+  starting = true;
+  try { await begin(); } finally { starting = false; }
+}
+async function begin() {
+  const song = app.song;
+  if (!song || !song.data || song.busy) return;
+  audio();
+  quietTheApp();
+  const chart = await chartFor(kept.level);
+  const rate = +$('speed').value / 100;
+  const loop = $('repeat').value ? (([a, b]) => ({ a, b }))($('repeat').value.split(',').map(Number)) : null;
+  player.pause();
+  player.setLoop(null);
+  for (const name of song.stems.length ? song.stems : ['mix']) player.setVolume(name, 1);
+  if (player.rate !== rate) {
+    $('start').disabled = true; $('start').textContent = 'Preparing the slower speed';
+    await player.setRate(rate, { keepPitch: true });
+    $('start').disabled = false; $('start').textContent = 'Play';
+    if (app.song !== song || app.screen === 'list') return;
+  }
+  player.setLoop(loop);
+  player.seek(loop ? loop.a : 0);
+  game = {
+    chart, rate, loop, sheet: song.data.sheet, stems: song.stems,
+    base: loop ? chart.notes.filter(n => n.t >= loop.a && n.t < loop.b - 0.05) : chart.notes,
+    notes: [], passes: 0, pass: 0, raw: player.time, first: 0, done: false,
+    score: 0, combo: 0, maxCombo: 0, perfect: 0, good: 0, miss: 0, stray: 0, early: 0, late: 0,
+    held: new Map(), lit: [0, 0, 0, 0], pops: [], word: '', wordAt: 0, shake: 0, flash: 0, duck: null, log: [],
+    best: song.track.filename, lastEnd: 0, mood: MOODS.verse.slice(),
+  };
+  extend(game.loop ? loop.a + 8 : Infinity);
+  game.lastEnd = game.base.length ? Math.max(...game.base.map(n => Math.max(n.t, n.end))) : 0;
+  game.first = 0;
+  layout();
+  show('play');
+  go(player.time);
+}
+
+/* make the notes of the next rounds of a repeated part */
+function extend(until) {
+  const g = game, len = g.loop ? g.loop.b - g.loop.a : 0;
+  while (!g.passes || g.loop && g.loop.a + g.passes * len < until && g.base.length) {
+    for (const n of g.base) g.notes.push({ t: n.t + g.passes * len, end: n.end ? Math.min(n.end, g.loop ? g.loop.b - 0.05 : n.end) + g.passes * len : 0,
+      lane: n.lane, stem: n.stem, state: 0 });
+    g.passes++;
+  }
+}
+
+/* song time that only grows: a repeated part counts on where it left off */
+function clockNow() {
+  const g = game, t = player.time;
+  if (g.loop) {
+    const len = g.loop.b - g.loop.a;
+    if (t < g.raw - len / 2) g.pass++;
+    g.raw = t;
+    const u = t + g.pass * len;
+    extend(u + 8);
+    return u;
+  }
+  g.raw = t;
+  return t;
+}
+/* seconds from a note to a moment, as the player hears it */
+const lateness = (n, u) => (u - n) / game.rate - kept.offset;
+
+const countPeriod = () => clamp(60 / ((game.sheet && game.sheet.bpm) || 120) / game.rate, 0.4, 0.8);
+
+/* start or resume with three clicks on the beat; the player's own start delay holds the song back exactly that long */
+function go(position) {
+  const g = game, period = countPeriod();
+  player.seek(position);
+  g.period = period;
+  g.from = position;
+  const start = context.currentTime + 0.05;
+  g.clicks = [0, 1, 2].map(k => click(start + k * period, k === 0 ? 1320 : 880));
+  const lead = player._lead;            // the constructor's `lead`, lengthened for this one start
+  player._lead = 0.05 + 3 * period;
+  player.play();
+  player._lead = lead;
+  g.raw = player.time;
+  show('play');
+}
+
+function click(when, pitch) {
+  const osc = context.createOscillator(), gain = context.createGain();
+  osc.frequency.value = pitch;
+  gain.gain.setValueAtTime(0.25, when);
+  gain.gain.exponentialRampToValueAtTime(0.001, when + 0.07);
+  osc.connect(gain); gain.connect(context.destination);
+  osc.start(when); osc.stop(when + 0.08);
+  return osc;
+}
+
+function pause() {
+  if (app.screen !== 'play' || !game) return;
+  for (const n of game.held.values()) { n.state = 2; n.broken = true; }      // a pause is not the player's miss
+  game.held.clear();
+  player.pause();
+  for (const c of game.clicks) { try { c.stop(); } catch (e) { /* already over */ } }
+  unduck();
+  show('pause');
+  renderDelay();
+}
+
+function resume() {
+  if (!game || app.screen !== 'pause') return;
+  audio(); quietTheApp();
+  let position = player.time;
+  const i = game.sheet ? SongKit.beatAt(game.sheet, position) : -1;
+  if (i >= 0 && position - game.sheet.beats[i] < 2) position = game.sheet.beats[i];      // back onto the beat
+  if (game.loop) position = Math.max(game.loop.a, position);
+  go(position);
+}
+
+function duck(stem) {
+  const g = game;
+  if (!g.stems.length || g.duck) return;
+  const name = g.stems.includes(stem) ? stem : stem === 'drums' && g.stems.includes('instrumental') ? 'instrumental'
+    : g.stems.includes('vocal') ? 'vocal' : g.stems[0];
+  player.setVolume(name, 0.1);
+  g.duck = { name, until: context.currentTime + 0.5 };
+}
+function unduck() {
+  if (game && game.duck) { player.setVolume(game.duck.name, 1); game.duck = null; }
+}
+
+function verdict(kind, note) {
+  const g = game;
+  g[kind]++;
+  g.word = kind.toUpperCase(); g.wordAt = performance.now();
+  if (kind === 'miss') { g.combo = 0; duck(note.stem); return; }
+  g.combo++;
+  g.maxCombo = Math.max(g.maxCombo, g.combo);
+  g.score += (kind === 'perfect' ? 100 : 60) * (1 + Math.min(3, Math.floor(g.combo / 10)));
+  if (g.duck) unduck();
+}
+
+function press(lane, stamp) {
+  const g = game;
+  if (!g || app.screen !== 'play' || lane >= g.chart.lanes) return;
+  const age = clamp((performance.now() - stamp) / 1000 || 0, 0, 0.1);    // the tap happened before this code ran
+  const u = clockNow() - age * g.rate;
+  g.lit[lane] = 1;
+  let found = null, off = 0;
+  for (let i = g.first; i < g.notes.length; i++) {
+    const n = g.notes[i], d = lateness(n.t, u);
+    if (d < -GOOD) break;
+    if (n.state === 0 && n.lane === lane && Math.abs(d) <= GOOD && (!found || Math.abs(d) < Math.abs(off))) { found = n; off = d; }
+  }
+  if (!found) { if (u >= g.from) { g.combo = 0; g.stray++; } return; }
+  const kind = Math.abs(off) <= PERFECT ? 'perfect' : 'good';
+  if (kind === 'good') g[off < 0 ? 'early' : 'late']++;
+  g.log.push({ t: found.t, off, kind });
+  found.state = found.end ? 1 : 2;
+  if (found.end) g.held.set(lane, found);
+  verdict(kind, found);
+  burst(lane, kind);
+}
+
+function release(lane) {
+  const g = game;
+  if (!g || app.screen !== 'play') return;
+  const n = g.held.get(lane);
+  if (!n) return;
+  g.held.delete(lane);
+  finishHold(n, -lateness(n.end, clockNow()) <= 0.18);
+}
+function finishHold(n, full) {
+  n.state = 2;
+  n.broken = !full;
+  verdict(full ? 'perfect' : 'miss', n);
+}
+
+function judge(u) {
+  const g = game;
+  for (let i = g.first; i < g.notes.length; i++) {
+    const n = g.notes[i];
+    if (lateness(n.t, u) <= GOOD) break;
+    if (n.state === 0) {
+      n.state = 2; n.missed = true;
+      g.log.push({ t: n.t, off: null, kind: 'miss' });
+      verdict('miss', n);
+      if (n.end) g.miss++;            // the held part counts as missed as well
+    }
+  }
+  for (const [lane, n] of g.held) if (lateness(n.end, u) >= 0) { g.held.delete(lane); finishHold(n, true); burst(lane, 'perfect'); }
+  while (g.first < g.notes.length && g.notes[g.first].state === 2 && lateness(Math.max(g.notes[g.first].t, g.notes[g.first].end), u) > 1) g.first++;
+  if (g.duck && context.currentTime > g.duck.until) unduck();
+  if (!g.loop && lateness(g.lastEnd, u) > 4) finish(true);
+}
+
+function accuracy(g) {
+  const all = g.perfect + g.good + g.miss;
+  return all ? Math.round((g.perfect + 0.6 * g.good) / all * 100) : 0;
+}
+
+function finish(whole) {
+  const g = game, song = app.song;
+  if (!g || g.done) return;
+  g.done = true;
+  player.pause();
+  unduck();
+  const acc = accuracy(g), stars = acc >= 92 ? 3 : acc >= 78 ? 2 : acc >= 55 ? 1 : 0;
+  const counts = whole && !g.loop && g.rate === 1;
+  const key = `${g.best}|${g.chart.level}`, old = kept.scores[key];
+  const record = counts && g.score > 0 && (!old || g.score > old.score);
+  if (record) { kept.scores[key] = { score: g.score, accuracy: acc, stars }; saveKept(); }
+  g.result = { score: g.score, accuracy: acc, stars, record };
+  $('res-title').textContent = song.track.title || song.track.filename;
+  $('stars').setAttribute('aria-label', `${stars} of 3 stars`);
+  $('stars').innerHTML = [1, 2, 3].map(i => `<svg viewBox="0 0 24 24" class="${i <= stars ? 'got' : ''}"><path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4l-5.9 3.1 1.2-6.5-4.8-4.6 6.6-.9z"/></svg>`).join('');
+  $('res-score').textContent = g.score;
+  $('res-line').textContent = `${acc}% on the beat, longest run ${g.maxCombo}. `
+    + (record ? 'New best.' : !counts ? 'Practice and unfinished songs are not kept as a best.' : old ? `Best: ${old.score}.` : '');
+  $('res-perfect').textContent = g.perfect;
+  $('res-good').textContent = g.good;
+  $('res-miss').textContent = g.miss;
+  const lean = g.log.filter(e => e.off !== null).map(e => e.off).sort((a, b) => a - b);
+  const middle = lean.length >= 8 ? lean[lean.length >> 1] : 0;
+  $('res-tip').textContent = middle > 0.05 ? 'Your taps came late. If it felt right to you, run the timing test.'
+    : middle < -0.05 ? 'Your taps came early. The timing test can help.' : '';
+  $('next-level').classList.toggle('hidden', g.chart.level === 'hard');
+  show('result');
+}
+
+/* ═══ DRAWING: one canvas, sizes worked out on resize only ═══ */
+
+const canvas = $('field'), ink = canvas.getContext('2d');
+let view = null;
+const frames = [];
+
+function sprite(lane, r, dpr, hollow) {
+  const size = Math.ceil(r * 2.8), c = document.createElement('canvas');
+  c.width = c.height = Math.ceil(size * dpr);
+  const x = c.getContext('2d');
+  x.scale(dpr, dpr); x.translate(size / 2, size / 2);
+  x.beginPath();
+  if (lane === 0) x.arc(0, 0, r, 0, 7);
+  else if (lane === 1) { x.moveTo(0, -r * 1.2); x.lineTo(r * 1.2, 0); x.lineTo(0, r * 1.2); x.lineTo(-r * 1.2, 0); x.closePath(); }
+  else if (lane === 2) x.rect(-r * 0.9, -r * 0.9, r * 1.8, r * 1.8);
+  else { x.moveTo(0, -r * 1.15); x.lineTo(r * 1.15, r * 0.9); x.lineTo(-r * 1.15, r * 0.9); x.closePath(); }
+  x.lineJoin = 'round';
+  if (hollow) { x.fillStyle = 'rgba(5,8,16,.7)'; x.fill(); x.strokeStyle = LANE_COLORS[lane]; x.lineWidth = 3; x.stroke(); }
+  else {
+    x.shadowColor = LANE_COLORS[lane]; x.shadowBlur = r * 0.45 * dpr;
+    x.fillStyle = LANE_COLORS[lane]; x.fill();
+    x.shadowBlur = 0; x.strokeStyle = '#fff'; x.lineWidth = 2.5; x.stroke();
+  }
+  return { c, size };
+}
+
+function layout() {
+  const W = innerWidth, H = innerHeight, dpr = Math.min(2, devicePixelRatio || 1);
+  canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+  ink.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const lanes = game ? game.chart.lanes : 4;
+  const width = Math.min(W - 2 * 46, lanes * 130);
+  const lane = width / lanes, r = Math.min(lane * 0.34, 36);
+  const fine = matchMedia('(pointer: fine)').matches;
+  view = { W, H, dpr, lanes, x: (W - width) / 2, width, lane, r, fine,
+    top: Math.min(150, H * 0.2), line: H - clamp(H * 0.17, 96, 170),
+    notes: LANE_COLORS.map((_, i) => sprite(i, r, dpr, false)), rings: LANE_COLORS.map((_, i) => sprite(i, r, dpr, true)),
+    glow: document.createElement('canvas'), glowFor: '' };
+  if (!game) drawIdle();
+}
+
+function drawIdle() {
+  if (!view) return;
+  ink.fillStyle = '#05070c';
+  ink.fillRect(0, 0, view.W, view.H);
+}
+
+function burst(lane, kind) {
+  const g = game;
+  g.pops.push({ lane, at: performance.now(), big: kind === 'perfect' });
+  if (g.pops.length > 12) g.pops.shift();
+  g.flash = kind === 'perfect' ? 1 : 0.6;
+  if (!calm.matches) g.shake = kind === 'perfect' ? 5 : 3;
+}
+
+function put(s, x, y, scale = 1) { ink.drawImage(s.c, x - s.size * scale / 2, y - s.size * scale / 2, s.size * scale, s.size * scale); }
+
+function text(str, x, y, size, color, weight = 800) {
+  ink.font = `${weight} ${size}px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif`;
+  ink.fillStyle = color; ink.textAlign = 'center'; ink.textBaseline = 'middle';
+  ink.strokeStyle = 'rgba(3,5,10,.85)'; ink.lineWidth = 5; ink.lineJoin = 'round';   // readable over a falling shape
+  ink.strokeText(str, x, y);
+  ink.fillText(str, x, y);
+}
+
+function draw(u, now) {
+  const g = game, v = view, look = LEVELS[g.chart.level].look;
+  const eye = u - kept.offset * g.rate;              // the moment of the song being heard
+  const section = SongKit.sectionAt(g.sheet, eye);
+  const mood = MOODS[section && section.kind] || MOODS.verse;
+  for (let i = 0; i < 3; i++) g.mood[i] += (mood[i] - g.mood[i]) * 0.05;
+  ink.fillStyle = `rgb(${g.mood[0] * 0.35 | 0},${g.mood[1] * 0.35 | 0},${g.mood[2] * 0.35 | 0})`;
+  ink.fillRect(0, 0, v.W, v.H);
+  const tint = `rgb(${mood[0] * 1.8 | 0},${mood[1] * 1.8 | 0},${mood[2] * 1.8 | 0})`;
+  if (v.glowFor !== tint) {                          // made only when the section changes
+    v.glow.width = v.glow.height = 128;
+    const x = v.glow.getContext('2d'), grad = x.createRadialGradient(64, 64, 0, 64, 64, 64);
+    grad.addColorStop(0, tint); grad.addColorStop(1, 'rgba(0,0,0,0)');
+    x.fillStyle = grad; x.fillRect(0, 0, 128, 128);
+    v.glowFor = tint;
+  }
+  const beat = g.sheet ? SongKit.beatAt(g.sheet, eye) : -1;
+  const pulse = beat >= 0 && !calm.matches ? Math.max(0, 1 - (eye - g.sheet.beats[beat]) / g.rate / 0.25) : 0;
+  ink.globalAlpha = 0.55 + pulse * 0.25;
+  ink.drawImage(v.glow, v.W / 2 - v.W, v.line - v.H * 0.8, v.W * 2, v.H * 1.6);
+  ink.globalAlpha = 1;
+
+  ink.save();
+  if (g.shake > 0.3) { ink.translate(Math.sin(now / 11) * g.shake, Math.cos(now / 13) * g.shake); g.shake *= 0.84; }
+  const cx = i => v.x + (i + 0.5) * v.lane;
+  const y = t => v.line - (t - eye) / g.rate / look * (v.line - v.top);
+  for (let i = 0; i < v.lanes; i++) {
+    ink.fillStyle = i % 2 ? 'rgba(148,163,184,.07)' : 'rgba(148,163,184,.035)';
+    ink.fillRect(v.x + i * v.lane + 1, 0, v.lane - 2, v.H);
+    if (g.lit[i] > 0.02) {
+      ink.globalAlpha = g.lit[i] * 0.22; ink.fillStyle = LANE_COLORS[i];
+      ink.fillRect(v.x + i * v.lane + 1, v.top, v.lane - 2, v.H - v.top);
+      ink.globalAlpha = 1;
+      if (![...g.held.keys()].includes(i)) g.lit[i] *= 0.85;
+    }
+  }
+  if (g.sheet) {                                     // beat lines move with the notes
+    ink.fillStyle = 'rgba(226,232,240,.13)';
+    for (let i = Math.max(0, beat); i < g.sheet.beats.length && y(g.sheet.beats[i]) > v.top; i++) {
+      const at = y(g.sheet.beats[i]);
+      if (at < v.H) ink.fillRect(v.x, at, v.width, 1);
+    }
+  }
+  ink.fillStyle = `rgba(240,246,255,${0.45 + pulse * 0.4 + g.flash * 0.15})`;
+  ink.fillRect(v.x - 6, v.line - 1.5, v.width + 12, 3);
+  for (let i = 0; i < v.lanes; i++) {
+    put(v.rings[i], cx(i), v.line, 1 + g.lit[i] * 0.12);
+    if (v.fine) text(['D', 'F', 'J', v.lanes === 3 ? '' : 'K'][i], cx(i), v.line + v.r + 30, 18, 'rgba(226,232,240,.6)', 700);
+  }
+  for (let i = g.first; i < g.notes.length; i++) {
+    const n = g.notes[i], head = y(n.t);
+    if (head < -v.r * 2) break;
+    if (n.state === 2 && !n.missed && !n.broken) continue;
+    const x = cx(n.lane);
+    if (n.end) {
+      const from = n.state === 1 ? v.line : head, to = Math.max(y(n.end), -v.r);
+      if (to < v.H && from > to) {
+        ink.globalAlpha = n.missed || n.broken ? 0.18 : n.state === 1 ? 0.9 : 0.55;
+        ink.fillStyle = LANE_COLORS[n.lane];
+        ink.fillRect(x - v.r * 0.42, to, v.r * 0.84, from - to);
+        ink.fillRect(x - v.r * 0.75, to - 3, v.r * 1.5, 6);
+        ink.globalAlpha = 1;
+      }
+    }
+    const at = n.state === 1 ? v.line : head;
+    if (at > v.H + v.r * 2 || n.broken && !n.missed) continue;
+    if (n.missed) ink.globalAlpha = 0.25;
+    put(v.notes[n.lane], x, at);
+    ink.globalAlpha = 1;
+  }
+  g.pops = g.pops.filter(p => now - p.at < 260);
+  for (const p of g.pops) {
+    const k = (now - p.at) / 260;
+    ink.globalAlpha = 1 - k;
+    put(v.rings[p.lane], cx(p.lane), v.line, 1 + k * (calm.matches ? 0.2 : p.big ? 0.9 : 0.5));
+    ink.globalAlpha = 1;
+  }
+  g.flash *= 0.85;
+  ink.restore();
+
+  // numbers and words: the shade keeps them readable over falling notes
+  ink.fillStyle = 'rgba(3,5,10,.72)';
+  ink.fillRect(0, 0, v.W, Math.min(v.top, 108));
+  const length = g.loop ? g.loop.b - g.loop.a : player.duration;
+  const done = g.loop ? (g.raw - g.loop.a) / length : g.raw / length;
+  ink.fillStyle = 'rgba(148,163,184,.25)'; ink.fillRect(0, 0, v.W, 4);
+  ink.fillStyle = '#3b82f6'; ink.fillRect(0, 0, v.W * clamp(done, 0, 1), 4);
+  text(String(g.score), v.W / 2, 40, 40, '#f0f6ff');
+  text(`${g.perfect + g.good + g.miss ? accuracy(g) : 100}%${g.loop || g.rate !== 1 ? ' · practice' : ''}`, v.W / 2, 74, 16, 'rgba(226,232,240,.75)', 700);
+  if (g.combo > 1) text(`${g.combo} in a row`, v.W / 2, v.top + 14, 22, '#f0f6ff');
+  const age = now - g.wordAt;
+  if (g.word && age < 500) {
+    ink.globalAlpha = 1 - Math.max(0, age - 250) / 250;
+    text(g.word, v.W / 2, v.top + (v.line - v.top) * 0.55, 34, g.word === 'PERFECT' ? '#f0f6ff' : g.word === 'GOOD' ? '#93c5fd' : '#f87171');
+    ink.globalAlpha = 1;
+  }
+  const wait = (g.from - eye) / g.rate;
+  if (wait > 0.02) {
+    ink.fillStyle = 'rgba(3,5,10,.82)';
+    ink.beginPath(); ink.arc(v.W / 2, v.H * 0.4, 72, 0, 7); ink.fill();
+    text(String(clamp(Math.ceil(wait / g.period), 1, 3)), v.W / 2, v.H * 0.4, 110, '#f0f6ff');
+    text('Tap when a shape reaches the line', v.W / 2, v.H * 0.4 + 82, Math.min(19, v.W * 0.045), '#e2e8f0', 700);
+  }
+}
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (app.screen !== 'play' || !game || !view) return;
+  const started = performance.now();
+  if (!player.playing) { if (!game.done && player.time >= player.duration - 0.05) finish(true); return; }
+  const u = clockNow();
+  judge(u);
+  if (app.screen !== 'play') return;
+  draw(u, now);
+  frames.push(performance.now() - started);
+  if (frames.length > 3600) frames.shift();
+}
+
+/* ═══ TIMING: the delay of this phone or headset ═══ */
+
+const tapTest = { clicks: [], taps: [], back: 'list', timer: null };
+function renderDelay() {
+  for (const el of document.querySelectorAll('.delay-val:not(#speed-val)')) el.textContent = `${Math.round(kept.offset * 1000)} ms`;
+}
+function nudge(by) {
+  kept.offset = clamp(Math.round((kept.offset + by) * 100) / 100, -0.2, 0.5);
+  renderDelay(); saveKept();
+}
+function openTiming(back) {
+  tapTest.back = back;
+  stopTest();
+  if (player) player.pause();
+  $('timing-note').textContent = '';
+  renderDelay();
+  show('timing');
+}
+function stopTest() {
+  clearTimeout(tapTest.timer);
+  for (const c of tapTest.clicks) { try { c.osc.stop(); } catch (e) { /* over */ } }
+  tapTest.clicks = []; tapTest.taps = [];
+  $('timing-start').disabled = false;
+}
+const PERIOD = 0.75, CLICKS = 12;
+function startTest() {
+  audio(); quietTheApp();
+  player.pause();
+  stopTest();
+  const start = context.currentTime + 0.6;
+  tapTest.clicks = Array.from({ length: CLICKS }, (_, i) => ({ at: start + i * PERIOD, osc: click(start + i * PERIOD, 1000) }));
+  $('timing-start').disabled = true;
+  $('timing-note').textContent = 'Listen, then tap with each click';
+  tapTest.timer = setTimeout(endTest, (0.6 + CLICKS * PERIOD + 0.4) * 1000);
+}
+function tapAlong(stamp) {
+  $('tap-pad').classList.add('hit');
+  setTimeout(() => $('tap-pad').classList.remove('hit'), 90);
+  if (!tapTest.clicks.length) return;
+  // the player's own reading of "what is being heard now", so the test and the game use one clock
+  const heard = player._heard() - clamp((performance.now() - stamp) / 1000 || 0, 0, 0.1);
+  let off = Infinity;
+  for (const c of tapTest.clicks) { const d = heard - c.at; if (d >= -0.2 && d < PERIOD - 0.2) off = d; }
+  if (off !== Infinity) tapTest.taps.push(off);
+  $('timing-note').textContent = `${tapTest.taps.length} taps`;
+}
+function endTest() {
+  const taps = tapTest.taps.slice(2).sort((a, b) => a - b);        // the first two are for finding the pace
+  stopTest();
+  if (taps.length < 6) { $('timing-note').textContent = 'Too few taps to tell. Press Start and tap along with every click.'; return; }
+  const mid = taps[taps.length >> 1];
+  const spread = taps.map(t => Math.abs(t - mid)).sort((a, b) => a - b)[taps.length >> 1];
+  if (spread > 0.09) { $('timing-note').textContent = 'The taps were too uneven to tell. Try once more, listening to the clicks.'; return; }
+  kept.offset = clamp(Math.round(mid * 1000) / 1000, -0.2, 0.5);
+  kept.tested = true;
+  renderDelay(); saveKept();
+  $('timing-note').textContent = `Saved: ${Math.round(kept.offset * 1000)} ms.`;
+}
+
+/* ═══ WIRING ═══ */
+
+const laneAt = x => view ? clamp(Math.floor((x - view.x) / view.lane), 0, view.lanes - 1) : 0;
+const fingers = new Map();
+canvas.addEventListener('pointerdown', e => {
+  if (app.screen !== 'play') return;
+  e.preventDefault();
+  const lane = laneAt(e.clientX);
+  fingers.set(e.pointerId, lane);
+  press(lane, e.timeStamp);
+});
+for (const type of ['pointerup', 'pointercancel']) addEventListener(type, e => {
+  const lane = fingers.get(e.pointerId);
+  if (lane === undefined) return;
+  fingers.delete(e.pointerId);
+  release(lane);
+});
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+function keyLane(code) {
+  const lanes = game ? game.chart.lanes : 4;
+  const map = lanes === 3 ? { KeyD: 0, KeyF: 1, KeyJ: 2, KeyK: 2, ArrowLeft: 0, ArrowDown: 1, ArrowUp: 1, ArrowRight: 2 }
+    : { KeyD: 0, KeyF: 1, KeyJ: 2, KeyK: 3, ArrowLeft: 0, ArrowDown: 1, ArrowUp: 2, ArrowRight: 3 };
+  return map[code];
+}
+addEventListener('keydown', e => {
+  if (app.screen === 'timing') { if (!e.repeat && (keyLane(e.code) !== undefined || e.code === 'Space')) { e.preventDefault(); tapAlong(e.timeStamp); } return; }
+  if (app.screen === 'pause' && (e.code === 'Escape' || e.code === 'KeyP')) { resume(); return; }
+  if (app.screen !== 'play') return;
+  if (['Escape', 'KeyP', 'Space'].includes(e.code)) { e.preventDefault(); pause(); return; }
+  const lane = keyLane(e.code);
+  if (lane === undefined) return;
+  e.preventDefault();
+  if (!e.repeat) press(lane, e.timeStamp);
+});
+addEventListener('keyup', e => { const lane = keyLane(e.code); if (lane !== undefined) release(lane); });
+
+document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
+addEventListener('pagehide', () => { pause(); if (player) player.pause(); });
+// the app can hide a page without closing it: a field nobody can see is paused
+let seen = false;
+new IntersectionObserver(entries => {
+  const visible = entries[entries.length - 1].isIntersecting;
+  if (visible) seen = true; else if (seen) pause();
+}).observe(canvas);
+addEventListener('resize', layout);
+
+$('search').addEventListener('input', e => { app.search = e.target.value; renderTracks(); });
+for (const tab of ['generated', 'library']) $(`tab-${tab}`).onclick = () => { app.tab = tab; renderTracks(); };
+const toList = () => { app.loadNo++; app.song = null; if (player) player.unload(); show('list'); renderTracks(); };
+$('setup-back').onclick = toList;
+$('quit').onclick = toList;
+$('res-songs').onclick = toList;
+const toSetup = async () => { show('setup'); await chartFor(kept.level); renderSetup(); useFresh(); };
+for (const b of $('levels').children) b.onclick = async () => {
+  kept.level = b.dataset.level; saveKept(); renderSetup();
+  if (app.song && app.song.data && !app.song.error) { await chartFor(kept.level); renderSetup(); }
+};
+$('speed').addEventListener('input', e => { $('speed-val').textContent = `${e.target.value}%`; });
+$('start').onclick = startGame;
+$('again').onclick = () => { if (app.song.fresh) toSetup(); else startGame(); };
+$('next-level').onclick = () => { kept.level = game.chart.level === 'easy' ? 'normal' : 'hard'; saveKept(); toSetup(); };
+$('pause-btn').onclick = pause;
+$('resume').onclick = resume;
+$('restart').onclick = startGame;
+$('finish').onclick = () => finish(false);
+$('buy-stems').onclick = e => buy('stems', e);
+$('buy-midi').onclick = e => buy('midi', e);
+$('open-timing').onclick = () => openTiming('list');
+$('setup-timing').onclick = () => openTiming('setup');
+$('timing-start').onclick = startTest;
+$('tap-pad').addEventListener('pointerdown', e => tapAlong(e.timeStamp));
+$('timing-done').onclick = () => { stopTest(); show(tapTest.back); if (tapTest.back === 'setup') renderSetup(); };
+for (const b of document.querySelectorAll('.delay-less')) b.onclick = () => nudge(-0.01);
+for (const b of document.querySelectorAll('.delay-more')) b.onclick = () => nudge(0.01);
+
+layout();
+requestAnimationFrame(frame);
+(async () => { await loadKept(); renderDelay(); await loadTracks(); })();
+</script>
+</body>
+</html>
