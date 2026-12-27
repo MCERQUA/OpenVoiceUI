@@ -227,12 +227,13 @@ OFFLINE = """async keepPitch => {
 
 
 def plan(keep_pitch):
-    """What was asked of the player (start delay 50 ms, live rate change 20 ms): the stretches it should play."""
+    """What was asked of the player (start delay 50 ms, live rate change 20 ms, other buffers 30 ms): the stretches it
+    should play."""
     segments = [(0.05, 0.0, 1.0), (5.05, 20.0, 1.0)]                       # (from context time, song time, rate)
     at = lambda t: segments[-1][1] + (t - segments[-1][0]) * segments[-1][2]
     for moment, rate in ((10, 0.7), (20, 1.0)):
         if keep_pitch:
-            segments.append((moment + 0.05, at(moment), rate))             # other buffers: started again
+            segments.append((moment + 0.03, at(moment + 0.03), rate))      # other buffers: the old ones run till then
         else:
             segments.append((moment + 0.02, at(moment + 0.02), rate))      # same buffers: rate set live
     return segments
@@ -250,7 +251,7 @@ def expected_clicks(keep_pitch):
     out = []
     for i, (start, song, rate) in enumerate(segments):
         end = segments[i + 1][0] if i + 1 < len(segments) else 40
-        stop = {0: 5.0, 1: 10.05 if keep_pitch else 10.02}.get(i, 20.05 if keep_pitch and i == 2 else end)
+        stop = {0: 5.0, 1: 10.03 if keep_pitch else 10.02}.get(i, 20.03 if keep_pitch and i == 2 else end)
         t = start
         while t < stop:
             pos = song + (t - start) * rate
@@ -277,7 +278,7 @@ def test_stems_stay_together_and_where_the_clock_says(browser, stub, keep_pitch)
     apart = max(abs(a - b) for a, b in zip(left, right))
     want = expected_clicks(keep_pitch)
     # a click cut by a seek, or met twice where the loop turns, has no single right answer
-    inner = [t for t in want if all(abs(t - edge) > 0.08 for edge in (5, 5.05, 10, 10.05, 20, 20.05, 40))]
+    inner = [t for t in want if all(abs(t - edge) > 0.08 for edge in (5, 5.05, 10, 10.03, 20, 20.03, 40))]
     error = [min(abs(t - x) for x in left) for t in inner]
     print(f'\n  offset between stems: {apart * 1000:.2f} ms over {len(left)} clicks; '
           f'click against the plan: worst {max(error) * 1000:.1f} ms, {len(inner)} checked; player.time: worst {clock * 1000:.2f} ms')
