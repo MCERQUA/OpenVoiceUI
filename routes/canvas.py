@@ -1667,7 +1667,7 @@ def canvas_pages_proxy(path):
                     logger.warning('[canvas] biz shell injection unavailable', exc_info=True)
                 # Agent-change review bar (off by default via CANVAS_AGENT_REVIEW_ENABLED).
                 # Shown only inside this page's own bar, never on OS pages and never to outsiders/agents.
-                if path not in _OS_PAGES:
+                if path not in _CANVAS_OS_PAGES:
                     try:
                         if _canvas_review.is_enabled():
                             _viewer_is_human = False
