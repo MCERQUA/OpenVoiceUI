@@ -7,6 +7,8 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Voice: words the browser will not play on an untouched page are tried once and play after a touch, instead of being
+  retried thousands of times.
 - Voice: an agent can put the open app to sleep (wake-word mode) and wake it, without a turn that started in the app:
   `[SLEEP]` and `[WAKE]`. An outside command never opens a microphone that was switched off: `[WAKE]` works only out of
   wake-word mode. A heard wake word no longer hangs up a call that began during the camera check. The answer to `[SLEEP]`

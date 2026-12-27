@@ -1,0 +1,138 @@
+// blocked-audio.test.js — words the browser refuses to play are tried once, wait, and play once
+//
+//   node tests/js/blocked-audio.test.js
+//   APP_SRC=/path/to/app.js node tests/js/blocked-audio.test.js
+//
+// A voice pushed to a page nobody had touched, with sound blocked, started thousands of play
+// attempts in seconds: the refusal revoked the chunk's blob URL and put the chunk back in the
+// queue, the revoked element then fired onerror, and onerror played the queue again.
+//
+// Runs the REAL queue methods of ClawdbotMode, sliced out of src/app.js, against a fake
+// <audio> that behaves as Chromium does: refused play() rejects, and revoking the URL of an
+// element that is still loading fires its error event.
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const APP = process.env.APP_SRC || path.join(__dirname, '..', '..', 'src', 'app.js');
+const SRC = fs.readFileSync(APP, 'utf8');
+
+// A method of ClawdbotMode: from its line to the closing brace at the same indent.
+function method(name) {
+  const m = new RegExp('\\n {12}(async )?' + name + '\\([^\\n]*\\{\\n[\\s\\S]*?\\n {12}\\}\\n').exec(SRC);
+  return m ? m[0] : '';        // absent on an app.js without the change
+}
+const METHODS = ['playAudio', 'playNextAudio', 'stopAudio', '_showAudioBlockedBanner',
+  '_playBlockedAudio', '_forgetBlockedAudio'].map(method).join('');
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const settle = async () => { for (let i = 0; i < 30; i++) await tick(); };
+
+function world() {
+  const w = { allowed: false, attempts: [], played: [], banner: null, listeners: {} };
+  const urls = new Map();
+  class FakeAudio {
+    constructor(url) { this.url = url; this.words = urls.get(url); this.loading = true; }
+    play() {
+      w.attempts.push(this.words);
+      if (w.attempts.length > 50) return new Promise(() => {});   // end a runaway loop
+      const fail = (name) => Promise.reject(Object.assign(new Error(name), { name }));
+      if (!w.allowed) return fail('NotAllowedError');
+      this.loading = false;
+      if (this.words === 'broken') { setTimeout(() => this.onerror?.({}), 0); return fail('NotSupportedError'); }
+      w.played.push(this.words);
+      setTimeout(() => this.onended?.(), 0);
+      return Promise.resolve();
+    }
+    pause() {}
+  }
+  const ctx = {
+    console: { log() {}, warn() {}, error() {} },
+    setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms || 0, 0)), clearTimeout,
+    Audio: FakeAudio,
+    URL: {
+      createObjectURL: (blob) => { const u = 'blob:' + urls.size; urls.set(u, blob); return u; },
+      revokeObjectURL: (u) => {
+        const el = w.elements.find((e) => e.url === u);
+        if (el && el.loading) { el.loading = false; setTimeout(() => el.onerror?.({}), 0); }
+      },
+    },
+    document: {
+      addEventListener: (type, fn) => { (w.listeners[type] = w.listeners[type] || new Set()).add(fn); },
+      removeEventListener: (type, fn) => { w.listeners[type]?.delete(fn); },
+    },
+    navigator: {}, window: {}, AgentActivityChip: { show() {} }, WaveformModule: { setAmplitude() {} },
+  };
+  w.elements = [];
+  ctx.Audio = class extends FakeAudio { constructor(u) { super(u); w.elements.push(this); } };
+  vm.createContext(ctx);
+  const Mode = vm.runInContext(`(class { ${METHODS} })`, ctx);
+  const cm = Object.assign(new Mode(), {
+    audioQueue: [], isPlaying: false, callbacks: { onSpeaking() {}, onListening() {} },
+    base64ToBlob: (b64) => b64,
+    _holding: () => false, _quickEar: () => false, _voiceEnds() {}, _voiceLasts() {},
+    _settleAfterReply() {}, _unlockAudio() {},
+    _showTTSErrorBanner(msg, label, action) { w.banner = { msg, label, action }; },
+    _clearTTSErrorBanner() { w.banner = null; },
+  });
+  w.cm = cm;
+  // The person touches the page somewhere else than the banner.
+  w.touch = async () => {
+    w.allowed = true;
+    for (const fn of [...(w.listeners.click || [])]) fn({ target: { closest: () => null } });
+    await settle();
+  };
+  return w;
+}
+
+let failed = 0;
+async function check(name, fn) {
+  try { await fn(); console.log('ok   ' + name); } catch (e) { failed++; console.log('FAIL ' + name + ': ' + e.message); }
+}
+function same(got, want, what) {
+  if (JSON.stringify(got) !== JSON.stringify(want)) {
+    throw new Error(`${what}: got ${JSON.stringify(got).slice(0, 200)}, want ${JSON.stringify(want)}`);
+  }
+}
+async function blockedPair() {
+  const w = world();
+  w.cm.playAudio('one'); await settle();
+  w.cm.playAudio('two'); await settle();      // a later piece must not try the blocked one again
+  return w;
+}
+
+(async () => {
+  await check('a blocked chunk is tried once and waits', async () => {
+    const w = await blockedPair();
+    same(w.attempts.length, 1, 'play attempts');
+    same(w.banner?.label, '🔊 Play Audio', 'banner button');
+  });
+  await check('a touch plays everything once, in order', async () => {
+    const w = await blockedPair();
+    await w.touch(); await w.touch();
+    same(w.played, ['one', 'two'], 'played');
+    same(w.banner, null, 'banner');
+  });
+  await check('the banner button plays everything once, in order', async () => {
+    const w = await blockedPair();
+    w.allowed = true; w.banner.action(); await settle();
+    same(w.played, ['one', 'two'], 'played');
+  });
+  await check('a broken chunk is skipped', async () => {
+    const w = world(); w.allowed = true;
+    w.cm.playAudio('broken'); w.cm.playAudio('two'); await settle();
+    same(w.attempts, ['broken', 'two'], 'attempts');
+    same(w.played, ['two'], 'played');
+  });
+  await check('stop drops the waiting words and the banner', async () => {
+    const w = await blockedPair();
+    w.cm.stopAudio();
+    await w.touch();
+    same(w.played, [], 'played');
+    same(w.banner, null, 'banner');
+    w.cm.playAudio('three'); await settle();
+    same(w.played, ['three'], 'the next voice');
+  });
+  process.exit(failed ? 1 : 0);
+})();

@@ -5599,7 +5599,8 @@ connectAiradio();
                         // the steered/queued output.  Do NOT abort fetch or start a new one.
                         return;
                     }
-                } else {
+                } else if (text !== '__session_start__' || !this._wordsHeld) {
+                    // The touch that lets blocked words play may start a call: its greeting queues behind them.
                     this.stopAudio();
                 }
 
@@ -6892,16 +6893,39 @@ connectAiradio();
                 // unlocks AudioContext and plays the full reply in order.
                 this.audioQueue.unshift({ base64, format });
                 this.isPlaying = false;
+                this._audioBlocked = true;   // nothing tries it again before the person touches the page
+                this._wordsHeld = true;      // unheard words: until they are over or stopped
                 this._showTTSErrorBanner(
                     'Browser blocked audio autoplay — click to hear the reply.',
                     '🔊 Play Audio',
-                    () => {
-                        this._unlockAudio();
-                        this.playNextAudio();
-                    }
+                    () => this._playBlockedAudio()
                 );
+                if (!this._onBlockedTouch) {
+                    this._onBlockedTouch = (e) => {
+                        // The banner's own buttons decide for themselves. Escape and the like are no touch.
+                        if (e.target?.closest?.('#tts-error-banner') || navigator.userActivation?.isActive === false) return;
+                        this._unlockAudio();   // now, while the browser counts the touch
+                        setTimeout(() => this._playBlockedAudio(), 0);   // after what was touched: a hang-up drops the words
+                    };
+                }
+                document.addEventListener('click', this._onBlockedTouch, true);
+                document.addEventListener('keydown', this._onBlockedTouch, true);
                 AgentActivityChip.show('🔇', 'Click Play Audio');
                 this._settleAfterReply();   // nothing is playing: do not stay on SPEAKING
+            }
+
+            _playBlockedAudio() {
+                if (!this._audioBlocked) return;
+                this._forgetBlockedAudio();
+                this._clearTTSErrorBanner();
+                this._unlockAudio();
+                this.playNextAudio();
+            }
+
+            _forgetBlockedAudio() {
+                this._audioBlocked = false;
+                document.removeEventListener('click', this._onBlockedTouch, true);
+                document.removeEventListener('keydown', this._onBlockedTouch, true);
             }
 
             _pcmBase64ToBytes(base64Pcm) {
@@ -7055,6 +7079,7 @@ connectAiradio();
             }
 
             async playNextAudio() {
+                if (this._audioBlocked) return;   // the queue waits for a touch
                 if (this.audioQueue.length === 0) {
                     // Don't immediately transition to listening — more TTS chunks
                     // may be in-flight from streamed sentences. Wait briefly and
@@ -7083,6 +7108,7 @@ connectAiradio();
                                 this.playNextAudio();
                             } else {
                                 // Truly done — transition to listening
+                                this._wordsHeld = false;
                                 this.currentAudio = null;
                                 this.isPlaying = false;
                                 try {
@@ -7218,7 +7244,11 @@ connectAiradio();
                             this._voiceLasts((audio.duration || Infinity) * 1000);
                             this._clearTTSErrorBanner();
                         }).catch(err => {
-                            console.error('Audio play blocked:', err.message);
+                            console.error('Audio play refused:', err.message);
+                            // Only NotAllowedError is a block. A broken chunk is onerror's to skip.
+                            if (err.name !== 'NotAllowedError') return;
+                            // Revoking the URL of an element still loading fires its error event.
+                            audio.onerror = null;
                             URL.revokeObjectURL(audioUrl);
                             this._fallbackSource = null;
                             this.currentAudio = null;
@@ -7254,6 +7284,9 @@ connectAiradio();
                 }
                 this.audioQueue = [];
                 this.isPlaying = false;
+                if (this._audioBlocked) this._clearTTSErrorBanner();   // its button has nothing left to play
+                this._wordsHeld = false;
+                this._forgetBlockedAudio();
                 this._voiceEnds();
                 // A stopped push never reaches the drain timer on the HTMLAudio path.
                 this._pushWake?.resume();

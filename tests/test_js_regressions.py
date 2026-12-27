@@ -79,6 +79,9 @@ picture or video refused with a 401 after the session went stale probes the URL,
 token and loads once; a 404 is left alone, a refused grant never reloads, and a top-level page bounces through
 sign-in at most once. The test fails on a script without the 401 check, the bounce guard or the capture listener.
 
+tests/js/blocked-audio.test.js covers a voice the browser refuses to play: it is tried once, waits for a touch and
+plays once, in order; a broken chunk is skipped.
+
 Skips only when node is absent, and the skip is visible in pytest output. CI (ubuntu-latest)
 always has node.
 """
@@ -128,6 +131,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "website-setup-phone.test.js",
     "monitor-head-closeup.test.js",
     "uploads-media-recover.test.js",
+    "blocked-audio.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:
     node = shutil.which("node")
