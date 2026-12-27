@@ -119,6 +119,9 @@ class Stub:
         self.polls, self.stops = 0, 0
         self.stems = {'one.wav'}
         self.slow, self.stems_gone = 0, False      # songs whose kit takes long; stem files that do not arrive
+        for gate in getattr(self, 'gates', {}).values():
+            gate.set()
+        self.gates, self.spoiled = {}, set()       # song files held back until the gate is set; files that are no song
 
     def kit(self, name):
         stem = name[:-4]
@@ -161,6 +164,10 @@ class Stub:
         @app.route('/music/<name>')
         @app.route('/stems/<name>')
         def song(name):
+            if name in self.gates:
+                self.gates[name].wait(60)
+            if name in self.spoiled:
+                return Response(b'this is not a song' * 100, mimetype='audio/wav')
             if self.stems_gone and request.path.startswith('/stems/'):
                 return Response('gone', status=404)
             return send_file(self.folder / name, conditional=True)
@@ -489,7 +496,7 @@ def test_auto_mix_from_nothing_and_blend_now(browser, stub):
     s = Booth(browser, stub, 'phone')
     s.page.click('#automix')
     s.page.wait_for_function("booth.decks.A.player.playing && booth.mix && booth.mix.state === 'armed'")
-    assert 'Blend now' in s.page.inner_text('#automix')
+    s.page.wait_for_function("document.getElementById('automix').textContent.includes('Blend now')")
     s.page.click('#cancel-mix')
     assert s.js('booth.mix') is None and s.page.inner_text('#automix') == 'Auto mix'
     s.page.click('#automix')
@@ -520,12 +527,123 @@ def test_auto_mix_reads_the_missing_tempos_before_it_chooses(browser, stub):
     s.close()
 
 
+# ── the song that is coming in is not there yet ─────────────────────────────
+
+def hold_back(stub, *names):
+    for name in names:
+        stub.gates[name] = threading.Event()
+    return lambda: [stub.gates[name].set() for name in names]
+
+
+def longest_silence(s, began, ended):
+    out = [began] + [t for t in s.heard()['clicks'][2] if began <= t <= ended] + [ended]
+    return max(y - x for x, y in zip(out, out[1:]))
+
+
+@pytest.mark.parametrize('how', ('blend-now', 'near-the-end', 'load-fails', 'load-fails-near-the-end', 'another-song', 'keep-going',
+                                 'keep-going-after-crossfader'))
+def test_no_silence_while_the_next_song_is_not_there(browser, stub, how):
+    s = Booth(browser, stub, tap=True)
+    page = s.page
+    coming = 'next.wav' if how.startswith('keep-going') else 'two.wav'
+    let_go = hold_back(stub, coming)
+    if how.startswith('load-fails'):
+        stub.spoiled.add(coming)
+    s.load('A', 'Quick Start')                        # 36 s long
+    if how.startswith('keep-going'):
+        s.js("booth.played.add('one.wav')")           # so that Second Wind, the slow one, is chosen
+    else:
+        page.click('#songs')
+        page.click('button[aria-label="Load City Lights to deck B"]')
+    s.press('A', 'play')
+    if how.startswith('keep-going') or 'end' in how:
+        s.js('seek(booth.decks.A, 30)')
+    s.wait(1)
+    began = s.js('booth.ctx.currentTime')
+    page.click('#keep' if how.startswith('keep-going') else '#automix')
+    page.wait_for_function('!!booth.mix || booth.keepGoing')
+    if how == 'keep-going-after-crossfader':
+        page.fill('#x', '300')                        # a hand on the crossfader ends the planned blend
+    if how in ('blend-now', 'load-fails', 'another-song'):
+        s.wait(0.3)
+        page.click('#automix')                        # "now"
+    s.wait(8 if 'end' in how or how.startswith('keep-going') else 3)     # past the end of the song, or long enough to have faded
+    waited = s.js('booth.ctx.currentTime')
+    quiet = longest_silence(s, began, waited)
+    print(f'\n  {how}: while the next song was not there, longest silence {quiet:.3f} s')
+    assert quiet < 0.62, 'the playing song plays on'
+    assert s.js('booth.decks.A.player.playing && booth.decks.A.xf.gain.value > 0.5')
+    assert 'Loading' in page.inner_text('#automix')
+    if how == 'another-song':
+        s.load('B', 'Home Run')                       # the person picks another one: auto mix stays on
+        assert s.js('!!booth.mix')
+    else:
+        let_go()
+    page.wait_for_function('booth.decks.B.player.playing && !booth.decks.A.player.playing', timeout=30000)
+    s.wait(1)
+    quiet = longest_silence(s, began, s.js('booth.ctx.currentTime'))
+    title = s.js('booth.decks.B.track.title')
+    print(f'  blended into {title}; longest silence over it all {quiet:.3f} s')
+    assert quiet < 0.62
+    assert s.js('booth.decks.A.loopN === 0 && !booth.decks.A.player.loop'), 'the holding loop is let go'
+    if how.startswith('load-fails'):
+        assert title != 'City Lights'
+    else:
+        assert title == {'another-song': 'Home Run', 'keep-going': 'Second Wind',
+                         'keep-going-after-crossfader': 'Second Wind'}.get(how, 'City Lights')
+    let_go()
+    s.close()
+
+
+def test_cancel_lets_go_of_the_holding_loop(browser, stub):
+    s = Booth(browser, stub)
+    let_go = hold_back(stub, 'two.wav')
+    s.load('A', 'Quick Start')
+    s.page.click('#songs')
+    s.page.click('button[aria-label="Load City Lights to deck B"]')
+    s.press('A', 'play')
+    s.js('seek(booth.decks.A, 31)')
+    s.page.click('#automix')
+    s.page.wait_for_function('!!booth.decks.A.player.loop', timeout=8000)
+    s.page.click('#cancel-mix')
+    assert s.js('booth.mix === null && !booth.decks.A.player.loop && booth.decks.A.loopN === 0')
+    let_go()
+    s.close()
+
+
+def test_the_stems_of_the_incoming_song_arrive_during_the_blend(browser, stub):
+    s = Booth(browser, stub, tap=True)
+    stub.stems.clear()
+    let_go = hold_back(stub, 'two-vocal.wav', 'two-instrumental.wav')
+    s.page.evaluate('SongKit.options.pollMs = 100')
+    s.load('A', 'Quick Start')
+    s.load('B', 'City Lights')
+    s.press('A', 'play')
+    s.wait(1)
+    began = s.js('booth.ctx.currentTime')
+    s.tab('B', 'voice')
+    s.page.click('#deck-B .buy')
+    s.page.click('#automix')
+    s.page.wait_for_function('!!booth.mix')
+    s.page.click('#automix')
+    s.page.wait_for_function("booth.mix && booth.mix.state === 'on'", timeout=6000)
+    s.wait(1)
+    let_go()
+    s.page.wait_for_selector('#deck-B .stem-voice', timeout=10000)
+    s.page.wait_for_function('!booth.mix && !booth.decks.A.player.playing', timeout=20000)
+    s.wait(1)
+    quiet = longest_silence(s, began, s.js('booth.ctx.currentTime'))
+    print(f'\n  stems in during the blend: longest silence {quiet:.3f} s')
+    assert quiet < 0.62 and s.js('booth.decks.B.player.playing && booth.decks.B.player.names.length === 2')
+    s.close()
+
+
 # ── levels ──────────────────────────────────────────────────────────────────
 
 def test_nothing_clips_with_everything_up(browser, stub):
     s = Booth(browser, stub, tap=True)
     s.load('A', 'Loud')
-    s.load('B', 'Loud')
+    s.load('B', 'Long Note')      # another pitch: two equal tones could cancel each other, these add up wherever they start
     s.page.fill('#master', '100')
     for deck in 'AB':
         for k in ('low', 'mid', 'high'):

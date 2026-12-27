@@ -494,9 +494,16 @@ async function kitOf(track) {
   return booth.kits.get(track.filename);
 }
 
-async function load(d, track) {
+function load(d, track) {
+  const done = loadInto(d, track);
+  d.loadDone = done;                                          // for whoever wants this deck to play
+  return done;
+}
+async function loadInto(d, track) {
   if (d.player.playing && audible(d)) { toast(`Deck ${d.name} is playing. Pause it or fade to the other deck first.`); return false; }
-  if (booth.mix) cancelMix();
+  const mix = booth.mix;
+  if (mix && mix.to === d && mix.state !== 'on') mix.state = 'armed';        // auto mix stays on, for the new song
+  else if (mix) cancelMix();
   if (d.player.playing) pause(d);
   if (d.retire) d.retire();
   d.player.unload();
@@ -687,6 +694,7 @@ async function autoMix() {
     let from = onAir();
     if (!from) {                                             // nothing plays yet: start the party
       from = decks.A.track ? decks.A : decks.B.track ? decks.B : decks.A;
+      if (from.loading) await from.loadDone;
       if (!from.track && !await loadNext(from, null)) { toast('There are no songs to play yet'); return; }
       setX(from === decks.A ? 0 : 1);
       await play(from);
@@ -695,19 +703,57 @@ async function autoMix() {
   } finally { starting = false; render(); }
 }
 
+/* the deck that is to come in: does it need another song, and can it play now? */
+const needsSong = (to, from) => !to.track || to.endedAt || to.track.filename === from.track.filename;
+const canCome = (to, from) => !needsSong(to, from) && !to.loading && to.player.duration > 0;
+
+/* Auto mix is on from here. The blend itself waits until the other deck really can play (see mixStep). */
 async function arm(from) {
   const to = other(from);
-  if (!to.track || to.endedAt || to.track.filename === from.track.filename) {
-    if (to.player.playing) pause(to);
-    if (!await loadNext(to, from)) { toast('No other song to blend into'); return; }
-  } else if (to.player.playing && !audible(to)) pause(to);
   if (!from.player.playing || booth.mix) return;
+  const spent = needsSong(to, from);
+  if (to.player.playing && (spent || !audible(to))) pause(to);
   // both already heard: blend from here, without stopping either
-  booth.mix = { from, to, state: 'armed', now: to.player.playing };
+  const mix = booth.mix = { from, to, state: 'armed', now: to.player.playing, held: false, fetching: false, prepared: 0 };
   to.sync = false; from.sync = false;
-  await setRate(to, matchTempo(to, from)?.rate ?? 1);
-  if (!matchTempo(to, from)) toast('No shared tempo for these two songs: a plain fade, no beat matching');
   booth.dirty = true;
+  if (spent && !to.loading) await fetchNext(mix);
+}
+async function fetchNext(mix) {
+  mix.fetching = true;
+  const got = await loadNext(mix.to, mix.from);
+  mix.fetching = false;
+  if (!got && booth.mix === mix && !mix.to.loading) { toast('No other song to blend into'); cancelMix(); }
+}
+function prepare(mix) {
+  const { from, to } = mix, m = matchTempo(to, from);
+  mix.prepared = to.loadNo;
+  setRate(to, m ? m.rate : 1);
+  if (!m) toast('No shared tempo for these two songs: a plain fade, no beat matching');
+  booth.dirty = true;
+}
+
+/* The song is running out and there is nothing to blend into yet: its last bar goes round until there is. */
+function hold(mix) {
+  const d = mix.from, dur = d.player.duration;
+  mix.held = true;
+  if (!d.grid) { d.player.setLoop(Math.max(0, dur - 4), dur); return; }
+  let end = Math.floor(barNum(d, dur - 0.01) / 4) * 4 + downbeat(d);                  // the last whole bar
+  if (beatTime(d, end) < posAt(d, ctx.currentTime) + 0.1) end = Math.floor(beatNum(d, dur - 0.01));
+  d.loopN = 4; d.loopAt = Math.max(0, end - 4);
+  d.player.setLoop(beatTime(d, d.loopAt), beatTime(d, d.loopAt + 4));
+  toast(`Holding the last bar of deck ${d.name} until the next song is ready`);
+  booth.dirty = true;
+}
+function unhold(mix) {
+  if (!mix.held) return;
+  mix.held = false;
+  setLoop(mix.from, 0);
+}
+/* out of a held bar: at once, the bar goes on round under the blend */
+function overHeld(mix) {
+  const beats = !!matchTempo(mix.to, mix.from);
+  return { beats, n: 8, len: beats ? 8 * mix.from.beat : 8 };
 }
 
 /* where the blend starts in the outgoing song, and how long it is, worked out fresh each time */
@@ -730,19 +776,38 @@ function plan(mix) {
   return { beats, start: t, n, len: Math.max(0.5, beatTime(from, start + n + downbeat(from)) - t) };
 }
 
+/* Keep going with no blend planned (the crossfader was touched): plan one again before the song runs out. */
+function keepArmed() {
+  const d = booth.keepGoing && !starting && onAir();
+  if (!d || other(d).player.playing || (d.player.duration - pos(d)) / d.player.rate > 12) return;
+  const once = `${d.name} ${d.loadNo}`;
+  if (booth.rearmed === once) return;
+  booth.rearmed = once;
+  arm(d).then(render);
+}
+
 function mixStep() {
   const mix = booth.mix;
-  if (!mix) return;
+  if (!mix) { keepArmed(); return; }
   const { from, to } = mix, now = ctx.currentTime;
   if (mix.state === 'armed') {
     if (!from.player.playing) { cancelMix(); return; }
+    const ready = canCome(to, from);
+    if (ready && mix.prepared !== to.loadNo) prepare(mix);
+    const left = (from.player.duration - posAt(from, now)) / from.player.rate;
+    if (!mix.held && !from.loopN && left < 4 && (!ready || plan(mix).n < 4)) hold(mix);
+    if (!ready) {
+      if (!mix.fetching && !to.loading && needsSong(to, from)) fetchNext(mix);
+      return;
+    }
+    if (mix.held) { mix.state = 'soon'; startMix(mix, overHeld(mix)); return; }
     if (from.loopN && (mix.now || booth.keepGoing)) setLoop(from, 0);
     const p = plan(mix);
     mix.wait = Math.max(0, (p.start - posAt(from, now)) / from.player.rate);
     if (from.loopN) return;                                   // a loop holds the song: the blend waits for it
     if (mix.wait > 0.25) return;
     mix.state = 'soon';
-    at(now + mix.wait - LEAD, () => { if (booth.mix === mix) startMix(mix, p); });
+    at(now + mix.wait - LEAD, () => { if (booth.mix === mix && mix.state === 'soon') startMix(mix, p); });
   } else if (mix.state === 'on') {
     const done = clamp((now - mix.began) / mix.dur, 0, 1);
     booth.x = mix.x0 + (mix.x1 - mix.x0) * done;
@@ -759,7 +824,7 @@ async function startMix(mix, p) {
   if (m) {
     to.trim = 0;
     await setRate(to, m.rate);
-    if (booth.mix !== mix) return;
+    if (booth.mix !== mix || mix.state !== 'soon') return;
     if (!running) seek(to, aligned(to, to.cue, from, ctx.currentTime + leadOf(to), true));
   } else if (!running) seek(to, to.cue);
   const at0 = ctx.currentTime + LEAD;
@@ -800,6 +865,7 @@ function cancelMix() {
   const mix = booth.mix;
   if (!mix) return;
   booth.mix = null;
+  unhold(mix);
   releaseMix(booth.x);
   if (mix.state === 'on') mix.to.sync = false;
   booth.dirty = true;
@@ -810,6 +876,7 @@ async function finishMix(mix) {
   const { from, to } = mix;
   to.sync = false;
   pause(from);
+  unhold(mix);
   from.endedAt = true;                                        // played: the next song may take its place
   releaseMix(mix.x1);
   setRate(to, to.player.rate);
@@ -822,11 +889,12 @@ function ended(d) {
   d.endedAt = true;
   booth.dirty = true;
   const mix = booth.mix;
-  if (mix && mix.from === d && mix.state !== 'on') { cancelMix(); playOn(other(d)); }
+  if (mix && mix.from === d && mix.state !== 'on') { cancelMix(); loadAndPlay(other(d), d); }
   else if (!mix && booth.keepGoing && !other(d).player.playing) loadAndPlay(other(d), d);
 }
 function playOn(to) { setX(to === decks.B ? 1 : 0); play(to).then(() => { if (booth.keepGoing) arm(to).then(render); }); }
 async function loadAndPlay(to, from) {
+  if (to.loading) await to.loadDone;                           // a song on its way is waited for, not passed over
   if (to.endedAt || !to.track) { if (!await loadNext(to, from)) return; }
   playOn(to);
 }
@@ -1103,6 +1171,7 @@ function render() {
 function renderMix() {
   const mix = booth.mix;
   const text = !mix ? 'Auto mix' : mix.state === 'on' ? `Blending to ${mix.to.name}`
+    : !canCome(mix.to, mix.from) ? `Loading ${mix.to.name}`
     : `Blend now (${fmt(mix.wait ?? 0)})`;
   if ($('automix').textContent !== text) $('automix').textContent = text;
   $('cancel-mix').classList.toggle('hidden', !mix);
