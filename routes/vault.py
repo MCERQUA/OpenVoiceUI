@@ -490,7 +490,7 @@ def list_connectors():
     """Card data for the Connectors view: the OAuth services that can be used on this server, their connected
     account, enabled toggle state, and — for connectors that fill another credential (Supabase) — that
     credential's current verdict. `can_create`: the owner can finish a connector of their own here."""
-    from services.vault import get_credentials_status
+    from services.vault import get_credentials_status, owner_logins
     from services.connectors import relay_base_url
     username = _get_username()
     creds = get_credentials_status(username)
@@ -552,7 +552,8 @@ def list_connectors():
     if relay:
         p = urlparse(relay)
         relay_origin = f'{p.scheme}://{p.netloc}'
-    return jsonify({'connectors': out, 'relay_origin': relay_origin,
+    # `logins`: what the owner types in themselves (saved through PUT /api/vault/credentials/<id>, as in /admin).
+    return jsonify({'connectors': out, 'relay_origin': relay_origin, 'logins': owner_logins(username, creds),
                     'removed': mine['removed'], 'custom_error': mine['error'],
                     'can_create': can_create, 'live_checking': checking, 'test_view': test_view, 'operator': _is_operator()})
 

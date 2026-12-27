@@ -42,8 +42,11 @@
         quickbooks: 'quickbooks',
         supabase_connect: 'supabase',
         github: 'github',
-        netlify_connect: 'netlify'
+        netlify_connect: 'netlify',
+        netlify: 'netlify',
+        supabase: 'supabase'
     };
+    const LOGINS = 'Logins and keys';
 
     const { escapeHtml, safeExternalUrl } = create;
     const LOAD_FAILED = 'The list could not be loaded just now.';
@@ -59,12 +62,23 @@
         return 'We could not check this just now' + (ago ? ' · last worked ' + ago : '') + by;
     }
 
+    /** One line for a login or key the owner types in. Saved is not "connected": only a test of it says more. */
+    function loginStatus(item) {
+        if (!item.saved) return 'Not added yet' + (item.used ? '' : ' · nothing uses it yet');
+        if (item.verdict === 'fail') return 'Saved · rejected by the provider';
+        if (!item.complete) return 'Partly filled in';
+        if (!item.used) return 'Saved · nothing uses it yet';
+        if (item.pending) return 'Saved · not active yet';
+        if (item.verdict === 'pass') return 'Saved · tested and working';
+        return item.verdict ? 'Saved · not checked' : 'Saved';
+    }
+
     /**
      * Pure helper: normalize connector & plugin payloads from /api/vault/connectors
      * and /api/plugins{,/available} into a unified explorer dataset without
      * mutating or duplicating any backend storage.
      */
-    function buildExplorerModel(connectorsList, installedPlugins, availablePlugins) {
+    function buildExplorerModel(connectorsList, installedPlugins, availablePlugins, loginsList) {
         const connectors = (Array.isArray(connectorsList) ? connectorsList : []).map((c) => {
             const live = c.live && typeof c.live === 'object' ? { state: String(c.live.state || ''), checked_at: String(c.live.checked_at || ''), managed_by: String(c.live.managed_by || '') } : null;
             const connected = live ? live.state === 'connected' && Boolean(Date.parse(live.checked_at)) : Boolean(c.connected);
@@ -134,6 +148,27 @@
             });
         }
 
+        const logins = (Array.isArray(loginsList) ? loginsList : []).map((l) => ({
+            kind: 'login',
+            id: String(l.id || ''),
+            name: String(l.name || l.id || ''),
+            description: String(l.description || ''),
+            category: LOGINS,
+            icon: ICON_BY_ID[l.id] || '',
+            type: String(l.type || 'api_key'),
+            fields: l.type === 'api_key' ? [{ id: 'value', name: 'Your key', secret: true, required: true }]
+                : (Array.isArray(l.fields) ? l.fields : []).map((f) => ({ id: String(f.id || ''), name: String(f.name || f.id || ''), secret: f.secret !== false, required: f.required !== false })),
+            saved: l.saved === true,
+            complete: l.complete === true,
+            used: l.used === true,
+            verdict: String(l.verdict || ''),
+            pending: String(l.pending || ''),
+            docs_url: safeExternalUrl(l.docs_url || ''),
+            connected: false,
+            enabled: false,
+            status: 'available'
+        }));
+
         const categories = ['All', 'Connected'];
         const seen = new Set(categories);
         for (const c of connectors) {
@@ -142,11 +177,14 @@
                 categories.push(c.category);
             }
         }
+        if (logins.length > 0) {
+            categories.push(LOGINS);
+        }
         if (plugins.length > 0 && !seen.has('Plugins')) {
             categories.push('Plugins');
         }
 
-        return { connectors, plugins, all: connectors.concat(plugins), categories };
+        return { connectors, logins, plugins, all: connectors.concat(logins, plugins), categories };
     }
 
     function filterExplorerItems(model, category, query) {
@@ -200,7 +238,8 @@
             modalOpen: false,
             activeCategory: 'All',
             searchQuery: '',
-            drawerKey: null, // "connector:<id>" or "plugin:<id>"
+            drawerKey: null, // "connector:<id>", "login:<id>" or "plugin:<id>"
+            _loginNote: {},  // id -> what the last save answered: { text, bad, canForce }
             expandedGroups: {},
             _pendingOAuthId: null,
             _pollTimer: null,
@@ -375,7 +414,7 @@
                         this.removedConnectors = Array.isArray(cxData.removed) ? cxData.removed : [];
                         if (cxData.custom_error && cxData.custom_error !== this._toldError) this._toast(cxData.custom_error, true);
                         this._toldError = cxData.custom_error || '';
-                        this.model = buildExplorerModel(cxData.connectors || [], plData.plugins || [], []);
+                        this.model = buildExplorerModel(cxData.connectors || [], plData.plugins || [], [], cxData.logins);
                         this.loaded = true;
                         this._waitForChecks(cxData.live_checking === true);
                     }
@@ -425,6 +464,60 @@
                 } finally {
                     delete this._busyIds[credId];
                     this.renderAll();
+                }
+            },
+
+            /** What was typed goes to the vault route that /admin uses too, and nowhere else. */
+            async saveLogin(form, force) {
+                const id = form.getAttribute('data-cm-login');
+                const item = this.model.logins.find((l) => l.id === id);
+                const busyKey = 'login:' + id;
+                if (!item || this._busyIds[busyKey]) return false;
+                const typed = {};
+                const inputs = Array.from(form.querySelectorAll('[data-cm-field]'));
+                inputs.forEach((el) => {
+                    const v = String(el.value || '').trim();
+                    if (v) typed[el.getAttribute('data-cm-field')] = v;
+                });
+                const say = (text, bad, canForce) => {
+                    this._loginNote[id] = { text, bad: Boolean(bad), canForce: Boolean(canForce) };
+                    this.renderModal();
+                };
+                if (!Object.keys(typed).length || (!item.complete && item.fields.some((f) => f.required && !typed[f.id]))) {
+                    say(item.complete ? 'Type what you want to change.' : 'Fill in every field.', true);
+                    return false;
+                }
+                const body = item.type === 'api_key' ? { value: typed.value } : { fields: typed };
+                if (force) body.force = true;
+                this._busyIds[busyKey] = true;
+                say('Saving...');
+                try {
+                    const r = await this._api('/api/vault/credentials/' + encodeURIComponent(id), {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(body)
+                    });
+                    const d = await r.json().catch(() => ({}));
+                    if (!r.ok || !d.ok) {
+                        delete this._busyIds[busyKey];
+                        say('Not saved. ' + (d.message || d.error || 'Please try again.'), true, d.can_force === true);
+                        return false;
+                    }
+                    // the fields as they are drawn now: they must not come back filled
+                    Array.from(doc && doc.querySelectorAll ? doc.querySelectorAll('[data-cm-field]') : []).concat(inputs).forEach((el) => { el.value = ''; });
+                    delete this._busyIds[busyKey];
+                    say(d.active === false ? d.message
+                        : d.verdict === 'pass' ? 'Saved and working.'
+                        : d.verdict === 'fail' ? 'Saved, but the provider rejected it.'
+                        : d.verdict ? 'Saved. It could not be checked just now.'
+                        : (d.restarting || []).length ? 'Saved. Your agent restarts in a few seconds to pick it up.' : 'Saved.',
+                        d.verdict === 'fail');
+                    await this.refresh();
+                    return true;
+                } catch (_) {
+                    delete this._busyIds[busyKey];
+                    say('Not saved. The server could not be reached.', true);
+                    return false;
                 }
             },
 
@@ -552,6 +645,7 @@
                 this.modalOpen = true;
                 this._checkLooks = 0;
                 if (category) this.activeCategory = category;
+                this._loginNote = {};
                 this.drawerKey = drawerKey || null;
                 this.renderModal();
                 this.refresh({ silent: true });
@@ -639,26 +733,31 @@
                 const enabled = connected.filter((c) => c.enabled);
                 const isTextMode = Boolean(win && win.TranscriptPanel && win.TranscriptPanel.textMode);
 
-                const subText = this.testView ? TEST_VIEW
+                const usable = this.loaded && !this.authDenied;
+                const subText = !usable ? '' : this.testView ? TEST_VIEW
                     : (enabled.length + ' active · ' + connected.length + ' connected');
+                const body = this.authDenied ? '<div class="cm-notice">Sign in as the owner of this account to connect apps.</div>'
+                    : !this.loaded ? '<div class="cm-notice">' + (this.errorMessage ? escapeHtml(this.errorMessage) : 'Loading...') + '</div>'
+                    : this._renderTreeBody(connected);
 
                 const icon = (paths) => '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">' + paths + '</svg>';
                 const quick = (action, label, title, paths, extra) => '<button type="button" class="cm-quick-btn" data-cm-action="' + action + '" title="' + title + '"' + (extra || '') + '>' + icon(paths) + '<span>' + label + '</span></button>';
 
-                // Connectors are what this box is for; the quick actions are one slim row under them. Where nothing
-                // can be connected, the quick actions are all there is.
+                // Connectors are what this box is for, and the part is always there: it says what can be connected, or
+                // that nothing can. The quick actions are one slim row under it.
                 pop.innerHTML =
-                    '<div class="cm-tree-panel">' + (!this.hasConnectorPart() ? '' :
+                    '<div class="cm-tree-panel">' +
                     '<div class="cm-tree-header">' +
                     '<div><div class="cm-tree-title">Connectors</div>' +
                     '<div class="cm-tree-sub">' + escapeHtml(subText) + '</div></div>' +
+                    (!usable || !(this.model.all.length || this.canCreate || this.testView) ? '' :
                     '<button type="button" class="cm-all-btn" data-cm-open-explorer="All">See all' +
-                    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg></button>' +
+                    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg></button>') +
                     '</div>' +
-                    '<div class="cm-tree-scroll">' + this._renderTreeBody(connected) + '</div>' +
-                    (!this.canCreate && !this.testView ? '' : '<div class="cm-tree-footer">' +
+                    '<div class="cm-tree-scroll">' + body + '</div>' +
+                    (!usable || !(this.canCreate || this.testView) ? '' : '<div class="cm-tree-footer">' +
                     '<button type="button" class="cm-cta-btn cc-create-row" data-cm-action="create-connector">' +
-                    icon('<path d="M12 5v14"/><path d="M5 12h14"/>') + '<span>Create a connector</span></button></div>')) +
+                    icon('<path d="M12 5v14"/><path d="M5 12h14"/>') + '<span>Create a connector</span></button></div>') +
                     '<div class="cm-quick-row" role="group" aria-label="Quick actions">' +
                     quick('upload', 'Attach', 'Attach a file or photo', '<path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>') +
                     quick('toggle-mode', 'Text only', 'Mute voice replies', '<rect x="2" y="4" width="20" height="16" rx="2"/><line x1="6" y1="8" x2="6.01" y2="8"/><line x1="10" y1="8" x2="10.01" y2="8"/><line x1="14" y1="8" x2="14.01" y2="8"/><line x1="7" y1="16" x2="17" y2="16"/>',
@@ -671,22 +770,20 @@
                 pop.onclick = (e) => this._handlePopoverClick(e);
             },
 
-            /** Something can be used here. Not known yet, or refused: no, so nothing is promised. */
-            hasConnectorPart() {
-                return this.loaded && !this.authDenied && (this.canCreate || this.testView || this.model.connectors.length > 0 ||
-                    (this.removedConnectors || []).length > 0);
-            },
-
             _renderTreeBody(connected) {
                 // what is connected stands at the top with its switch, so it is not listed a second time below
+                // installed plugins are listed only beside connectors: by themselves there is nothing to connect in them
+                const plugins = this.canCreate || this.testView || this.model.connectors.length > 0;
+                const logins = this.model.logins;
                 const groups = groupConnectorsTree(this.model)
+                    .filter((g) => plugins || g.name !== 'Plugins')
                     .map((g) => Object.assign({}, g, { items: g.items.filter((i) => !(i.kind === 'connector' && (i.connected || i.live))) }))
                     .filter((g) => g.items.length);
                 const unproven = this.model.connectors.filter((c) => c.live && !c.connected);    // no "Connected" over these
                 const find = this.findFieldHtml();
                 const adding = '<div class="cm-section-label">' + (connected.length ? 'Add more' : 'Add a connector') + '</div>' + find;
-                if (!groups.length && !connected.length && !unproven.length) {
-                    return '<div class="cm-notice">Nothing connected yet.</div>' + (find ? adding : '');
+                if (!groups.length && !connected.length && !unproven.length && !logins.length) {
+                    return '<div class="cm-notice">' + (find ? 'Nothing connected yet.' : 'Nothing can be connected here yet.') + '</div>' + (find ? adding : '');
                 }
 
                 let html = '';
@@ -697,6 +794,10 @@
                 if (unproven.length > 0) {
                     html += '<div class="cm-section-label">Set up for you</div>';
                     html += unproven.map((c) => this._renderTreeLeaf(c)).join('');
+                }
+                if (logins.length > 0) {
+                    html += '<div class="cm-section-label">' + LOGINS + '</div>';
+                    html += logins.map((l) => this._renderTreeLeaf(l)).join('');
                 }
                 if (html) {
                     if (!groups.length && !find) return html;
@@ -724,7 +825,10 @@
             _renderTreeLeaf(item) {
                 const key = item.kind + ':' + item.id;
                 let actionHtml = '';
-                if (item.live) {
+                if (item.kind === 'login') {
+                    actionHtml = '<button type="button" class="cm-mini-btn" data-cm-detail="' + escapeHtml(key) + '" aria-label="' +
+                        (item.saved ? 'Change ' : 'Add ') + escapeHtml(item.name) + '">' + (item.saved ? 'Change' : '+ Add') + '</button>';
+                } else if (item.live) {
                     actionHtml = '<button type="button" class="cm-mini-btn guided" data-cm-detail="' + escapeHtml(key) + '">Details</button>';
                 } else if (item.kind === 'connector') {
                     if (item.connected) {
@@ -744,7 +848,7 @@
                     actionHtml = '<button type="button" class="cm-mini-btn" data-cm-detail="' + escapeHtml(key) + '">' + (item.installed ? 'Installed' : 'Details') + '</button>';
                 }
 
-                const meta = item.live ? liveStatus(item.live) : item.kind === 'connector'
+                const meta = item.kind === 'login' ? loginStatus(item) : item.live ? liveStatus(item.live) : item.kind === 'connector'
                     ? (item.custom && !item.connected) ? create.rowStatus(item) : (item.connected ? (item.enabled ? ('Active · ' + (item.account || 'Connected')) : 'Connected · paused') : (item.platform_configured ? 'Sign in to connect' : 'Not ready yet'))
                     : (item.installed ? ('Plugin · ' + item.pluginStatus) : 'Catalog plugin');
 
@@ -832,6 +936,7 @@
                     return;
                 }
 
+                const typed = this._typedLogin(rootEl);      // the window is redrawn as a whole
                 const items = filterExplorerItems(this.model, this.activeCategory, this.searchQuery);
                 const sidebarHtml = this.model.categories.map((cat) => {
                     const count = filterExplorerItems(this.model, cat, '').length;
@@ -845,6 +950,8 @@
                     gridHtml = '<div class="cm-notice warn">Sign in as the owner to manage connectors and plugins.</div>';
                 } else if (!this.loaded) {
                     gridHtml = '<div class="cm-notice">' + (this.errorMessage ? escapeHtml(this.errorMessage) + ' Press Refresh to try again.' : 'Loading...') + '</div>';
+                } else if (!items.length && !this.model.all.length) {
+                    gridHtml = '<div class="cm-notice">Nothing can be connected here yet.</div>';
                 } else if (!items.length) {
                     gridHtml = '<div class="cm-notice">No connectors or plugins match your current filter.</div>';
                 } else {
@@ -875,6 +982,8 @@
                     drawerHtml +
                     '</div></div>';
 
+                this._wireLoginForm(rootEl, typed);
+
                 const searchEl = doc.getElementById('cm-modal-search');
                 if (searchEl) {
                     searchEl.addEventListener('input', () => {
@@ -898,8 +1007,68 @@
                 };
             },
 
+            _typedLogin(rootEl) {
+                const form = rootEl.querySelector ? rootEl.querySelector('[data-cm-login]') : null;
+                if (!form) return null;
+                const typed = { id: form.getAttribute('data-cm-login'), values: {}, focused: '' };
+                form.querySelectorAll('[data-cm-field]').forEach((el) => {
+                    typed.values[el.getAttribute('data-cm-field')] = el.value;
+                    if (doc.activeElement === el) typed.focused = el.getAttribute('data-cm-field');
+                });
+                return typed;
+            },
+
+            _wireLoginForm(rootEl, typed) {
+                const form = rootEl.querySelector ? rootEl.querySelector('[data-cm-login]') : null;
+                if (!form) return;
+                form.onsubmit = (e) => {
+                    e.preventDefault();
+                    this.saveLogin(form, false);
+                };
+                const force = form.querySelector('[data-cm-force]');
+                if (force) force.onclick = () => this.saveLogin(form, true);
+                if (!typed || typed.id !== form.getAttribute('data-cm-login')) return;
+                form.querySelectorAll('[data-cm-field]').forEach((el) => {
+                    const name = el.getAttribute('data-cm-field');
+                    el.value = typed.values[name] || '';
+                    if (name === typed.focused) el.focus({ preventScroll: true });
+                });
+            },
+
+            _loginBody(item) {
+                const busy = Boolean(this._busyIds['login:' + item.id]) ? ' disabled' : '';
+                const note = this._loginNote[item.id];
+                // No name attributes and method post: a form sent by accident carries nothing.
+                return '<div class="cm-kv-grid"><div class="cm-kv" style="grid-column:1 / -1;"><div class="cm-kv-k">Status</div>' +
+                    '<div class="cm-kv-v" style="white-space:normal;">' + escapeHtml(loginStatus(item)) + '</div></div></div>' +
+                    (item.description ? '<p class="cm-card-desc">' + escapeHtml(item.description) + '</p>' : '') +
+                    (item.used ? '' : '<div class="cm-notice warn">This is only stored. Your agent cannot use it yet.</div>') +
+                    (item.pending && item.used ? '<div class="cm-notice warn">' + escapeHtml(item.pending) + '</div>' : '') +
+                    '<form class="cc-form" method="post" data-cm-login="' + escapeHtml(item.id) + '">' +
+                    item.fields.map((f) => '<label class="cc-field"><span>' + escapeHtml(f.name) + '</span><input type="' + (f.secret ? 'password' : 'text') +
+                        '" data-cm-field="' + escapeHtml(f.id) + '" autocomplete="' + (f.secret ? 'new-password' : 'off') +
+                        '" autocapitalize="off" spellcheck="false" maxlength="8192"' + busy + '></label>').join('') +
+                    (note ? '<div class="cm-notice' + (note.bad ? ' warn' : '') + '" role="status">' + escapeHtml(note.text) + '</div>' : '') +
+                    '<button type="submit" class="cm-btn primary cc-btn cc-wide"' + busy + '>' + (item.saved ? 'Save changes' : 'Save') + '</button>' +
+                    (note && note.canForce ? '<button type="button" class="cm-btn cc-btn cc-wide" data-cm-force="1"' + busy + '>Save anyway</button>' : '') +
+                    '<p class="cc-small">Saved values are not shown again. Never type them into the chat.</p></form>' +
+                    (item.docs_url ? '<div><a class="cm-btn cc-btn" href="' + escapeHtml(item.docs_url) + '" target="_blank" rel="noopener noreferrer">Open ' +
+                        escapeHtml(item.name) + '</a></div>' : '');
+            },
+
             _renderExplorerCard(item) {
                 const key = item.kind + ':' + item.id;
+                if (item.kind === 'login') {
+                    return '<article class="cm-card"><div><div class="cm-card-top"><div class="cm-card-id">' +
+                        this._renderLogo(item, 'cm-card-logo') +
+                        '<div style="min-width:0;"><div class="cm-card-name">' + escapeHtml(item.name) + '</div>' +
+                        '<div class="cm-card-sub">' + escapeHtml(item.category) + '</div></div></div>' +
+                        '<span class="cm-status-pill ' + (item.verdict === 'fail' ? 'guided' : 'available') + '">' + (item.saved ? 'Saved' : 'Not added') + '</span></div>' +
+                        '<p class="cm-card-desc" style="margin-top:9px;">' + escapeHtml(item.description) + '</p>' +
+                        '<div class="cm-card-sub" style="margin-top:8px;">' + escapeHtml(loginStatus(item)) + '</div></div>' +
+                        '<div class="cm-card-footer"><button type="button" class="cm-btn primary" data-cm-detail="' + escapeHtml(key) + '">' +
+                        (item.saved ? 'Change' : 'Add') + '</button></div></article>';
+                }
                 const statusLabel = item.live ? (item.connected ? 'Connected' : item.live.state === 'checking' ? 'Checking' : 'Not checked') : item.kind === 'plugin'
                     ? (item.installed ? 'Installed' : 'Catalog')
                     : (item.custom && create.rowStatus(item)) ? create.rowStatus(item) : (item.connected ? (item.enabled ? 'Connected' : 'Paused') : (item.platform_configured ? 'Available' : 'Not ready yet'));
@@ -947,7 +1116,7 @@
                 if (sep === -1) return null;
                 const kind = key.slice(0, sep);
                 const id = key.slice(sep + 1);
-                const list = kind === 'plugin' ? this.model.plugins : this.model.connectors;
+                const list = kind === 'plugin' ? this.model.plugins : kind === 'login' ? this.model.logins : this.model.connectors;
                 return list.find((x) => x.id === id) || null;
             },
 
@@ -957,7 +1126,9 @@
 
                 let body = '';
 
-                if (item.custom) {
+                if (item.kind === 'login') {
+                    body = this._loginBody(item);
+                } else if (item.custom) {
                     body = this._ccDrawerBody(item);
                 } else if (item.live) {
                     body = '<div class="cm-kv-grid"><div class="cm-kv" style="grid-column:1 / -1;"><div class="cm-kv-k">Status</div><div class="cm-kv-v">' +
@@ -1010,7 +1181,10 @@
                 }
 
                 let footer = '';
-                if (item.custom) {
+                if (item.kind === 'login') {
+                    footer = '<span class="cm-card-sub">Also under Connections</span>' +
+                        '<a class="cm-btn" href="/admin#connections" target="_blank" rel="noopener noreferrer">Open Connections</a>';
+                } else if (item.custom) {
                     footer = this._ccDrawerFooter(item);
                 } else if (item.live) {
                     footer = '<span class="cm-card-sub">Checked when you open this menu, at most every 10 minutes</span>';
@@ -1133,6 +1307,7 @@
         filterExplorerItems,
         groupConnectorsTree,
         liveStatus,
+        loginStatus,
         createConnectorsMenu
     };
 

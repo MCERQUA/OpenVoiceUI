@@ -71,6 +71,8 @@ Both relay env vars must be identical on every instance, because they are read w
 
 ## Search apps
 
+The plus menu of the chat always has the Connectors part. Under **Logins and keys** it lists what the owner types in themselves (the same entries as Connections in `/admin`, without model and voice keys or keys the platform provides). A row opens a form; the values go to `PUT /api/vault/credentials/<id>` and saved values are not shown again. A saved entry reads "Saved", never "Connected"; an entry nothing reads says so. Where there is nothing to list, the part says that nothing can be connected yet.
+
 The connectors menu has one field at "Add a connector", **Search 360 apps** (also "Find an app" under "See all"). It searches `config/app-directory.json` by name, other common names and purpose, forgiving a typo, 8 rows at a time. The file is loaded only when the search is opened (`GET /api/vault/apps`). It shows where the owner could create a connector.
 
 Each app has one state. None of them says "connected": for an app that already has a row in the list, the search only offers to open that row.
