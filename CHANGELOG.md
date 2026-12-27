@@ -10,6 +10,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - Music pages: changing the tempo at the same pitch, or switching "keep pitch", while a song plays no longer leaves a short silence.
 - DJ booth: auto mix tapped right after the page opens now waits up to 2 seconds for the tempos before it chooses the next song.
 - Music pages: slowed with the same pitch, a loop's later laps and a seek no longer start with a trace of the sound from before them, or with a click.
+- Sing-along: on short and lying-down phones the controls, song title and timing label no longer lie on the words; a long line gets smaller letters.
+- Sing-along: ordered word timing no longer throws away timing a person pasted or shifted. A copy is kept, and "My timing" switches back to it.
+- Sing-along: a song with saved lyric lines but no word timing now gets its "Word timing" button.
 - New page: DJ booth (`[CANVAS:dj-booth]`). Two decks with EQ, filter, crossfader and a limiter; tempo and one-tap
   sync; waveforms with beats and parts; loops and jumps; voice or music off per deck when stems are saved (ordering them
   shows the credits before the click); auto mix, which blends into the next song and can keep going; four sound pads.

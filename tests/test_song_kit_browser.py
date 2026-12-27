@@ -76,11 +76,14 @@ class Stub:
         else:
             stems = {p: f'/stems/{p}.mp3' for p in ('vocal', 'instrumental')} if name in self.stems else {}
             lyrics = {'lines': LINES, 'source': 'suno', 'offset': 0, 'url': '/x'} if name == 'clicks.mp3' else None
+            saved = self.saved.get(f'singalong/lyrics-{name[:-4]}.json')
+            if not lyrics and saved:        # as the server does: saved lines are lyrics, without word timing
+                lyrics = {'lines': saved['lines'], 'source': saved['source'], 'offset': saved['offset'], 'url': '/x'}
             if name in self.words:
                 lyrics = {'words': [{'word': 'bought ', 'startS': 2, 'endS': 3}]}
             cue = {'url': '/x', 'sheet': SHEET}
         missing = [{'part': p, 'action': a, 'note': n} for p, have, a, n in (
-            ('lyrics', lyrics, 'timestamped_lyrics', 'paid once, then saved; instrumentals have none'),
+            ('lyrics', lyrics and (lyrics.get('words') or lyrics.get('source') == 'suno'), 'timestamped_lyrics', 'paid once, then saved; instrumentals have none'),
             ('stems', stems, 'stem_separate', 'paid: 10 credits vocal + instrumental, 50 all stems')) if not have]
         return {'action': 'song_kit', 'filename': name, 'title': name, 'file': {'url': '/generated_music/' + name},
                 'bpm': cue and 120, 'cue': cue, 'lyrics': lyrics, 'stems': stems, 'midi': [], 'cover_images': [],
@@ -869,6 +872,252 @@ def test_bought_words_are_the_ones_on_the_page(browser, stub, source, synced):
     s.pick('Plain')
     assert page.evaluate(shown) == want, 'and again when the song is picked anew'
     assert stub.posts == ['timestamped_lyrics']
+    s.context.close()
+
+
+@pytest.mark.parametrize('source', ['estimated', 'aligned', 'manual', 'lrc'])
+def test_saved_lines_without_word_timing_can_still_be_given_it(browser, stub, source):
+    old = [{'t0': 9, 't1': 10, 'words': [{'w': 'old', 't0': 9, 't1': 10}]}]
+    stub.saved['singalong/lyrics-plain.json'] = {'lines': old, 'source': source, 'offset': 0}
+    s = Singer(browser, stub, list(SIZES)[0])
+    page = s.page
+    s.pick('Plain')
+    assert page.inner_text('#btn-words') == 'Word timing: 0.5 credits' and stub.posts == []
+    s.wake()
+    page.evaluate('SongKit.options.pollMs = 100')
+    page.click('#btn-words')
+    page.wait_for_function("state.timingSource === 'suno' && state.lines[0].words[0].w === 'bought'", timeout=10000)
+    assert not page.is_visible('#btn-words')
+    s.pick('Clicks')
+    s.pick('Plain')
+    assert not page.is_visible('#btn-words') and page.evaluate('state.timingSource') == 'suno'
+    assert stub.posts == ['timestamped_lyrics']
+    s.context.close()
+
+
+OWN = 'singalong/lyrics-plain.own.json'
+MAIN = 'singalong/lyrics-plain.json'
+SHOWN = "[state.timingSource, state.lines.map(l => l.words.map(w => w.w).join(' ')).join('/'), state.offset]"
+MINE = [{'t0': 9, 't1': 10, 'words': [{'w': 'mine', 't0': 9, 't1': 10}]}]
+
+
+def order_words(s):
+    s.wake()
+    s.page.evaluate('SongKit.options.pollMs = 100')
+    s.page.click('#btn-words')
+    s.page.wait_for_function("state.timingSource === 'suno' && state.lines[0].words[0].w === 'bought'", timeout=10000)
+
+
+def switch(s, to):
+    s.wake()
+    assert s.page.inner_text('#btn-timing') == ('My timing' if to == 'own' else 'Word timing')
+    s.page.click('#btn-timing')
+    s.page.wait_for_function(f"(state.timingSource !== 'suno') === {str(to == 'own').lower()}")
+
+
+def again(s):
+    s.page.reload()
+    s.pick('Plain')
+
+
+@pytest.mark.parametrize('source,offset', [('manual', 0), ('lrc', 0.5), ('estimated', 1.5), ('aligned', -1)])
+def test_own_timing_is_copied_aside_and_can_be_had_back(browser, stub, source, offset):
+    stub.saved[MAIN] = {'lines': MINE, 'source': source, 'offset': offset}
+    s = Singer(browser, stub, list(SIZES)[0])
+    page = s.page
+    s.pick('Plain')
+    s.wake()
+    assert page.is_visible('#words-note') and page.inner_text('#words-note') == 'Your own timing is kept.'
+    assert page.inner_text('#btn-words') == 'Word timing: 0.5 credits' and not page.is_visible('#btn-timing')
+    s.shot(f'own-before-{source}')
+    order_words(s)
+    kept = stub.saved[OWN]
+    assert (kept['lines'], kept['source'], kept['offset']) == (MINE, source, offset)
+    words = ['suno', 'bought', offset if source == 'aligned' else 0]
+    own = [source, 'mine', offset]
+    assert page.evaluate(SHOWN) == words and not page.is_visible('#words-note')
+    again(s)
+    assert page.evaluate(SHOWN) == words
+    page.evaluate('state.current.has_word_sync = true')
+    switch(s, 'own')
+    assert page.evaluate(SHOWN) == own
+    again(s)
+    assert page.evaluate(SHOWN) == own, 'the choice holds after a reload'
+    switch(s, 'words')
+    assert page.evaluate(SHOWN)[:2] == words[:2]
+    again(s)
+    switch(s, 'own')
+    assert page.evaluate(SHOWN) == own
+    assert stub.posts == ['timestamped_lyrics']
+    s.context.close()
+
+
+def test_a_shift_made_after_going_back_is_kept_too(browser, stub):
+    stub.saved[MAIN] = {'lines': MINE, 'source': 'manual', 'offset': 0}
+    s = Singer(browser, stub, list(SIZES)[0])
+    page = s.page
+    s.pick('Plain')
+    order_words(s)
+    switch(s, 'own')
+    s.wake()
+    page.click('#nudge-fwd')
+    switch(s, 'words')
+    assert stub.saved[OWN]['offset'] == 0.5
+    switch(s, 'own')
+    assert page.evaluate(SHOWN) == ['manual', 'mine', 0.5]
+    s.context.close()
+
+
+def test_the_copy_fails_so_the_saved_timing_is_not_touched(browser, stub):
+    saved = {'lines': MINE, 'source': 'manual', 'offset': 0}
+    stub.saved[MAIN] = dict(saved)
+    s = Singer(browser, stub, list(SIZES)[0])
+    page = s.page
+    page.route('**/lyrics-plain.own.json', lambda route: route.fulfill(status=500)
+               if route.request.method == 'POST' else route.continue_())
+    s.pick('Plain')
+    order_words(s)
+    assert 'was not replaced' in page.inner_text('body')
+    assert stub.saved[MAIN] == saved and OWN not in stub.saved
+    s.errors.clear()                                  # the refused save shows in the console
+    again(s)
+    assert page.evaluate(SHOWN) == ['manual', 'mine', 0]
+    page.unroute('**/lyrics-plain.own.json')
+    switch(s, 'words')                                # the bought words are still to be had
+    assert stub.saved[OWN]['lines'] == MINE and stub.saved[MAIN]['source'] == 'suno'
+    assert stub.posts == ['timestamped_lyrics']
+    s.context.close()
+
+
+def test_words_that_arrive_by_themselves_keep_a_shift_too(browser, stub):
+    stub.saved[MAIN] = {'lines': MINE, 'source': 'estimated', 'offset': 2}
+    s = Singer(browser, stub, list(SIZES)[0])
+    page = s.page
+    s.pick('Clicks')
+    stub.words.add('plain.mp3')
+    page.evaluate("state.tracks.find(t => t.filename === 'plain.mp3').has_word_sync = true")
+    s.pick('Plain')
+    assert page.evaluate(SHOWN) == ['suno', 'bought', 0]
+    assert stub.saved[OWN]['offset'] == 2 and stub.posts == []
+    s.context.close()
+
+
+@pytest.mark.parametrize('source', ['estimated', 'aligned'])
+def test_timing_nobody_touched_needs_no_copy(browser, stub, source):
+    stub.saved[MAIN] = {'lines': MINE, 'source': source, 'offset': 0}
+    s = Singer(browser, stub, list(SIZES)[0])
+    page = s.page
+    s.pick('Plain')
+    s.wake()
+    assert page.is_visible('#btn-words') and not page.is_visible('#words-note')
+    order_words(s)
+    assert OWN not in stub.saved and not page.is_visible('#btn-timing')
+    s.context.close()
+
+
+@pytest.mark.parametrize('shape', ['phone', 'lying'])
+def test_the_timing_buttons_fit_the_phone(browser, stub, shape):
+    stub.saved[MAIN] = {'lines': MINE, 'source': 'manual', 'offset': 0}
+    s = Singer(browser, stub, 'phone')
+    page = s.page
+    if shape == 'lying':
+        page.set_viewport_size({'width': 844, 'height': 390})
+    s.pick('Plain')
+    for state in ('offer', 'back'):
+        s.wake()
+        assert page.evaluate(SMALL) == []
+        s.shot(f'{shape}-{state}')
+        boxes = page.evaluate("['#btn-repeat', '#btn-words', '#words-note', '#btn-timing', '#play'].map(q => "
+                              "document.querySelector(q).getBoundingClientRect()).filter(b => b.width)"
+                              ".map(b => [b.left, b.top, b.right, b.bottom])")
+        assert all(a >= 0 and b >= 0 and c <= page.viewport_size['width'] and d <= page.viewport_size['height']
+                   for a, b, c, d in boxes), boxes
+        assert not any(a[0] < b[2] - 1 and b[0] < a[2] - 1 and a[1] < b[3] - 1 and b[1] < a[3] - 1
+                       for i, a in enumerate(boxes) for b in boxes[i + 1:]), boxes
+        if state == 'offer':
+            order_words(s)
+    assert s.errors == []
+    s.context.close()
+
+
+def test_a_shift_on_word_timing_survives_going_to_my_timing_and_back(browser, stub):
+    words = [{'t0': 2, 't1': 3, 'words': [{'w': 'bought', 't0': 2, 't1': 3}]}]
+    stub.words.add('plain.mp3')
+    stub.saved[MAIN] = {'lines': words, 'source': 'suno', 'offset': 0.5}
+    stub.saved[OWN] = {'lines': MINE, 'source': 'manual', 'offset': 0}
+    s = Singer(browser, stub, list(SIZES)[0])
+    page = s.page
+    s.pick('Plain')
+    switch(s, 'own')
+    s.wake()
+    page.click('#nudge-back')
+    again(s)
+    assert page.evaluate(SHOWN) == ['manual', 'mine', -0.5]
+    switch(s, 'words')
+    assert page.evaluate(SHOWN) == ['suno', 'bought', 0.5]
+    switch(s, 'own')
+    assert page.evaluate(SHOWN) == ['manual', 'mine', -0.5]
+    s.context.close()
+
+
+SCREENS = {'lying': (844, 390), 'lying-small': (667, 375), 'upright': (390, 844), 'upright-small': (360, 640)}
+# boxes of the lyric lines and of everything else that is shown, with a name each
+BOXES = """() => {
+  const seen = e => { const b = e.getBoundingClientRect(), c = getComputedStyle(e);
+    return b.width > 0 && b.height > 0 && c.visibility !== 'hidden' && +c.opacity > 0.05; };
+  const box = e => { const b = e.getBoundingClientRect();
+    return [e.id || e.textContent.trim().slice(0, 20), b.left, b.top, b.right, b.bottom]; };
+  const all = q => [...document.querySelectorAll(q)].filter(seen).map(box);
+  // where the letters are, not the line's own box: text can spill out of that
+  const text = e => { const r = document.createRange(); r.selectNodeContents(e); const q = [...r.getClientRects()], b = e.getBoundingClientRect();
+    const clip = getComputedStyle(e).overflow === 'hidden';
+    return [e.id, Math.min(...q.map(x => x.left)), Math.max(clip ? b.top : -1e4, Math.min(...q.map(x => x.top))),
+      Math.max(...q.map(x => x.right)), Math.min(clip ? b.bottom : 1e4, Math.max(...q.map(x => x.bottom)))]; };
+  return { lyrics: [...document.querySelectorAll('.lyr-line:not(:empty)')].filter(seen).map(text),
+    others: all('#tp-title, #t-title, #timing-badge.show, #words-note, #hud button, #transport button, #transport input'),
+    rows: Math.round(document.getElementById('line-cur').offsetHeight / parseFloat(getComputedStyle(document.getElementById('line-cur')).lineHeight)) };
+}"""
+LONG = 'and we keep on singing this very long line until it has to take a second row'
+
+
+def overlaps(a, b):
+    return a[1] < b[3] - 1 and b[1] < a[3] - 1 and a[2] < b[4] - 1 and b[2] < a[4] - 1
+
+
+@pytest.mark.parametrize('saved', ['offer', 'back'])
+@pytest.mark.parametrize('screen', SCREENS)
+def test_nothing_lies_on_the_lyrics(browser, stub, screen, saved):
+    line = lambda t0, t1, text: {'t0': t0, 't1': t1, 'words': [{'w': w, 't0': t0, 't1': t1} for w in text.split()]}
+    stub.saved[MAIN] = {'lines': [line(0, 0.1, 'the line before'), line(0.1, 60, LONG), line(60, 70, 'the next line')],
+                        'source': 'manual', 'offset': 0}
+    stub.stems.add('plain.mp3')                   # the voice slider too: the practice row wraps
+    if saved == 'back':
+        stub.words.add('plain.mp3')               # words saved as well: the button back and forth
+    width, height = SCREENS[screen]
+    s = Singer(browser, stub, 'phone', reduced_motion='reduce')
+    page = s.page
+    page.set_viewport_size({'width': width, 'height': height})
+    s.pick('Plain')
+    s.wake()
+    page.wait_for_timeout(600)
+    got = page.evaluate(BOXES)
+    s.shot(f'{screen}-{saved}')
+    names = [b[0] for b in got['others']]
+    assert 'timing-badge' in names and ('t-title' in names) != ('tp-title' in names), names
+    assert ('btn-words' in names) == (saved == 'offer') and ('btn-timing' in names) == (saved == 'back'), names
+    assert len(got['lyrics']) >= 2 and got['rows'] >= 2, got
+    bad = [(a[0], b[0]) for a in got['lyrics'] for b in got['others'] if overlaps(a, b)]
+    bad += [(a[0], b[0]) for i, a in enumerate(got['others']) for b in got['others'][i + 1:] if overlaps(a, b)]
+    bad += [(b[0], 'off screen') for b in got['lyrics'] + got['others']
+            if b[1] < -1 or b[2] < -1 or b[3] > width + 1 or b[4] > height + 1]
+    assert not bad, bad
+    assert page.evaluate(SMALL) == []
+    # controls faded out: the lyrics have the whole height
+    page.wait_for_function("document.body.classList.contains('chrome-hidden')", timeout=8000)
+    page.wait_for_timeout(900)
+    free = page.evaluate("""() => { const e = document.getElementById('lyrics'), c = getComputedStyle(e);
+      return (e.clientHeight - parseFloat(c.paddingTop) - parseFloat(c.paddingBottom)) / innerHeight; }""")
+    assert free > 0.8 and 'timing-badge' not in [b[0] for b in page.evaluate(BOXES)['others']]
     s.context.close()
 
 
