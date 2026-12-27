@@ -7,6 +7,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- New page: Dance stage (`[CANVAS:dance-stage]`). One to five characters dance to one of your songs in time with its beat
+  and parts, with the words to sing along. The same song is always danced the same way. "Dance along" names the next
+  move. A song without a beat map is swayed to, and the page says so. Calm lights follow the reduced-motion setting.
 - New page: DJ booth (`[CANVAS:dj-booth]`). Two decks with EQ, filter, crossfader and a limiter; tempo and one-tap
   sync; waveforms with beats and parts; loops and jumps; voice or music off per deck when stems are saved (ordering them
   shows the credits before the click); auto mix, which blends into the next song and can keep going; four sound pads.

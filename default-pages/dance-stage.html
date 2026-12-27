@@ -67,8 +67,20 @@
   #buttons { display:flex; align-items:center; justify-content:center; gap:8px; flex-wrap:wrap; }
   #play { width:56px; height:56px; padding:0; border:none; background:var(--accent); color:#04141a; }
   #play svg { width:26px; height:26px; fill:currentColor; stroke:none; }
-  #buy-row { display:flex; justify-content:center; gap:8px; flex-wrap:wrap; }
+  #buy-row { display:flex; justify-content:center; gap:8px; }
+  #buy-row .btn { flex:0 1 auto; min-width:0; padding:4px 12px; font-size:12px; line-height:1.25; }
   #buy-row:empty { display:none; }
+
+  /* small phones: less room for words and buttons, more for the dancers */
+  @media (max-width:400px) { :root { --inset-x:48px; } #buttons { gap:6px; flex-wrap:nowrap; } #buttons .btn:not(#play) { padding:0 11px; } }
+  @media (orientation:portrait) and (max-height:700px) {
+    #words { height:92px; padding-top:4px; }
+    #line-cur { font-size:23px; }
+    #line-next { font-size:13px; margin-top:3px; }
+    #top { padding-top:calc(4px + env(safe-area-inset-top)); padding-bottom:2px; }
+    #ctl { gap:2px; padding-bottom:calc(6px + env(safe-area-inset-bottom)); }
+    #seek { height:24px; }
+  }
 
   /* lying down: the picture on the left, words and buttons beside it */
   @media (orientation:landscape) and (max-height:560px) {
@@ -79,17 +91,23 @@
     #line-cur { font-size:26px; }
     #stage-note { max-width:calc(100% - 20px); }
   }
+  /* a wide screen: position and buttons share one line, so the stage is taller */
   @media (min-width:900px) and (min-height:561px) {
-    #words { height:150px; }
-    #line-cur { font-size:44px; }
-    #line-next { font-size:20px; }
+    #words { height:112px; }
+    #line-cur { font-size:40px; }
+    #line-next { font-size:18px; }
+    #ctl { display:grid; grid-template-columns:auto minmax(0,1fr) auto; grid-template-areas:"parts parts parts" "buttons seek buy"; align-items:center; column-gap:16px; }
+    #parts { grid-area:parts; justify-content:safe center; }
+    #seek-row { grid-area:seek; }
+    #buttons { grid-area:buttons; }
+    #buy-row { grid-area:buy; }
   }
 
   /* ── settings: lies over the picture only, never over the words ── */
   #settings { position:absolute; inset:0; overflow-y:auto; background:rgba(7,11,18,.96); padding:12px var(--inset-x); display:flex; flex-direction:column; gap:12px; }
   #settings h2 { font-size:15px; }
   #settings .row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:13px; font-weight:700; }
-  #settings .row span { min-width:74px; }
+  #settings .row span { flex:0 0 100%; margin-bottom:-2px; }
   #settings p { font-size:12px; color:rgba(232,238,247,.65); line-height:1.45; }
 
   /* ── the song list ── */
@@ -171,7 +189,7 @@ const SETTINGS = '/api/canvas/data/dancestage/settings.json';
 const app = {
   songs: [], tab: 'generated', query: '', song: null, loadNo: 0,
   player: null, context: null, analyser: null, mouthData: null,
-  kit: null, sheet: null, mapped: false, lines: [], timing: '', offset: 0,
+  kit: null, sheet: null, map: null, mapped: false, lines: [], timing: '', offset: 0,
   routine: null, stage: null, stageError: '', stageReady: null,
   count: 0, calm: reduced.matches, along: false, behind: false, repeat: false,
   quiet: !reduced.matches,
@@ -390,14 +408,15 @@ function buildRoutine(sheet, duration, count, name, dances) {
     const from = rest.length ? rest : fit;
     return from[Math.floor(rand() * from.length)];
   };
+  const firstChorus = Math.floor(seeded(`${name}|chorus`)() * CHORUS.length);    // songs do not all open alike
   // one plan for a block of up to 8 bars. The same key gives the same plan, so a chorus comes back as it was.
   const plans = new Map();
-  const plan = (key, kind, block, energy, turn) => {
+  const plan = (key, kind, block, energy) => {
     if (plans.has(key)) return plans.get(key);
     const rand = seeded(`${name}|${key}`);
     let p;
     if (kind === 'hook') {
-      const style = CHORUS[(block + turn) % CHORUS.length];
+      const style = CHORUS[(block + firstChorus) % CHORUS.length];
       const tierClips = [pick(rand, 'big', [])];
       p = { style: style.split('-')[0], formation: style === 'mirror' ? 'triangle' : style === 'canon' ? 'line' : style.split('-')[1], lead: tierClips[0], others: tierClips[0] };
     } else if (kind === 'intro' || kind === 'breakdown' || kind === 'outro' || energy < whole * 0.6) {
@@ -425,7 +444,7 @@ function buildRoutine(sheet, duration, count, name, dances) {
       let end = Math.min(part.end, bar + 8);
       if (part.end - end < 2) end = part.end;
       const key = part.kind === 'hook' ? `hook:${block}` : `${part.kind}:${n}:${block}`;
-      segments.push({ beat: barBeat(bar), end: barBeat(end), kind: part.kind, energy: part.energy, block, ...plan(key, part.kind, block, part.energy, 0), key });
+      segments.push({ beat: barBeat(bar), end: barBeat(end), kind: part.kind, energy: part.energy, block, ...plan(key, part.kind, block, part.energy), key });
       bar = end;
     }
   }
@@ -472,9 +491,12 @@ function buildRoutine(sheet, duration, count, name, dances) {
       let i = track.length - 1;
       while (i >= 0 && track[i].beat > a.beat) i--;
       if (i < 0) continue;
-      const back = { ...track[i], beat: a.beat + a.dur, anchor: track[i].anchor ?? track[i].beat };
       const pose = { beat: a.beat, clip: d ? 'finger_guns' : 'point_up', mirror: order.indexOf(d) > order.indexOf(0), pose: true };
-      track.splice(i + 1, 0, pose, back);
+      // after the pose: the move he was in, or the new one if a part began meanwhile
+      let after = i;
+      while (after + 1 < track.length && track[after + 1].beat <= a.beat + a.dur) after++;
+      const back = { ...track[after], beat: a.beat + a.dur, anchor: track[after].anchor ?? track[after].beat };
+      track.splice(i + 1, after - i, pose, back);
     }
   }
   return { bpm, segments: kept, accents: clear, tracks, finalBeat, endBeat, count };
@@ -560,7 +582,6 @@ async function openSong(song) {
   const cue = app.kit && app.kit.cue;
   app.sheet = cue || null;
   app.mapped = !!(cue && cue.beats && cue.beats.length >= 8 && (app.kit.bpm || cue.bpm));
-  app.saved = saved;
   resolveWords(saved);
   await app.stageReady;
   if (no !== app.loadNo) return;
@@ -579,7 +600,8 @@ function baseNote() {
 }
 function makeRoutine() {
   app.routine = app.mapped && app.stage ? buildRoutine(app.sheet, app.player.duration, app.stage.count, app.song.filename, app.stage.dances) : null;
-  if (app.stage) app.stage.setSong(app.routine, app.mapped ? beatMap(app.sheet) : null);
+  app.map = app.mapped ? beatMap(app.sheet) : null;
+  if (app.stage) app.stage.setSong(app.routine, app.map);
 }
 function startStage() {
   if (app.stageReady) return;
@@ -742,7 +764,7 @@ function tickPage() {
   const cur = fmt(t), dur = fmt(d);
   if ($('t-cur').textContent !== cur) $('t-cur').textContent = cur;
   if ($('t-dur').textContent !== dur) $('t-dur').textContent = dur;
-  drawCue(app.routine ? beatMap(app.sheet).at(t) : null);
+  drawCue(app.routine ? app.map.at(t) : null);
   if (app.repeat && app.player.playing && !app.player.loop) loopHere(t);
 }
 
@@ -1067,7 +1089,7 @@ async function createStage(canvas, count) {
   });
 
   /* ── where everyone stands ── */
-  const state = { count: 0, routine: null, map: null, quality: 0, wide: 0, az: 0, el: 0, last: 0, frames: [], slow: 0, raf: 0, dead: false, pulses: [], level: 0, walk: 0 };
+  const state = { count: 0, routine: null, map: null, quality: 0, wide: 0, az: 0, el: 0, last: 0, frames: [], slow: 0, raf: 0, dead: false, level: 0, walk: 0 };
   let viewW = 1, viewH = 1;
   const gap = () => (viewW / viewH > 1.15 ? WIDE_GAP : NARROW_GAP);
   function place(formation, d, n) {
@@ -1155,7 +1177,7 @@ async function createStage(canvas, count) {
     const R = state.routine, map = state.map, seconds = map.time(state.walk) - map.time(beat);
     if (seconds <= 0) return out;
     const order = slotOrder(R.count), slot = order.indexOf(d), lead = order.indexOf(0);
-    const side = Math.sign(slot - lead), far = side ? 2.6 : 1.5;
+    const side = Math.sign(slot - lead), far = side && viewW / viewH > 1.15 ? 2.6 : 1.5;
     const total = map.time(state.walk), speed = Math.max(0.8, far / Math.max(1, total));
     const left = Math.min(far, seconds * speed);
     if (side) out.x += side * left; else out.z -= left;
@@ -1255,14 +1277,38 @@ async function createStage(canvas, count) {
     if (state.slow >= 2 && state.quality < 3) { state.quality++; state.slow = 0; if (state.quality >= 2) wall.userData.still = true; }
   }
 
+  /* a dancer put on the floor as solve() says, with the shadows under him */
+  const toeY = bone => bone.matrixWorld.elements[13];
+  function stand(d, s) {
+    pose(d, s.layers);
+    d.holder.position.set(s.x, 0, s.z);
+    d.holder.rotation.y = s.yaw;
+    d.model.position.y = d.baseY;
+    d.holder.updateMatrixWorld(true);
+    // the lower shoe stands on the floor; a jump lifts from there
+    const low = Math.min(toeY(d.bones.LeftToeBase), toeY(d.bones.RightToeBase));
+    d.lift = s.y;
+    d.holder.position.y = d.toeRest - low + s.y;
+    d.holder.updateMatrixWorld(true);
+    const hips = d.bones.Hips.matrixWorld.elements;
+    const shade = 1 / (1 + s.y * 7);
+    d.shadow.position.set(hips[12], d.shadow.position.y, hips[14]);
+    d.shadow.material.opacity = 0.75 * shade;
+    [d.bones.LeftToeBase, d.bones.RightToeBase].forEach((bone, k) => {
+      const e = bone.matrixWorld.elements;
+      d.feet[k].position.set(e[12], d.feet[k].position.y, e[14]);
+      d.feet[k].material.opacity = shade;
+    });
+  }
+
   /* ── one frame ── */
   const colours = { sky: '', a: new T.Color(), b: new T.Color() };
-  let wallKey = '', hitAt = -9, stats = { ms: 0, calls: 0, triangles: 0 };
-  const toeY = bone => bone.matrixWorld.elements[13];
+  let wallKey = '', stats = { ms: 0, calls: 0, triangles: 0 };
   function drawFrame(dt, now) {
     const started = performance.now();
     const player = app.player, seconds = now / 1000;
     const t = player ? player.time : 0, playing = !!(player && player.playing);
+    state.heard = player ? player.heard : 0;     // the moment this picture was made for
     const R = state.routine, map = state.map;
     const beat = R ? map.at(t) : null;
     // the sound itself: used for the sway of a song without a beat map, and for the wall
@@ -1292,25 +1338,7 @@ async function createStage(canvas, count) {
         if (!R && playing) s.yaw = Math.sin(seconds * 0.9 + i * 0.6) * (0.08 + 0.25 * state.level);
       }
       if (app.along && app.behind) { s.yaw += Math.PI; }
-      pose(d, s.layers);
-      d.holder.position.set(s.x, 0, s.z);
-      d.holder.rotation.y = s.yaw;
-      d.model.position.y = d.baseY;
-      d.holder.updateMatrixWorld(true);
-      // the lower shoe stands on the floor; a jump lifts from there
-      const low = Math.min(toeY(d.bones.LeftToeBase), toeY(d.bones.RightToeBase));
-      d.lift = s.y;
-      d.holder.position.y = d.toeRest - low + s.y;
-      d.holder.updateMatrixWorld(true);
-      const hips = d.bones.Hips.matrixWorld.elements;
-      const shade = 1 / (1 + s.y * 7);
-      d.shadow.position.set(hips[12], d.shadow.position.y, hips[14]);
-      d.shadow.material.opacity = 0.75 * shade;
-      [d.bones.LeftToeBase, d.bones.RightToeBase].forEach((bone, k) => {
-        const e = bone.matrixWorld.elements;
-        d.feet[k].position.set(e[12], d.feet[k].position.y, e[14]);
-        d.feet[k].material.opacity = shade;
-      });
+      stand(d, s);
       d.ring.position.set(s.x, d.ring.position.y, s.z);
       d.pool.position.set(s.x, d.pool.position.y, s.z);
       const sings = i === 0 ? mouthAt(t) : 0;
@@ -1329,8 +1357,6 @@ async function createStage(canvas, count) {
       const every = map.spb < 0.34 ? 2 : 1;
       const phase = ((beat / every) % 1 + 1) % 1;
       pulse = Math.pow(1 - phase, 3) * (seg.kind === 'hook' || seg.kind === 'end' ? 1 : 0.55);
-      const count = Math.floor(beat / every);
-      if (count !== state.beatNo) { state.beatNo = count; state.pulses.push(now); if (state.pulses.length > 40) state.pulses.shift(); }
     }
     sideA.intensity = 2 + pulse * 1.3;
     sideB.intensity = 2 + pulse * 1.3;
@@ -1391,7 +1417,7 @@ async function createStage(canvas, count) {
     dances,
     get count() { return state.count; },
     setCount,
-    setSong(routine, map) { state.routine = routine; state.map = map; state.pulses.length = 0; at.cut = -1; view.yaw = view.pitch = 0; walkOn(); },
+    setSong(routine, map) { state.routine = routine; state.map = map; at.cut = -1; view.yaw = view.pitch = 0; walkOn(); },
     run() { visibility(); },
     dispose() {
       state.dead = true;
@@ -1411,11 +1437,23 @@ async function createStage(canvas, count) {
     },
     /* read by the page's tests */
     probe: {
-      state: () => ({ ...stats, quality: state.quality, count: state.count, walk: state.walk, pulses: [...state.pulses], memory: { ...renderer.info.memory }, frameNo: renderer.info.render.frame, az: at.az, el: at.el }),
+      state: () => ({ ...stats, heard: state.heard, light: sideA.intensity, quality: state.quality, count: state.count, walk: state.walk, memory: { ...renderer.info.memory }, frameNo: renderer.info.render.frame, az: at.az, el: at.el }),
       solve: (d, beat) => (state.walk && beat < state.walk ? walking(d, beat, solve(d, beat)) : solve(d, beat)),
       place,
+      // the whole cost of one frame in ms, the graphics chip included (reading a dot back waits for it)
+      cost(frames) {
+        const gl = renderer.getContext(), dot = new Uint8Array(4), from = performance.now();
+        for (let i = 0; i < frames; i++) { drawFrame(1 / 60, from + i * 16); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, dot); }
+        return (performance.now() - from) / frames;
+      },
+      // everyone as they are at this beat, without drawing: for measuring a whole routine at once
+      at(beat, settle) {
+        dancers.forEach((d, i) => { let s = solve(i, beat); if (state.walk && beat < state.walk) s = walking(i, beat, s); stand(d, s); });
+        if (settle) { resize(); frame(100, 0, beat); camera.updateMatrixWorld(true); }
+        return this.dancers();
+      },
       dancers: () => dancers.map(d => {
-        const names = ['Hips', 'Head', 'HeadTop_End', 'LeftToeBase', 'RightToeBase', 'LeftHand', 'RightHand'];
+        const names = ['Hips', 'Head', 'HeadTop_End', 'LeftFoot', 'RightFoot', 'LeftToeBase', 'RightToeBase', 'LeftHand', 'RightHand'];
         const bones = {}, screen = {};
         for (const n of names) {
           const e = d.bones[n].matrixWorld.elements;
@@ -1423,7 +1461,7 @@ async function createStage(canvas, count) {
           const v = new T.Vector3(e[12], e[13], e[14]).project(camera);
           screen[n] = [(v.x + 1) / 2 * viewW, (1 - v.y) / 2 * viewH];
         }
-        return { bones, screen, lift: d.lift, yaw: d.holder.rotation.y, layers: d.layers.map(l => ({ clip: l.clip, weight: l.weight, time: d.actions.get(l.clip).time / d.actions.get(l.clip).getClip().duration })) };
+        return { bones, screen, floor: d.toeRest, size: [viewW, viewH], lift: d.lift, yaw: d.holder.rotation.y, layers: d.layers.map(l => ({ clip: l.clip, weight: l.weight, time: d.actions.get(l.clip).time / d.actions.get(l.clip).getClip().duration })) };
       }),
       pose: (d, layers) => { pose(dancers[d], layers); dancers[d].holder.position.set(0, 0, 0); dancers[d].holder.rotation.y = 0; dancers[d].holder.updateMatrixWorld(true); return Object.fromEntries(Object.entries(dancers[d].bones).map(([k, b]) => [k, [b.matrixWorld.elements[12], b.matrixWorld.elements[13], b.matrixWorld.elements[14]]])); },
       mirrored,

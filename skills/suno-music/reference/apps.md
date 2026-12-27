@@ -135,6 +135,7 @@ suno '{"action":"midi_info","filename":"acme-anthem.mp3"}'
 3. Mouth: drive it from the isolated vocal (`stems.vocal`, else `stem_separate`).
 4. Steps: `stem_separate` with `split_stem`, then `midi` for `drums`; one step per drum note `start`.
 5. Words on screen: `lyrics`. The built-in avatar already reacts to cue sheets.
+6. A ready stage with dancers and words: `[CANVAS:dance-stage]`.
 
 ## Talking and radio
 
