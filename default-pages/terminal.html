@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026.12.24-phone-pass -->
+<!-- openvoiceui-version: 2026.12.27-clear-of-app-buttons -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -7,6 +7,8 @@
 <meta name="page-icon" content="terminal">
 <title>Terminal</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css">
+<script>/* in the app's canvas the app's own buttons lie over the page (the class and variables of _shared/song-kit.js) */
+try{if(window.frameElement&&frameElement.id==='canvas-iframe')document.documentElement.classList.add('in-app')}catch(e){}</script>
 <style>
   html,body { margin:0; height:100%; background:#0a0a0a; }
   /* position:fixed + inset:0 fills the viewport, ignoring the canvas
@@ -24,6 +26,10 @@
   #note { display:none; flex:none; padding:10px 12px; background:#1c1313; border-bottom:1px solid #4a2323; color:#fca5a5; font:14px/1.45 -apple-system,Segoe UI,sans-serif; }
   .xterm .xterm-viewport::-webkit-scrollbar { width:6px; }
   .xterm .xterm-viewport::-webkit-scrollbar-thumb { background:#3a3a3a; border-radius:99px; }
+  /* In the app: out from under the app's own buttons, the text too. */
+  :root.in-app{--app-top:40px;--app-side:52px}
+  @media (orientation:portrait) and (max-width:768px){:root.in-app{--app-side:50px}}
+  :root.in-app #app { top:var(--app-top); left:var(--app-side); right:var(--app-side); }
 </style>
 </head>
 <body>
