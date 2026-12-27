@@ -25,26 +25,7 @@ PAGES = sorted(p.stem for p in (ROOT / 'default-pages').glob('*.html'))
 NEVER_KNOWN = ('beat-game', 'dance-stage', 'dj-booth', 'sing-along')
 
 # (page, size): {control: why a finger does not get to it}
-KNOWN = {
-    ('desktop', 'lying'): {'start-btn': 'under the app: console-button'},
-    ('desktop', 'desktop'): {'start-btn': 'under the app: console-button'},
-    ('file-explorer', 'upright'): {'start-btn': 'under the app: console-button'},
-    ('file-explorer', 'lying'): {'AI Music': 'under the app: controls-left', 'All Agent Files': 'under the app: controls-left', 'Business': 'under the app: controls-left', 'Canvas Pages': 'under the app: controls-left', 'Date Modified': 'under the app: canvas-button', 'Memory': 'under the app: controls-left', 'Music': 'under the app: controls-left', 'My Files': 'under the app: controls-left', 'Transcripts': 'under the app: controls-left', 'Uploads': 'under the app: controls-left', 'Websites': 'under the app: controls-left', 'start-btn': 'under the app: console-button'},
-    ('file-explorer', 'small'): {'Name ▲': 'under the app: call-button', 'Size': 'under the app: music-button', 'start-btn': 'under the app: console-button'},
-    ('file-explorer', 'desktop'): {'All Agent Files': 'under the app: wake-button', 'Business': 'under the app: wake-button', 'Memory': 'under the app: controls-left', 'Transcripts': 'under the app: controls-left', 'start-btn': 'under the app: console-button'},
-    ('grid-creator', 'upright'): {'Back': 'under the app: canvas-menu-button'},
-    ('grid-creator', 'lying'): {'Back': 'under the app: canvas-menu-button'},
-    ('grid-creator', 'small'): {'Back': 'under the app: canvas-menu-button'},
-    ('grid-creator', 'desktop'): {'Back': 'under the app: canvas-menu-button'},
-    ('image-splitter', 'upright'): {'← Back': 'under the app: canvas-menu-button'},
-    ('image-splitter', 'lying'): {'← Back': 'under the app: canvas-menu-button'},
-    ('image-splitter', 'small'): {'← Back': 'under the app: canvas-menu-button'},
-    ('image-splitter', 'desktop'): {'← Back': 'under the app: canvas-menu-button'},
-    ('terminal', 'upright'): {'reconnect': 'under the app: auth-section'},
-    ('terminal', 'lying'): {'reconnect': 'under the app: auth-section'},
-    ('terminal', 'small'): {'reconnect': 'under the app: auth-section'},
-    ('terminal', 'desktop'): {'reconnect': 'under the app: auth-section'},
-}
+KNOWN = {}
 
 
 def stand_in_app():
