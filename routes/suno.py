@@ -3448,44 +3448,46 @@ def _action_stem_separate(_q, body: dict):
                         'response': f'Stems folder is not writable on the server ({exc}). '
                                     'Fix permissions on canvas-pages/_data/stems before separating (each attempt is billed).'})
 
-    # Already separated → free, instant.
-    again = _flag(_q, body, 'repeat')     # only on purpose: it is charged again
-    if not again and _stem_covered(name_stem, sep_type, wanted_stem):
-        disk = _stem_disk_urls(name_stem)
-        return jsonify({'action': 'complete', 'task_id': 'cached', 'stems': disk,
-                        'vocal_url': disk.get('vocal'), 'instrumental_url': disk.get('instrumental'),
-                        'response': 'Stems already separated (cached).'})
+    # Two equal orders at the same moment: the second waits here and then finds the first one's mark.
+    with _side_order_lock:
+        # Already separated → free, instant.
+        again = _flag(_q, body, 'repeat')     # only on purpose: it is charged again
+        if not again and _stem_covered(name_stem, sep_type, wanted_stem):
+            disk = _stem_disk_urls(name_stem)
+            return jsonify({'action': 'complete', 'task_id': 'cached', 'stems': disk,
+                            'vocal_url': disk.get('vocal'), 'instrumental_url': disk.get('instrumental'),
+                            'response': 'Stems already separated (cached).'})
 
-    # A paid separation is already in flight → reuse it, don't buy another.
-    pending = _stem_read_pending(name_stem)
-    if pending:
-        _spawn_stem_poller(pending['task_id'], name_stem)
-        if (pending.get('type') or sep_type, pending.get('stem') or '') != (sep_type, wanted_stem):
-            return jsonify({'action': 'error', 'code': 'stem_busy', 'task_id': pending['task_id'],
-                            'response': f"A {pending.get('type')} of this song is still running. Fetch it with "
-                                        'stem_result, then ask for this one. Nothing was ordered.'})
-        return jsonify({'action': 'generating', 'task_id': pending['task_id'],
-                        'kind': 'stem_separate', 'reused': True,
-                        'response': 'Separation already in progress — resuming the existing task (not re-billed).'})
+        # A paid separation is already in flight → reuse it, don't buy another.
+        pending = _stem_read_pending(name_stem)
+        if pending:
+            _spawn_stem_poller(pending['task_id'], name_stem)
+            if (pending.get('type') or sep_type, pending.get('stem') or '') != (sep_type, wanted_stem):
+                return jsonify({'action': 'error', 'code': 'stem_busy', 'task_id': pending['task_id'],
+                                'response': f"A {pending.get('type')} of this song is still running. Fetch it with "
+                                            'stem_result, then ask for this one. Nothing was ordered.'})
+            return jsonify({'action': 'generating', 'task_id': pending['task_id'],
+                            'kind': 'stem_separate', 'reused': True,
+                            'response': 'Separation already in progress — resuming the existing task (not re-billed).'})
 
-    request_body = {'taskId': task_id, 'audioId': audio_id, 'type': sep_type, 'stemName': stem_name}
-    if SUNO_CALLBACK_URL:
-        request_body['callBackUrl'] = SUNO_CALLBACK_URL
+        request_body = {'taskId': task_id, 'audioId': audio_id, 'type': sep_type, 'stemName': stem_name}
+        if SUNO_CALLBACK_URL:
+            request_body['callBackUrl'] = SUNO_CALLBACK_URL
 
-    def _on_task_id(new_task_id):
-        _stem_write_pending(name_stem, new_task_id, sep_type, wanted_stem, again)
-        _spawn_stem_poller(new_task_id, name_stem)
+        def _on_task_id(new_task_id):
+            _stem_write_pending(name_stem, new_task_id, sep_type, wanted_stem, again)
+            _spawn_stem_poller(new_task_id, name_stem)
 
-    return _submit_process_job(
-        '/api/v1/vocal-removal/generate', request_body, 'stem_separate',
-        op='stem_separate', est_seconds=40,
-        response_msg=(f"Isolating '{stem_name}' stem — results delivered when ready."
-                      if sep_type == 'split_stem_advanced' else
-                      'Splitting into stems — results delivered when ready.'
-                      if sep_type == 'split_stem' else
-                      'Separating vocals from music — results delivered when ready.'),
-        on_task_id=_on_task_id,
-    )
+        return _submit_process_job(
+            '/api/v1/vocal-removal/generate', request_body, 'stem_separate',
+            op='stem_separate', est_seconds=40,
+            response_msg=(f"Isolating '{stem_name}' stem — results delivered when ready."
+                          if sep_type == 'split_stem_advanced' else
+                          'Splitting into stems — results delivered when ready.'
+                          if sep_type == 'split_stem' else
+                          'Separating vocals from music — results delivered when ready.'),
+            on_task_id=_on_task_id,
+        )
 
 
 def _action_stem_result(_q, body: dict):
@@ -4458,13 +4460,14 @@ def _action_upload_extend(_q, body: dict):
             raise _Bad(f'continue_at must be above 0 and below the length of the audio ({length or 480} s).')
         request_body['continueAt'] = at
     _weights(_q, body, request_body)
-    digest, running = _already_cooking('upload_extend', request_body, _flag(_q, body, 'repeat'))
-    if running is not None:
-        return running
-    title = request_body.get('title') or 'Extended Track'
-    return _submit_suno_job('/api/v1/generate/upload-extend', request_body, 'upload_extend',
-                            job_extra={'title': title, 'order': digest}, op='upload_extend',
-                            response_msg=f"Extending into '{title}': check action=status in about 60s.")
+    with _side_order_lock:
+        digest, running = _already_cooking('upload_extend', request_body, _flag(_q, body, 'repeat'))
+        if running is not None:
+            return running
+        title = request_body.get('title') or 'Extended Track'
+        return _submit_suno_job('/api/v1/generate/upload-extend', request_body, 'upload_extend',
+                                job_extra={'title': title, 'order': digest}, op='upload_extend',
+                                response_msg=f"Extending into '{title}': check action=status in about 60s.")
 
 
 def _action_mashup(_q, body: dict):
@@ -4485,13 +4488,14 @@ def _action_mashup(_q, body: dict):
             raise _Bad('duration only works with V5_5 and the V6 models.')
         request_body['duration'] = duration
     _weights(_q, body, request_body)
-    digest, running = _already_cooking('mashup', request_body, _flag(_q, body, 'repeat'))
-    if running is not None:
-        return running
-    title = request_body.get('title') or 'Mashup'
-    return _submit_suno_job('/api/v1/generate/mashup', request_body, 'mashup',
-                            job_extra={'title': title, 'order': digest}, op='mashup',
-                            response_msg=f"Mixing '{title}': check action=status in about 60s.")
+    with _side_order_lock:
+        digest, running = _already_cooking('mashup', request_body, _flag(_q, body, 'repeat'))
+        if running is not None:
+            return running
+        title = request_body.get('title') or 'Mashup'
+        return _submit_suno_job('/api/v1/generate/mashup', request_body, 'mashup',
+                                job_extra={'title': title, 'order': digest}, op='mashup',
+                                response_msg=f"Mixing '{title}': check action=status in about 60s.")
 
 
 def _answer(resp):
@@ -4543,7 +4547,7 @@ _SIDE = {
     'speech': {'order': '/api/v1/generate/speech', 'record': '/api/v1/generate/record-info',
                'param': 'taskId', 'subdir': 'speech', 'noun': 'speech'},
 }
-_side_order_lock = threading.Lock()     # check + order: one at a time
+_side_order_lock = threading.Lock()     # check + order: one at a time (side results, stems, upload_extend, mashup)
 _side_save_lock = threading.RLock()     # check the task + save its files: one at a time
 _side_pollers: set = set()
 _SIDE_POLL_SECONDS = 10

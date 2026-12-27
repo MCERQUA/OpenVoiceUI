@@ -4,6 +4,7 @@ A stub plays the provider and its file host: no test reaches sunoapi.org or spen
 everything here is "not yet run for real".
 """
 import json
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -116,7 +117,7 @@ def env(tmp_path, monkeypatch):
         pass
 
     e = Env()
-    e.gen, e.pages, e.uploads, e.stub, e.client = gen, pages, uploads, stub, client
+    e.gen, e.pages, e.uploads, e.stub, e.client, e.app = gen, pages, uploads, stub, client, app
     e.call = lambda action, **body: client.post('/api/suno', json={'action': action, **body}).get_json()
     yield e
     suno.suno_jobs.clear()
@@ -482,3 +483,36 @@ def test_new_private_reads_are_gated_and_client_refusal_covers_new_paid_actions(
     app_py = (Path(__file__).parent.parent / 'app.py').read_text()
     start = app_py.index("'/api/suno': ('list', frozenset({")
     assert 'song_kit' not in app_py[start:start + 200]
+
+
+@pytest.mark.parametrize('action, asked', [
+    ('stem_separate', {'filename': 'one.mp3'}),
+    ('upload_extend', {'filename': 'one.mp3', 'continue_at': 20}),
+    ('mashup', {'filenames': ['one.mp3', 'two.mp3']}),
+])
+def test_two_equal_orders_at_the_same_moment_are_paid_once(env, monkeypatch, action, asked):
+    song(env)
+    if action == 'mashup':
+        song(env, 'two.mp3')
+    real = suno.http_requests.post
+
+    def slow(url, **kw):
+        time.sleep(0.3)          # the provider takes its time: the second request arrives meanwhile
+        return real(url, **kw)
+
+    monkeypatch.setattr(suno.http_requests, 'post', slow)
+    start, answers = threading.Barrier(2), []
+
+    def ask():
+        with env.app.test_client() as client:
+            start.wait()
+            answers.append(client.post('/api/suno', json={'action': action, **asked}).get_json())
+
+    both = [threading.Thread(target=ask) for _ in range(2)]
+    for t in both:
+        t.start()
+    for t in both:
+        t.join(20)
+    assert len(answers) == 2 and [a['action'] for a in answers] == ['generating'] * 2, answers
+    assert len(env.stub.orders()) == 1, env.stub.orders()
+    assert answers[0]['task_id'] == answers[1]['task_id'] and sum(bool(a.get('reused')) for a in answers) == 1

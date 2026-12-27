@@ -2580,20 +2580,44 @@ connectAiradio();
                 audio.play().catch(() => _restore());
             },
 
-            async _speakCompletion(title) {
+            // One sentence in the assistant's OWN manner, asked from the server. No fixed
+            // sentence, no fallback line: null, !ok or a thrown fetch means NOTHING is
+            // spoken (the line on the screen stays as it is today).
+            async _sayOwn(fact, title) {
                 try {
-                    const resp = await fetch(`${CONFIG.serverUrl}/api/tts/generate`, {
+                    const body = { fact };
+                    if (title) body.title = String(title).slice(0, 120);
+                    const resp = await fetch(`${CONFIG.serverUrl}/api/own-words`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ text: `Your track "${title}" is ready in the generated playlist.` }),
+                        body: JSON.stringify(body),
                     });
-                    if (!resp.ok) return;
-                    const blob = await resp.blob();
-                    const url = URL.createObjectURL(blob);
-                    this._playMutedAnnouncement(url);
+                    const data = await resp.json();
+                    if (!resp.ok || !data?.text) return;
+                    const sentence = data.text;
+                    // Wait out the assistant's own sentence first, so we never talk over it.
+                    const cm = (typeof ModeManager !== 'undefined') ? ModeManager?.clawdbotMode : null;
+                    const deadline = Date.now() + 45000;
+                    while (cm?._ttsPlaying && Date.now() < deadline) {
+                        await new Promise(r => setTimeout(r, 400));
+                    }
+                    const provider = window.voiceAgent?.selectedProvider || 'groq';
+                    const voice = window.voiceAgent?.currentVoice || 'autumn';
+                    const tts = await fetch(`${CONFIG.serverUrl}/api/tts/generate`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ text: sentence, provider, voice }),
+                    });
+                    if (!tts.ok) return;
+                    const blob = await tts.blob();
+                    this._playMutedAnnouncement(URL.createObjectURL(blob));
                 } catch (e) {
-                    console.warn('[Suno] TTS completion error:', e);
+                    console.warn('[Suno] own-words announce failed:', e);
                 }
+            },
+
+            async _speakCompletion(title) {
+                return this._sayOwn('track_ready', title);
             },
 
             // A generation that does not go through must be SAID, not only shown in a banner
@@ -2606,50 +2630,15 @@ connectAiradio();
                 const what = kind === 'jingle' ? 'jingle' : 'song';
                 const line = `Heads up, that ${what} didn't go through.`;
                 TranscriptPanel?.addMessage('system', line);
-                const cm = (typeof ModeManager !== 'undefined') ? ModeManager?.clawdbotMode : null;
-                const deadline = Date.now() + 45000;
-                while (cm?._ttsPlaying && Date.now() < deadline) {
-                    await new Promise(r => setTimeout(r, 400));
-                }
-                try {
-                    const provider = window.voiceAgent?.selectedProvider || 'groq';
-                    const voice = window.voiceAgent?.currentVoice || 'autumn';
-                    const resp = await fetch(`${CONFIG.serverUrl}/api/tts/generate`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ text: line, provider, voice }),
-                    });
-                    if (!resp.ok) throw new Error(`tts ${resp.status}`);
-                    const blob = await resp.blob();
-                    this._playMutedAnnouncement(URL.createObjectURL(blob));
-                } catch (e) {
-                    console.warn('[Suno] failure announce TTS failed:', e);
-                }
+                await this._sayOwn('song_refused');
             },
 
             async _notifyAgent(title) {
-                // Plays a canned TTS announcement only — no ghost LLM call.
-                // The server-side `completed_songs_queue` already has the event; on the
-                // NEXT real user turn, conversation.py injects it as a [SYSTEM] prefix so
-                // the agent has full context when the user says "yeah" / "play it".
+                // One sentence in the assistant's own manner — no canned announcement.
                 const line = `Your song "${title}" is ready. Just say play it to hear it.`;
                 TranscriptPanel?.addMessage('system', line);
                 ActionConsole?.addEntry('system', `Song ready: "${title}"`);
-                try {
-                    const provider = window.voiceAgent?.selectedProvider || 'groq';
-                    const voice = window.voiceAgent?.currentVoice || 'autumn';
-                    const resp = await fetch(`${CONFIG.serverUrl}/api/tts/generate`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ text: line, provider, voice }),
-                    });
-                    if (!resp.ok) throw new Error(`tts ${resp.status}`);
-                    const blob = await resp.blob();
-                    const url = URL.createObjectURL(blob);
-                    this._playMutedAnnouncement(url);
-                } catch (e) {
-                    console.warn('[Suno] announce TTS failed:', e);
-                }
+                await this._sayOwn('song_ready', title);
             },
         };
 
@@ -3754,7 +3743,8 @@ connectAiradio();
                             new URLSearchParams(window.location.search).get('redirect'),
                             window.location.origin);
                         if (redirectTo) {
-                            window.location.href = redirectTo;
+                            // the browser carried the #... part of the address asked for over to this one
+                            window.location.href = redirectTo.includes('#') ? redirectTo : redirectTo + window.location.hash;
                         }
                     };
 
@@ -3908,13 +3898,18 @@ connectAiradio();
                 return Clerk.session?.getToken() ?? null;
             },
 
-            async _pushAuthTokenToCanvas() {
+            async _pushAuthTokenToCanvas(asker) {
                 // Push current Clerk JWT to the active canvas iframe via postMessage.
+                // A page that asks gets the answer itself, also one shown inside another of our pages,
+                // and learns when nobody is signed in.
                 // The injected canvas-auth-bridge script stores it as _canvasAuthToken.
                 // Only one of our own pages gets it, never an outside page (canvasFrame.js).
                 try {
                     const token = await Clerk.session?.getToken();
-                    if (token) postToCanvasPage({type: 'auth-token', token});
+                    const send = (message) => asker
+                        ? asker.postMessage(message, window.location.origin) : postToCanvasPage(message);
+                    if (token) send({type: 'auth-token', token});
+                    else if (asker && Clerk.loaded && !Clerk.session) send({type: 'auth-signed-out'});
                 } catch (e) { /* session may be gone */ }
             },
 
@@ -5397,6 +5392,21 @@ connectAiradio();
                 this._flushAfterRun();
             }
 
+            // A busy turn keeps the words: they wait, then queue and go again shortly.
+            // Up to three waits (5s, 15s, 30s); a hang-up while waiting drops what was spoken.
+            _retryBusy(text, opts) {
+                const n = opts._busyCount || 0;
+                if (n >= 3 || text.startsWith('__')) return false;
+                const ms = n === 0 ? 5000 : n === 1 ? 15000 : 30000;
+                const droppedSince = this._waitTicket(opts.spoken);
+                setTimeout(() => {
+                    const gone = droppedSince();
+                    if (gone) return TranscriptPanel.markNotSent(text, `not sent, ${gone}`);
+                    this._queueAfterRun(text, { ...opts, _busyCount: n + 1, skipDisplay: true });
+                }, ms);
+                return true;
+            }
+
             // A ticket for a message that is on its way (at /interject, or waiting for a retry).
             // Ask it later: the reason it must not be sent any more, or null.
             _waitTicket(spoken) {
@@ -5664,6 +5674,8 @@ connectAiradio();
                             // Not asked for by the user (untagged canvas auto-speak): the server
                             // shows it as text only when the profile sets speak_unprompted=false.
                             ...(opts.unprompted ? { unprompted: true } : {}),
+                            // Sent again after "busy": these words are already in the server's log.
+                            ...(opts._busyCount ? { busy_resend: true } : {}),
                             ...(window.TranscriptPanel?.textMode ? { skip_tts: true } : {}),
                             // Advertise raw PCM WebAudio chunk streaming support (rollback: voice.pcm_stream=false)
                             ...(window._activeProfileData?.voice?.pcm_stream !== false ? { pcm_stream: true } : {})
@@ -6295,6 +6307,30 @@ connectAiradio();
                                     console.warn('[Conversation] Rate limited:', data.provider, data.message);
                                 }
 
+                                // A reply with NO answer at all (no_answer): say it plainly,
+                                // offer "Try again" that re-sends this SAME text, and free the
+                                // mic. Nothing is spoken here — and no new SpeechRecognition
+                                // object: only resume/start on the one the call already has.
+                                if (data.type === 'error' && data.code === 'no_answer') {
+                                    turn.over = true;
+                                    console.error('Stream error: no_answer');
+                                    this.addSystemMessage('No answer came');
+                                    this._showTTSErrorBanner('No answer came', 'Try again', () => this.sendMessage(text, opts));
+                                    TranscriptPanel.removeThinking();
+                                    FaceModule.setMood('neutral');
+                                    StatusModule.update('idle', 'READY');
+                                    if (this._voiceActive && this.stt && !this._soundsFor()) {
+                                        if (this.stt.resume) {
+                                            this.stt.resume();
+                                        } else {
+                                            if (this.stt.resetProcessing) this.stt.resetProcessing();
+                                            if (!this.stt.isListening) this.stt.start();
+                                        }
+                                        this.callbacks.onListening?.();
+                                    }
+                                    continue;
+                                }
+
                                 // Generic server error. CLIENT-FACING RULE (Mike 2026-06-28):
                                 // the server now sends a neutral `code` (no raw text). Show a
                                 // single neutral reconnecting line; raw detail (if any) to
@@ -6306,13 +6342,28 @@ connectAiradio();
                                     if (data.code === 'busy' || data.code === 'budget' || _isOpenRouter) {
                                         // Definitive failure (or stateless openrouter, which has no
                                         // persistent WS to reconnect): say so at once, free the mic.
-                                        const _msg = data.code === 'busy'
-                                            ? 'That model is busy right now — please try again.'
-                                            : data.code === 'budget'
+                                        let _msg = null;
+                                        if (data.code === 'busy') {
+                                            // The words go again by themselves only when the
+                                            // server says nothing of the turn was started.
+                                            if (data.resend === true && this._retryBusy(text, opts)) {
+                                                const _queued = 'That model is busy right now — the words are queued and go again shortly.';
+                                                ActionConsole.addEntry('system', _queued);
+                                                this.addSystemMessage(_queued);
+                                            } else {
+                                                _msg = data.started
+                                                    ? 'That model got busy part-way — check what was already done before you send it again.'
+                                                    : 'That model is busy right now — please try again.';
+                                            }
+                                        } else {
+                                            _msg = data.code === 'budget'
                                                 ? 'That answer ran out of room — please try again.'
                                                 : 'That model hit a temporary error — please try again.';
-                                        ActionConsole.addEntry('system', _msg);
-                                        this.addSystemMessage(_msg);
+                                        }
+                                        if (_msg) {
+                                            ActionConsole.addEntry('system', _msg);
+                                            this.addSystemMessage(_msg);
+                                        }
                                         TranscriptPanel.removeThinking();
                                         FaceModule.setMood('neutral');
                                         StatusModule.update('idle', 'READY');
@@ -9426,7 +9477,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                             break;
                         case 'request-auth-token':
                             // Canvas page requesting a fresh Clerk JWT for API calls
-                            AuthModule._pushAuthTokenToCanvas();
+                            AuthModule._pushAuthTokenToCanvas(event.source);
                             break;
                         case 'menu':
                             CanvasControl.showMenu();

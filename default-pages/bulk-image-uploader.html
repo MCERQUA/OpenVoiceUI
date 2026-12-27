@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026-12-24-phone-pass-and-uploads -->
+<!-- openvoiceui-version: 2026-12-24-small-repairs -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -311,7 +311,7 @@ input[type="file"]{display:none}
   <div class="drop-btns">
     <button class="btn pri" onclick="pickOpen('fi')"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>Browse Files</button>
     <button class="btn" onclick="pickOpen('fo')"><svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>Folder</button>
-    <button class="btn" onclick="urlImport()"><svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>URL</button>
+    <button class="btn" onclick="urlImport()"><svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>Web address</button>
   </div>
   <div class="drop-hint">You can also drag files here or paste them</div>
   <input type="file" id="fi" multiple>
@@ -342,7 +342,7 @@ input[type="file"]{display:none}
   <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input type="text" id="srch" placeholder="Search files..." aria-label="Search files"></div>
 </div>
 <div class="grid" id="grid"></div>
-<button class="btn more" id="more" onclick="showMore()"></button>
+<button class="btn more" id="more" onclick="showMore()">Load more images</button>
 <div class="empty" id="empty" style="display:none"><svg viewBox="0 0 24 24"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></svg><p id="emptyMsg">No files yet. Tap Browse Files above to add the first one.</p></div>
 
 <!-- Lightbox -->
@@ -431,7 +431,7 @@ async function cpUrl(pathOrUrl){
       const days=minted.ttl_s?Math.round(minted.ttl_s/86400):0;
       toast(days>=1?'Signed link copied ('+days+'d)':'Signed link copied');
     }else{
-      toast('URL copied');
+      toast('Web address copied');
     }
   }catch(err){
     toast((err&&err.message)||'Could not copy signed link');
@@ -688,7 +688,7 @@ function uploadChunked(file,id){
       let r={};try{r=JSON.parse(xhr.responseText)}catch(e){}
       if(xhr.status===200&&r.upload_id){uid=r.upload_id;return sendSlice(0,0)}
       if([401,429,507].includes(xhr.status)){
-        job.wait=true;return done(false,xhr.status===401?'Please sign in again, your file is still here':xhr.status===429?'Too many at once':r.error||'No room right now');
+        job.wait=true;return done(false,xhr.status===401?'Please sign in, your file is still here':xhr.status===429?'Too many at once':r.error||'No room right now');
       }
       if(xhr.status===404||xhr.status===405)return done(false,'Files over 90 MB need a server update');
       if(xhr.status>=400&&xhr.status<500&&xhr.status!==408&&xhr.status!==429)return done(false,r.error||('Error '+xhr.status));
@@ -722,7 +722,7 @@ function upload(file,id,retries){
     activeUploads--;
     if(xhr.status>=200&&xhr.status<300){
       let r=null;try{r=JSON.parse(xhr.responseText)}catch(e){}
-      if(r&&typeof r.size==='number'&&file.size&&r.size!==file.size){
+      if(r&&typeof r.file_size==='number'&&file.size&&r.file_size!==file.size){
         // the server got fewer bytes than the file has: never call that "Done"
         if(retries<2){setQI(id,-1,'up');setTimeout(()=>{enqueue(file,id,retries+1)},1000*(retries+1));return}
         keepForRetry(file,id,'Arrived incomplete');drainQueue();return;
