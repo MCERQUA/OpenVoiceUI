@@ -85,7 +85,7 @@ class LinkBoundaryTests(unittest.TestCase):
             path = base + "picture-" + suffix + ".png?exp=1234567890&sig=" + suffix
             line = "Open [" + path + "](" + path + ") then call me."
             self.assertEqual(privacy.safe_turn(line), line)
-            self.assertEqual(privacy.mask_spoken(path + " key 1234"), path + " key " + privacy.MARK)
+            self.assertEqual(privacy.mask_spoken(path + " key: 1234"), path + " key: " + privacy.MARK)
         for ext in ("png", "flac", "pptx"):
             sentence = "See /uploads/" + suffix + "." + ext + "."
             self.assertEqual(privacy.mask_spoken(sentence), sentence)
@@ -153,7 +153,52 @@ class EstimateTests(unittest.TestCase):
                      "ABCD-5678-EFGH-1234"):
             for prefix in ("", "here is the key "):
                 self.assertEqual(privacy.mask_spoken(prefix + code), prefix + privacy.MARK)
-        self.assertEqual(privacy.mask_spoken("key 123\n456"), "key " + privacy.MARK + "\n456")
+        self.assertEqual(privacy.mask_spoken("key is 123\n456"), "key is " + privacy.MARK + "\n456")
+
+
+class ActionAndNameTests(unittest.TestCase):
+    def test_actions_and_names(self):
+        samples = (
+            "[CANVAS:calendar-daily-plan-day-20261227]",
+            "[CANVAS:calendar-weekend-20261227]",
+            "[CANVAS:calendar-draft1-sheet2]",
+            "[CANVAS:weekly-brief-news-2026-12-27]",
+            "[CANVAS:notes-view-3d-20261227]",
+            "[MUSIC_PLAY:Take-Me-To-The-Moon-67b3a4d8]",
+            "voice_core-red_v2-sunflower-v1_a2b",
+            "summary-for-1798412399123-page-12",
+            "plan-2026-calendar",
+            "my-calendar/2026-12-27-day-planner",
+            "reports/detail/viewer 4-15",
+            "Number calendar — 416-555-0142",
+            "the minus key seven",
+            "project_id=ab-draft1z3-9notes",
+            "the key 2345",
+            "[ CANVAS : preview-20261227 ]",
+            '[CANVAS_ACTION:{"items":["x"],"id":"a57e8b12a57e8b12"}]',
+        )
+        for sample in samples:
+            with self.subTest(sample=sample):
+                text = "Try " + sample + " please."
+                self.assertEqual(privacy.safe_turn(text), text)
+
+    def test_action_boundaries(self):
+        value = "a57e" * 8
+        action = "[CANVAS:" + value + "]"
+        self.assertEqual(privacy.mask_spoken(action + " " + value), action + " " + privacy.MARK)
+        self.assertEqual(privacy.mask_spoken(action, "login"), action)
+        self.assertNotIn(value, privacy.mask_spoken("[UNKNOWN:" + value + "]"))
+        self.assertNotIn(value, privacy.mask_spoken("[CANVAS:" + value))
+        known = "gh" + "p_" + "b" * 25
+        self.assertNotIn(known, privacy.mask_spoken("[CANVAS:" + known + "]"))
+        self.assertNotIn("sample", privacy.mask_spoken("[CANVAS_URL:https://example.invalid/?token=sample]"))
+
+    def test_secrets_and_explicit_cues(self):
+        for code in ("abc_12c3d45f67g89h012abc345de6fgij",
+                     "ab_test_23AbC4dEfG5H678ij12L3mN4OP", "abcd-1234-efgh-5678"):
+            self.assertEqual(privacy.mask_spoken(code), privacy.MARK)
+        for cue in ("key is ", "key: ", "key=", "token ", "secret ", "password "):
+            self.assertEqual(privacy.mask_spoken(cue + "9123"), cue + privacy.MARK)
 
 
 if __name__ == "__main__":

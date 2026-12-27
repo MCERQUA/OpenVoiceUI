@@ -200,3 +200,43 @@ def test_uppercase_estimate_reaches_each_writer_intact(client, tmp_path, monkeyp
         conv._flush_db_writes()
         assert conn.execute('SELECT message FROM conversation_log').fetchone() == (estimate,)
     assert json.loads(events.read_text())['message'] == estimate
+
+
+@pytest.mark.parametrize('stream', [False, True])
+def test_app_delivers_action_tags_but_speaks_only_words(client, tmp_path, monkeypatch, stream):
+    answer = ('Your page is ready. [CANVAS:name-20261227] [CANVAS:sample-project-20261227] '
+              '[MUSIC_PLAY:Blue-On-My-Way-Home-27a3b4c5]')
+
+    def respond(events, *args, **kwargs):
+        events.put({'type': 'text_done', 'response': answer, 'actions': []})
+
+    # Keep all application writers active. Only the gateway and synthesizer are fixtures.
+    gateway = Mock()
+    gateway.is_configured.return_value = True
+    gateway.get.return_value = None
+    gateway.stream_to_queue.side_effect = respond
+    speak = Mock(return_value='QUJD')
+    db = tmp_path / 'conversation.db'
+    events = tmp_path / 'events.jsonl'
+    monkeypatch.setattr(conv, 'gateway_manager', gateway)
+    monkeypatch.setattr(conv, '_tts_generate_b64', speak)
+    monkeypatch.setattr(conv, 'DB_PATH', db)
+    monkeypatch.setattr(conv, 'BRAIN_EVENTS_PATH', events)
+    monkeypatch.setattr(conv, 'log_metrics', lambda metrics: None)
+    with sqlite3.connect(db) as conn:
+        conn.execute('CREATE TABLE conversation_log '
+                     '(session_id, role, message, tts_provider, voice, created_at)')
+        result = client.post('/api/conversation', query_string={'stream': int(stream)},
+                             json={'message': 'Show my page and play the song.'})
+        assert result.status_code == 200
+        if stream:
+            packets = [json.loads(line) for line in result.data.splitlines() if line]
+            body = next(item for item in packets if item['type'] == 'text_done')
+        else:
+            body = result.json
+        assert body['response'] == answer
+        conv._flush_db_writes()
+        assert conn.execute("SELECT message FROM conversation_log WHERE role='assistant'").fetchone() == (answer,)
+    assert json.loads(next(tmp_path.glob('*/*.json')).read_text())['assistant'] == answer
+    assert json.loads(events.read_text().splitlines()[-1])['message'] == answer
+    assert [call.args[0].strip() for call in speak.call_args_list] == ['Your page is ready.']
