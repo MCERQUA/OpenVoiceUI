@@ -568,7 +568,7 @@ async function loadJSON(path){ try{ const r=await fetch(`/api/canvas/data/${path
 async function saveJSON(path,data){ try{ await fetch(`/api/canvas/data/${path}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});}catch(e){} }
 let saveSettingsT=null;
 function saveSettings(){ clearTimeout(saveSettingsT); saveSettingsT=setTimeout(()=>saveJSON('singalong/settings.json',state.settings),500); }
-function trackCachePath(){ return `singalong/lyrics-${slug(state.current.filename)}.json`; }
+function trackCachePath(track=state.current){ return `singalong/lyrics-${slug(track.filename)}.json`; }
 function saveTrackCache(){
   if(!state.current || !state.lines.length) return;
   saveJSON(trackCachePath(), {source:state.timingSource, offset:state.offset, lines:state.lines,
@@ -784,6 +784,17 @@ async function resolveLyrics(track){
   // 4. nothing — user can paste
 }
 
+// Bought words replace any saved timing. A shift is kept only if it was set on timing measured from the sound.
+async function useBoughtWords(track, words){
+  const lines=words? linesFromAligned(words) : [];
+  if(!lines.length) return false;
+  const path=trackCachePath(track), old=await loadJSON(path);
+  const offset=['suno','aligned'].includes(old.source)? Number(old.offset)||0 : 0;
+  await saveJSON(path, {source:'suno', offset, lines, filename:track.filename, saved:new Date().toISOString()});
+  if(state.current===track){ state.lines=lines; state.timingSource='suno'; state.offset=offset; }
+  return true;
+}
+
 /* ═══ DECK: the full mix in <audio>, or the stems on one audio clock ═══ */
 let stems=null;
 const deck={
@@ -984,9 +995,11 @@ $('btn-words').onclick=async event=>{
   updateWordsUI();
   try{
     const fresh=await order;
+    const used=await useBoughtWords(track, fresh.lyrics&&fresh.lyrics.words);
     if(state.current!==track) return;
     state.kit=fresh;
-    await resolveLyrics(track);
+    if(!used) await resolveLyrics(track);
+    else setLoop(loopAt(deck.time));
   }catch(e){
     if(state.current!==track) return;
     toast(/credit/i.test(e.message)
