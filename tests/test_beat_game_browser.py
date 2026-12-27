@@ -503,8 +503,8 @@ def test_a_person_plays_by_touch_or_keys_and_sees_a_result(make, stub, size):
     page.click('#start')
     page.wait_for_timeout(700)
     p.shot('count-in')
-    page.evaluate('player.seek(41)')
-    page.evaluate('() => { game.first = game.notes.findIndex(n => n.t > 41.5); }')
+    # one step: a frame between the jump and the skip would count every passed note as missed
+    page.evaluate('() => { game.first = game.notes.findIndex(n => n.t > 41.5); player.seek(41); }')
     hits = 0
     for _ in range(40):                                  # real taps and keys on whatever is due
         lane = page.evaluate("""() => new Promise(done => { const tick = () => {
