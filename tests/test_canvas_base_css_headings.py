@@ -28,4 +28,16 @@ def test_preset_base_does_not_colour_headings():
 
 def test_body_colour_and_background_still_injected():
     css = _css(None)
-    assert ':where(html,body){color:#e2e8f0;background:#0a0a0a;}' in css
+    assert ':where(html,body){color:#e2e8f0;}:where(body){background:#0a0a0a;}' in css
+
+
+def test_html_gets_no_background_so_the_page_s_own_fills_the_frame():
+    for sid in (None, 'meridian', 'obsidian', 'velocity'):
+        for selector, rules in re.findall(r'([^{}]+)\{([^{}]*)\}', _css(sid)):
+            assert not ('html' in selector and 'background' in rules), (sid, selector)
+
+
+def test_webp_has_its_own_type():
+    import mimetypes
+    import routes.canvas  # noqa: F401  (registers the types)
+    assert mimetypes.guess_type('a.webp')[0] == 'image/webp'

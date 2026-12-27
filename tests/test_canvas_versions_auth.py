@@ -5,7 +5,7 @@ GET /api/canvas/versions/<page> (listing) and GET /api/canvas/versions/<page>/<t
 public-read /api/canvas/ prefix with no gate of their own, so with CANVAS_REQUIRE_AUTH on, a logged-out caller got
 the full HTML of every saved version of a PRIVATE page that /pages/<page>.html answers 401 for (measured on
 acme and test-dev 2026-11-27). Both routes now take the same decision as /pages/ (one gate function,
-_page_view_gate): public page -> open, OS page -> open, any other page -> Clerk session (or the tenant's own agent
+_page_view_gate): public page -> open, any other page (the desktop too) -> Clerk session (or the tenant's own agent
 key, which the app gate accepts on every non-admin path and the canvas-pages skill documents for this listing).
 """
 import pytest
@@ -51,7 +51,7 @@ def _urls(page):
     return (f"/api/canvas/versions/{page}", f"/api/canvas/versions/{page}/{TS}")
 
 
-@pytest.mark.parametrize("page", ["secret", "secret.html", "never-registered", "%2A"])
+@pytest.mark.parametrize("page", ["secret", "secret.html", "never-registered", "desktop", "%2A"])
 def test_anonymous_non_public_page_versions_denied(client, monkeypatch, page):
     _as(monkeypatch, None)
     for url in _urls(page):
@@ -75,8 +75,8 @@ def test_pages_route_and_versions_route_agree(client, monkeypatch):
     assert client.get(f"/api/canvas/versions/shown/{TS}").status_code == 200
 
 
-@pytest.mark.parametrize("page", ["shown", "desktop"])
-def test_anonymous_public_or_os_page_versions_allowed(client, monkeypatch, page):
+@pytest.mark.parametrize("page", ["shown"])
+def test_anonymous_public_page_versions_allowed(client, monkeypatch, page):
     _as(monkeypatch, None)
     listing, body = _urls(page)
     r = client.get(listing)

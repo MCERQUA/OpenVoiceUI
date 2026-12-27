@@ -209,10 +209,11 @@ function runCase(gatewayId, data, sounds = 0) {      // sounds: how long the voi
         stt: { resume: () => { calls.resumed++; } },
         callbacks: { onListening: () => { calls.onListening++; } },
         addSystemMessage: (m) => calls.sys.push(m),
+        _retryBusy: () => false,   // nothing left to queue: the person is asked (queueing: busy-queues-words.test.js)
     };
     const turn = { over: false };
-    const fn = new Function('data', 'window', 'ActionConsole', 'TranscriptPanel', 'FaceModule', 'StatusModule', 'turn', block);
-    fn.call(ctx, data, window, ActionConsole, TranscriptPanel, FaceModule, StatusModule, turn);
+    const fn = new Function('data', 'window', 'ActionConsole', 'TranscriptPanel', 'FaceModule', 'StatusModule', 'turn', 'text', 'opts', block);
+    fn.call(ctx, data, window, ActionConsole, TranscriptPanel, FaceModule, StatusModule, turn, 'hello', {});
     calls.over = turn.over;
     return calls;
 }

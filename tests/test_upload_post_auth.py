@@ -22,7 +22,7 @@ AGENT_KEY = "agent-key-for-tests-0001"
 OWN = {"Origin": "http://localhost", "Referer": "http://localhost/pages/job-photos.html?token=abc#x"}
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 SESSION = {"Authorization": "Bearer good-session"}
-SIGN_IN = "Please sign in again, your file is still here"
+SIGN_IN = "Please sign in, your file is still here"
 
 
 @pytest.fixture()

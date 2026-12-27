@@ -59,7 +59,7 @@ _LOG_MAX_BYTES = 5 * MB
 GRANT_COOKIE = 'ovu_upload_grant'
 GRANT_COOKIE_PATH = '/api/upload'
 
-SIGN_IN_MESSAGE = 'Please sign in again, your file is still here'
+SIGN_IN_MESSAGE = 'Please sign in, your file is still here'
 NO_ROOM_MESSAGE = 'There is no room left on the server. Please tell your assistant. Your file is still here'
 DISK_LOW_MESSAGE = 'There is no room for new files right now. Please try again later.'
 

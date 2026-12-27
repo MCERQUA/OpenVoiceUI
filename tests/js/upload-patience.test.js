@@ -131,7 +131,7 @@ function uploader(answer) {
 }
 
 const OK = (name) => [200, { url: '/uploads/' + name, original_name: name }];
-const SIGN_IN = [401, { error: 'Please sign in again, your file is still here', code: 'auth_required' }];
+const SIGN_IN = [401, { error: 'Please sign in, your file is still here', code: 'auth_required' }];
 
 // ---------------------------------------------------------------- app shell
 function panel(statuses, time) {
@@ -195,7 +195,7 @@ function appShell(time, extra = {}) {
     const said = u.box().textContent;
     assert.ok(/6 files are not uploaded/.test(said), said);
     for (let i = 1; i <= 6; i++) assert.ok(said.includes(`IMG_${i}.jpg`), 'not named: IMG_' + i);
-    assert.ok(said.includes('Please sign in again, your file is still here'), said);
+    assert.ok(said.includes('Please sign in, your file is still here'), said);
     signedIn = true;
     u.button().onclick();
     await u.time.run();
@@ -382,10 +382,13 @@ function appShell(time, extra = {}) {
   // fetch that gives these statuses one after the other; 200 answers `body`.
   const server = (statuses, body) => async () => {
     const status = statuses.shift();
-    return { status, ok: status === 200, json: async () => (status === 200 ? body : { error: 'not now' }) };
+    const answer = status === 200 ? body : { error: 'not now' };
+    return { status, ok: status === 200, json: async () => answer, text: async () => JSON.stringify(answer) };
   };
   const run = (name, functions, globals) => {
-    const sandbox = Object.assign({ window: {}, FormData: class { append() {} }, File: class {} }, globals);
+    // uploadStatus (the line on the screen) has its own test: upload-shows-progress.test.js
+    const sandbox = Object.assign({ window: {}, FormData: class { append() {} }, File: class {},
+      uploadStatus: () => ({ again() {}, done() {} }) }, globals);
     vm.createContext(sandbox);
     vm.runInContext(functions.map((f) => fn(page(name), f)).join('\n'), sandbox);
     return sandbox;
@@ -424,8 +427,8 @@ function appShell(time, extra = {}) {
 
   await check('image splitter: Save on one cell goes again by itself', async () => {
     const time = clock(), said = [];
-    const s = run('image-splitter.html', ['saveCellToUploads'], {
-      setTimeout: time.setTimeout, fetch: server(CURABLE(), {}), cellToBlob: async () => 1, makeCellCanvas: () => 1,
+    const s = run('image-splitter.html', ['uploadAnswerError', 'saveCellToUploads'], {
+      setTimeout: time.setTimeout, fetch: server(CURABLE(), { url: '/uploads/c1.png' }),cellToBlob: async () => 1, makeCellCanvas: () => 1,
       cellFilename: () => 'c1.png', fmt: () => ({ mime: 'image/png' }), setStatus: (m) => said.push(m),
     });
     const button = { textContent: 'Save' };
@@ -438,9 +441,13 @@ function appShell(time, extra = {}) {
     const time = clock(), said = [], statuses = CURABLE();
     class XHR {
       open() {} setRequestHeader() {}
-      send() { this.status = statuses.shift(); this.responseText = '{"error":"not now"}'; time.setTimeout(() => this.onload(), 1); }
+      send() {
+        this.status = statuses.shift();
+        this.responseText = this.status === 200 ? '{"url":"/uploads/c1.png"}' : '{"error":"not now"}';
+        time.setTimeout(() => this.onload(), 1);
+      }
     }
-    const s = run('image-splitter.html', ['refusalText', 'uploadCellsToWorkspace'], {
+    const s = run('image-splitter.html', ['uploadAnswerError', 'refusalText', 'uploadCellsToWorkspace'], {
       setTimeout: time.setTimeout, XMLHttpRequest: XHR, sourceImg: {}, getCellRects: () => [{ idx: 1 }],
       selectedRects: (all) => all, cellToBlob: async () => 1, makeCellCanvas: () => 1, cellFilename: () => 'c1.png',
       fmt: () => ({ mime: 'image/png', ext: 'png' }), setStatus: (m) => said.push(m),

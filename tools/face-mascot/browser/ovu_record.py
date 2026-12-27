@@ -1,6 +1,6 @@
 """Record the REAL app face (static repo checkout, /api mocked) dancing to simulated music telemetry, real time.
 usage: ovu_record.py <repo-root> <outdir> <tag> [styles] [sizes]"""
-import sys, os, json, asyncio, time, shutil
+import sys, os, json, asyncio, time, shutil, subprocess
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ovu_page import Static, open_app, async_playwright
 SIM = """([meta,bpm,energy])=>{
@@ -31,7 +31,7 @@ async def one(root, outdir, tag, style, size):
             vid = pg.video; await ctx.close(); path = await vid.path(); await br.close()
             off = t_music - t_start
             out = os.path.join(outdir, '%s_%s_%s.mp4' % (tag, style, size))
-            os.system('ffmpeg -loglevel error -y -ss %.2f -t 6 -i "%s" -c:v libx264 -crf 18 -pix_fmt yuv420p -r 30 "%s"' % (off + 0.9, path, out))
+            subprocess.run(['ffmpeg', '-loglevel', 'error', '-y', '-ss', '%.2f' % (off + 0.9), '-t', '6', '-i', path, '-c:v', 'libx264', '-crf', '18', '-pix_fmt', 'yuv420p', '-r', '30', out])
             return dict(style=style, size=size, out=out, music_state=ms, errors=[e for e in errs if 'WebSocket' not in e and 'Service Worker' not in e and '[SW]' not in e and 'pointer-lock' not in e and 'sandbox' not in e], skipped=state.get('skipped'), scale=state.get('scale'), sNeedMin=state.get('sNeedMin'))
     finally: st.stop()
 async def main():

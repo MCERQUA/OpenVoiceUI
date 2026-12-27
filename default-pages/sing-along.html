@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 1.0.2 -->
+<!-- openvoiceui-version: 1.0.3 -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -389,7 +389,7 @@
   <div id="tp-title"></div>
   <div id="seek-row">
     <span id="t-cur">0:00</span>
-    <input type="range" id="seek" min="0" max="1000" value="0">
+    <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Song position">
     <span id="t-dur">0:00</span>
   </div>
   <div id="btn-row">
@@ -406,13 +406,13 @@
       <button id="mode-sing" class="on">SING ALONG</button>
       <button id="mode-karaoke">KARAOKE</button>
     </div>
-    <button id="play">
+    <button id="play" aria-label="Play song">
       <svg id="ic-play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
       <svg id="ic-pause" viewBox="0 0 24 24" fill="currentColor" class="hidden"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
     </button>
     <div class="vol-wrap" id="main-vol-wrap">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
-      <input type="range" class="vol" id="main-vol" min="0" max="100" value="100">
+      <input type="range" class="vol" id="main-vol" min="0" max="100" value="100" aria-label="Main volume">
     </div>
     <div class="nudge" id="nudge">
       <button id="nudge-back" title="Lyrics earlier">&#8249;</button>
@@ -429,10 +429,10 @@
   <div id="ts-head">
     <h2>Tracks</h2>
     <input type="search" id="ts-search" placeholder="Search songs…" autocomplete="off">
-    <button class="icon-btn" id="drawer-close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></button>
+    <button class="icon-btn" id="drawer-close" aria-label="Close tracks panel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></button>
   </div>
   <div id="ts-player">
-    <button id="ts-play">
+    <button id="ts-play" aria-label="Play track">
       <svg id="ts-ic-play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
       <svg id="ts-ic-pause" viewBox="0 0 24 24" fill="currentColor" class="hidden"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
     </button>
@@ -443,7 +443,7 @@
 </section>
 
 <aside class="panel right" id="fxpanel">
-  <header><h2>Effects</h2><button class="icon-btn" id="fx-close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></button></header>
+  <header><h2>Effects</h2><button class="icon-btn" id="fx-close" aria-label="Close effects panel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></button></header>
   <div class="body">
     <div class="sec-label">Glow color</div>
     <div id="glow-colors"></div>
@@ -1029,6 +1029,8 @@ function updatePlayIcon(){
   $('ic-pause').classList.toggle('hidden', audio.paused);
   $('ts-ic-play').classList.toggle('hidden', !audio.paused);
   $('ts-ic-pause').classList.toggle('hidden', audio.paused);
+  $('play').setAttribute('aria-label', audio.paused ? 'Play song' : 'Pause song');
+  $('ts-play').setAttribute('aria-label', audio.paused ? 'Play track' : 'Pause track');
 }
 /* volume — persisted, both sliders stay in sync */
 function setVolume(v, save=true){

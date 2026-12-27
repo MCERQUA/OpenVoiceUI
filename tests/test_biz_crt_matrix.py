@@ -141,7 +141,7 @@ ROUTES = {
     **{f'biz.soc_{e}': ((f'soc_{e}',), None) for e in (
         'create', 'send', 'approve', 'approve_bulk', 'unapprove', 'reject', 'request_changes', 'image_request', 'edit',
         'media', 'schedule', 'comment', 'withdraw', 'restore', 'reuse', 'release', 'settings_put', 'postiz', 'postiz_sync',
-        'posted', 'unschedule',
+        'posted', 'unschedule', 'ai_answers',
         'series_tick', 'series_create', 'series_approve', 'series_update', 'series_state', 'series_bulk', 'series_skip',
         'series_reroll', 'series_remix')},
     # pack:ads approve flow (2026-12-07): the agent proposes an ads change, the owner approves / declines, the agent
@@ -559,6 +559,9 @@ def _act(h, w, verb, t, actor, n):
                     'soc_postiz': ('/postiz', {'mode': 'dry_run', 'content_hash': '0' * 64}),
                     'soc_posted': ('/posted', {'version': 1, 'platform': 'facebook'}),
                     'soc_unschedule': ('/unschedule', {'version': 1}),
+                    # hostile: the maker's words name the party and claim its paper is fine
+                    'soc_ai_answers': ('/ai-answers', {'version': 1, 'answers': [
+                        {'index': 0, 'ai_real': 'no', 'ai_source': claim[:80], 'ai_by': claim[:80]}]}),
                     'soc_postiz_sync': ('/postiz-sync', {'postiz_post_id': 'cmxmatrix0000', 'postiz_state': 'PUBLISHED'})}
             if verb.startswith('soc_series_'):
                 mk = a.post('/soc/series', {'post_id': pid, 'version': 1, 'cadence': 'weekly', **src})

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: creator-2026.12.24b-form-stays-reachable -->
+<!-- openvoiceui-version: creator-2026.12.24c-small-repairs -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -387,6 +387,10 @@ details[open] summary .arrow{transform:rotate(90deg)}
 .btn.secondary{background:var(--surface-2);border-color:var(--border-light);color:var(--text)}
 .btn.secondary:hover{border-color:var(--brand);color:var(--brand-light)}
 .btn:disabled{opacity:.4;cursor:not-allowed;transform:none;box-shadow:none}
+.up-retry{display:inline-flex;align-items:center;padding:9px 18px;border-radius:var(--r-sm);border:1px solid var(--brand-border);background:var(--brand);color:#fff;font-size:.8rem;font-weight:600;cursor:pointer;transition:all .15s;font-family:inherit;min-height:44px}
+.up-retry:hover{background:#2563eb;border-color:var(--border-light)}
+.up-retry:disabled{opacity:.4;cursor:not-allowed}
+#upload-status{position:fixed;top:12px;right:12px;max-width:calc(100% - 24px);z-index:510;background:var(--surface-3);border:1px solid var(--border);border-radius:var(--r-sm);padding:8px 14px;color:var(--text);font-size:.85rem;overflow-wrap:anywhere;pointer-events:none}
 
 /* ── Toast ── */
 .toast{
@@ -750,7 +754,7 @@ label,.char-count,.ctrl-row label,.color-pick label{font-size:.8rem}
     <div class="section-body open">
       <div class="form-grid">
         <div class="form-group"><label>Email</label><input type="email" id="f-email" data-field="basics.email" placeholder="info@business.com"></div>
-        <div class="form-group"><label>Google Business Profile URL</label><input type="url" id="f-gbpUrl" data-field="basics.gbpUrl" placeholder="https://g.page/your-business"></div>
+        <div class="form-group"><label>Google Business Profile web address</label><input type="url" id="f-gbpUrl" data-field="basics.gbpUrl" placeholder="https://g.page/your-business"></div>
         <div class="form-group span-2">
           <label>About the Business</label>
           <div class="field-with-ai">
@@ -767,7 +771,7 @@ label,.char-count,.ctrl-row label,.color-pick label{font-size:.8rem}
         <div class="form-group span-2">
           <label>Hours of Operation</label>
           <input type="text" id="f-hours" data-field="basics.hours" placeholder="e.g. Mon-Fri 7am-5pm, Sat 8am-2pm, Sun Closed">
-          <span style="font-size:.8rem;color:var(--text-3);margin-top:2px;display:block">Shows in footer, schema markup, and Google Business Profile</span>
+          <span style="font-size:.8rem;color:var(--text-3);margin-top:2px;display:block">Shows in the footer, in search engine details and in your Google Business Profile</span>
         </div>
       </div>
 
@@ -886,9 +890,9 @@ label,.char-count,.ctrl-row label,.color-pick label{font-size:.8rem}
       </div>
 
       <div class="form-group" style="margin-top:10px">
-        <label>Competitor URLs</label>
+        <label>Competitor web addresses</label>
         <div class="list-items" id="competitorsList"></div>
-        <button class="add-item-btn" onclick="addListItem('competitors')">+ Add competitor URL</button>
+        <button class="add-item-btn" onclick="addListItem('competitors')">+ Add competitor web address</button>
       </div>
 
       <div class="form-group" style="margin-top:10px">
@@ -914,7 +918,7 @@ label,.char-count,.ctrl-row label,.color-pick label{font-size:.8rem}
       <label style="margin:14px 0 6px;display:block">Special Features</label>
       <div class="pill-row" id="featuresRow"></div>
 
-      <label style="margin:14px 0 4px;display:block">URL Structure</label>
+      <label style="margin:14px 0 4px;display:block">Web address layout</label>
       <p style="font-size:.8rem;color:var(--text-3);margin-bottom:6px">How pages nest. Auto-set by site type, edit to customize.</p>
       <input type="text" id="f-urlStructure" data-field="siteConfig.urlStructure" placeholder="e.g. /{service-area}/{service}/{sub-service}/" style="font-family:'IBM Plex Mono',monospace;font-size:.75rem">
 
@@ -1967,12 +1971,25 @@ function uploadFailed(message,again){
   }else closeBtn=box.querySelector('.up-close');
   const row=document.createElement('div');row.className='up-row';row.style.cssText='display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:4px 0';
   const text=document.createElement('span');text.style.flex='1';text.textContent=message;
-  const btn=document.createElement('button');btn.type='button';btn.textContent='Try again';btn.style.cssText='min-height:44px;padding:0 14px';
+  const btn=document.createElement('button');btn.type='button';btn.className='up-retry';btn.textContent='Try again';btn.style.cssText='min-height:44px;padding:9px 18px';
   btn.onclick=()=>{row.remove();if(!box.querySelector('.up-row'))box.remove();again()};
   row.append(text,btn);box.appendChild(row);if(closeBtn)box.appendChild(closeBtn);
 }
+// One line per upload, on the screen from the start until it has arrived or failed.
+function uploadStatus(name){
+  let box = document.getElementById('upload-status');
+  if(!box){ box = document.createElement('div'); box.id = 'upload-status'; box.setAttribute('role','status'); document.body.appendChild(box); }
+  const line = document.createElement('div');
+  line.textContent = 'Uploading ' + name + '…';
+  box.appendChild(line);
+  return {
+    again(){ line.textContent = 'Trying to upload ' + name + ' again…'; },
+    done(){ line.remove(); if(!box.firstChild) box.remove(); },
+  };
+}
 async function handleUpload(type,file){
   if(!file)return;
+  const status=uploadStatus(file.name);
   try{
     const fd=new FormData();fd.append('file',await readIntoMemory(file),file.name);
     const resp=await authUpload('/api/upload',fd);
@@ -1986,6 +2003,7 @@ async function handleUpload(type,file){
     scheduleSave();
     toast('Uploaded: '+file.name);
   }catch(e){uploadFailed(file.name+': '+e.message,()=>handleUpload(type,file))}
+  finally{status.done()}
 }
 
 function showUploadPreview(zoneId,url){
@@ -2000,6 +2018,7 @@ function showUploadPreview(zoneId,url){
 
 async function handleBulkUpload(files){
   for(const file of files){
+    const status=uploadStatus(file.name);
     try{
       const fd=new FormData();fd.append('file',await readIntoMemory(file),file.name);
       const resp=await authUpload('/api/upload',fd);
@@ -2010,6 +2029,7 @@ async function handleBulkUpload(files){
         scheduleSave();
       }else uploadFailed(file.name+': '+(r.error||'Upload failed'),()=>handleBulkUpload([file]));
     }catch(e){uploadFailed(file.name+': '+e.message,()=>handleBulkUpload([file]))}
+    finally{status.done()}
   }
 }
 
