@@ -492,8 +492,10 @@ def serve_generated_music_file(filename):
 # (routes/suno.py): sfx/ sound effects, wav/ lossless conversions, video/ music
 # videos. The route above takes a single path segment, so every link Suno's status
 # and callback handed out for these (/generated_music/sfx/<file>, ...) was a 404.
-_GENERATED_SUBDIRS = ("sfx", "wav", "video")
-_GENERATED_SUBDIR_MIME_TYPES = {**_AUDIO_MIME_TYPES, ".mp4": "video/mp4"}
+_GENERATED_SUBDIRS = ("sfx", "wav", "video", "covers", "recovered", "removefx", "midi", "speech", "versions")
+_GENERATED_SUBDIR_MIME_TYPES = {**_AUDIO_MIME_TYPES, ".mp4": "video/mp4", ".json": "application/json",
+                                ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+                                ".webp": "image/webp"}
 
 
 @music_bp.route("/generated_music/<subdir>/<filename>")

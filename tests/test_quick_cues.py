@@ -333,7 +333,7 @@ def test_a_borrowed_style_is_flagged(monkeypatch, action, body, borrowed):
     monkeypatch.setattr(suno, '_resolve_song', lambda *a: dict(src))
     monkeypatch.setattr(suno, '_submit_suno_job', lambda *a, **k: seen.update(k['job_extra']) or {})
     monkeypatch.setattr(suno, '_spend_guard', lambda *a, **k: (None, None), raising=False)
-    body = dict(body, prompt='p', title='n', start_time=1, end_time=9, continueAt=30)
+    body = dict(body, prompt='p', title='n', start_time=1, end_time=11, continueAt=30)
     with __import__('flask').Flask('t').test_request_context():
         getattr(suno, action)(lambda name: '', body)
     assert seen['style_borrowed'] is borrowed

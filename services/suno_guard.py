@@ -46,7 +46,9 @@ from datetime import datetime, timedelta, timezone
 
 # Generations that cost a full song's credits (~12). sfx (2.5), lyrics, stems are not songs.
 GEN_OPS = frozenset({'song', 'jingle', 'extend', 'cover', 'add_vocals', 'add_instrumental',
-                     'replace_section'})
+                     'replace_section',
+                     # the other paid orders the daily limit and repeat rule cover
+                     'upload_extend', 'mashup', 'speech', 'remove_fx', 'midi', 'cover_image', 'recover_audio'})
 
 OWN_ACCOUNTS = frozenset({'test-dev', 'mike'})   # counted, never refused
 # What the open page shows. The agent gets facts (below) and words them itself: no line to recite.
