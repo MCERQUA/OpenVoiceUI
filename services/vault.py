@@ -1120,7 +1120,8 @@ _NOT_AN_APP = frozenset({'LLM Providers', 'Voice'})
 
 def owner_logins(username: str, status: Optional[list] = None) -> list[dict]:
     """The logins and keys the owner can type in themselves under Connections on this account, with what is true
-    about each. `saved`: the owner saved it. `used`: something reads it once it is saved.
+    about each. `saved`: the owner saved it. `used`: something reads it once it is saved. `complete`: every field
+    has a value. No saved value is in the answer.
 
     Left out: the model and voice keys, keys the platform provides (its own default, or a value the server
     already holds that the owner never saved) and credentials the owner named themselves."""
@@ -1138,7 +1139,16 @@ def owner_logins(username: str, status: Optional[list] = None) -> list[dict]:
             if item['type'] != 'api_key' else [cat.get('env_var')]
         if not saved and any(os.environ.get(name) for name in secrets if name):
             continue
-        rows.append({'id': item['id'], 'name': item['name'], 'saved': saved, 'used': bool(item['consumers'])})
+        validation = item.get('validation') or {}
+        rows.append({
+            'id': item['id'], 'name': item['name'], 'saved': saved, 'used': bool(item['consumers']),
+            # what a form needs; never a saved value, not even a masked one
+            'type': item['type'], 'description': item['description'], 'docs_url': item['docs_url'],
+            'fields': [{'id': f['id'], 'name': f.get('name') or f['id'], 'secret': f.get('secret') is not False,
+                        'required': f.get('required') is not False} for f in item['fields'] or []],
+            'complete': item['has_value'], 'verdict': validation.get('verdict', '') if saved else '',
+            'pending': item.get('not_active', '') if saved else '',
+        })
     return rows
 
 

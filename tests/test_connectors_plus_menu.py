@@ -214,3 +214,29 @@ def test_mutants_killed_for_toggle_logic(tmp_path, monkeypatch):
     assert client.post("/api/vault/oauth/github/disconnect").status_code == 200
     _seed_oauth_token(vault_svc, "pilot", "github", account="gh-user-2")
     assert vault_svc.is_connector_enabled("pilot", "github") is True
+
+
+def test_the_list_holds_the_logins_the_owner_can_type_in_and_no_saved_value(tmp_path, monkeypatch):
+    app, vault_svc, _ = _make_app(tmp_path, monkeypatch)
+    catalog = tmp_path / "platform-credentials.json"
+    catalog.write_text(json.dumps({"version": 1, "credentials": [
+        {"id": "shared_demo", "name": "Shared", "type": "api_key", "group": "Services", "env_var": "DEMO_SHARED_KEY"},
+        {"id": "model_demo", "name": "Model", "type": "api_key", "group": "LLM Providers", "env_var": "DEMO_MODEL_KEY"},
+    ]}))
+    monkeypatch.setattr(vault_svc, "_PLATFORM_CATALOG_PATH", catalog)
+    monkeypatch.setattr(vault_svc, "_catalog_cache", None)
+    monkeypatch.setenv("DEMO_SHARED_KEY", "demo-value-of-the-server")
+    client = app.test_client()
+
+    empty = {row["id"]: row for row in client.get("/api/vault/connectors").get_json()["logins"]}
+    assert "shared_demo" not in empty and "model_demo" not in empty      # the platform's, not the owner's
+    assert empty["agencyzoom"]["saved"] is False and empty["agencyzoom"]["used"] is False
+    assert [f["id"] for f in empty["agencyzoom"]["fields"]] == ["username", "password"]
+
+    vault_svc.ensure_vault("pilot")
+    vault_svc.set_credential("pilot", "agencyzoom", fields={"username": "someone@example.org", "password": "not-a-real-one"})
+    answer = client.get("/api/vault/connectors")
+    row = {r["id"]: r for r in answer.get_json()["logins"]}["agencyzoom"]
+    assert row["saved"] is True and row["complete"] is True and row["verdict"] == ""
+    text = answer.get_data(as_text=True)
+    assert "not-a-real-one" not in text and "someone@" not in text and "demo-value" not in text
