@@ -10,6 +10,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - New page: Dance stage (`[CANVAS:dance-stage]`). One to five characters dance to one of your songs in time with its beat
   and parts, with the words to sing along. The same song is always danced the same way. "Dance along" names the next
   move. A song without a beat map is swayed to, and the page says so. Calm lights follow the reduced-motion setting.
+- Music pages: changing the tempo at the same pitch, or switching "keep pitch", while a song plays no longer leaves a short silence.
+- DJ booth: auto mix tapped right after the page opens now waits up to 2 seconds for the tempos before it chooses the next song.
+- Music pages: slowed with the same pitch, a loop's later laps and a seek no longer start with a trace of the sound from before them, or with a click.
 - Sing-along: on short and lying-down phones the controls, song title and timing label no longer lie on the words; a long line gets smaller letters.
 - Sing-along: ordered word timing no longer throws away timing a person pasted or shifted. A copy is kept, and "My timing" switches back to it.
 - Sing-along: a song with saved lyric lines but no word timing now gets its "Word timing" button.

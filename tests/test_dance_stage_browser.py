@@ -390,8 +390,8 @@ def test_the_mouth_is_a_straight_line_that_opens_and_never_smiles(make):
     for i in range(5):
         rest = p.js(f'app.stage.probe.face({i})')
         assert rest[0] == rest[1] == rest[2] and 4 <= rest[0][1] - rest[0][0] <= 12, (i, rest)
-    p.js('app.stage.probe.drawFace(0, 1)')
-    sung = p.js('app.stage.probe.face(0)')
+    # drawn and read in one go: the next frame puts the resting mouth back
+    sung = p.js('(app.stage.probe.drawFace(0, 1), app.stage.probe.face(0))')
     assert sung[0] == sung[1] == sung[2] and sung[0][1] - sung[0][0] > 35
     assert abs(sum(sung[0]) - sum(rest[0])) <= 2
 

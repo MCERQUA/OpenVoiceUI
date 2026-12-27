@@ -119,6 +119,7 @@ class Stub:
         self.polls, self.stops = 0, 0
         self.stems = {'one.wav'}
         self.slow, self.stems_gone = 0, False      # songs whose kit takes long; stem files that do not arrive
+        self.kit_delay, self.kits_go = (0, None), None        # (seconds, but not for this song), ended early by the event
         for gate in getattr(self, 'gates', {}).values():
             gate.set()
         self.gates, self.spoiled = {}, set()       # song files held back until the gate is set; files that are no song
@@ -189,6 +190,9 @@ class Stub:
             if action == 'song_kit':
                 if request.args['filename'].startswith('slow'):
                     time.sleep(4)
+                delay, but = self.kit_delay
+                if delay and request.args['filename'] != but:
+                    self.kits_go.wait(delay)
                 return jsonify(self.kit(request.args['filename']))
             self.posts.append(action)
             if action == 'stem_separate':
@@ -523,7 +527,27 @@ def test_auto_mix_reads_the_missing_tempos_before_it_chooses(browser, stub):
     chosen = s.js('booth.mix.to.track.title')
     print(f'\n  list unread: chose {chosen} after {took:.2f} s')
     assert chosen == 'Morning Drive', 'the same tempo, not the first in the list'
-    assert took < 2.5, 'the listener does not wait for the slow ones'
+    assert took < 3.5, 'the listener does not wait for the slow ones'
+    s.close()
+
+
+@pytest.mark.parametrize('delay', (1.2, 60), ids=('slow', 'never'))
+def test_the_first_choice_waits_two_seconds_at_most_for_the_tempos(browser, stub, delay):
+    stub.kit_delay, stub.kits_go = (delay, 'one.wav'), threading.Event()       # only the first song's data is there at once
+    s = Booth(browser, stub, listed=False)
+    asked = time.monotonic()
+    s.page.click('#automix')
+    s.page.wait_for_function('booth.decks.A.player.playing', timeout=10000)
+    started = time.monotonic()
+    s.page.wait_for_function('booth.mix && booth.mix.to.track', timeout=10000)
+    chosen, took = s.js('booth.mix.to.track.title'), time.monotonic() - started
+    stub.kits_go.set()
+    print(f'\n  data after {delay} s: first song after {started - asked:.2f} s, chose {chosen} {took:.2f} s later')
+    assert started - asked < 1.0, 'the first song does not wait for the tempos'
+    if delay < 2:
+        assert chosen == 'Quick Start', 'the same tempo, not the next in the list'
+    else:
+        assert chosen == 'City Lights' and 1.7 < took < 3.5, 'it goes on with what is known'
     s.close()
 
 
