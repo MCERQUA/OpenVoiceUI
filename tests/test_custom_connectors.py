@@ -255,7 +255,8 @@ def _told():
     from routes.conversation import _NO_KEYS_IN_CHAT, _connector_instructions
     told = _connector_instructions()
     assert told.startswith(_NO_KEYS_IN_CHAT)              # holds for every account
-    return told[len(_NO_KEYS_IN_CHAT):].strip()
+    # the names under Connections have their own tests (test_connections_told_to_agent.py)
+    return told[len(_NO_KEYS_IN_CHAT):].split('\nCONNECTIONS: ')[0].strip()
 
 
 def test_an_account_with_nothing_set_up_is_shown_and_offered_nothing(bare):

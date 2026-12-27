@@ -251,12 +251,49 @@ async function run() {
     return { before, menu, rest, all: before + menu + rest, c, box };
   }
   const svc = (id, over) => Object.assign({ id, name: id, connected: false, enabled: false, platform_configured: true, category: 'Developer & Apps' }, over);
-  const quickOnly = (h) => /cm-quick-row/.test(h) && (h.match(/cm-quick-btn/g) || []).length === 3 && !/onnector|cm-tree-header|See all/.test(h);
+  // the Connectors part is always there; with nothing behind it, it offers nothing to press
+  const noOffer = (h, says) => /cm-quick-row/.test(h) && (h.match(/cm-quick-btn/g) || []).length === 3 && /cm-tree-title">Connectors</.test(h) &&
+    says.test(h) && !/See all|Create a connector|cm-leaf|data-cm-(connect|detail|find)/.test(h);
+  const NOTHING = /Nothing can be connected here yet\./, SIGN_IN = /Sign in as the owner/, NOT_LOADED = /could not be loaded|Loading\.\.\./;
   let m = await menuFor({ connectors: [], can_create: false, test_view: false });
-  check('nothing usable: only the quick actions are there', quickOnly(m.menu) && quickOnly(m.before), m.menu);
-  for (const code of [401, 403, 500]) check('list refused or failed (' + code + '): only the quick actions', quickOnly((await menuFor(code)).menu), 'connector part shown');
+  check('nothing usable: the part says so and offers nothing', noOffer(m.menu, NOTHING) && noOffer(m.before, NOT_LOADED), m.menu);
+  for (const [code, says] of [[401, SIGN_IN], [403, SIGN_IN], [500, NOT_LOADED]]) {
+    const h = (await menuFor(code)).menu;
+    check('list refused or failed (' + code + '): the part says why and offers nothing', noOffer(h, says), h);
+  }
   m = await menuFor({ connectors: [] });
-  check('a server that does not say it can: only the quick actions', quickOnly(m.menu), m.menu);
+  check('a server that does not say it can: nothing to create is offered', noOffer(m.menu, NOTHING), m.menu);
+
+  // logins and keys the owner types in themselves
+  const login = (over) => Object.assign({ id: 'agencyzoom', name: 'AgencyZoom', type: 'multi_field', saved: false, complete: false, used: false, verdict: '', pending: '',
+    fields: [{ id: 'username', name: 'AgencyZoom email', secret: false }, { id: 'password', name: 'AgencyZoom password', secret: true }] }, over);
+  const cal = login({ id: 'booking', name: 'Cal.com', type: 'api_key', used: true, fields: [] });
+  m = await menuFor({ connectors: [], logins: [login(), cal], can_create: false });
+  check('empty account: what can be added is listed and each row opens a form', /Logins and keys/.test(m.menu) &&
+    /data-cm-detail="login:agencyzoom"/.test(m.menu) && /data-cm-detail="login:booking"/.test(m.menu) && /Not added yet/.test(m.menu) &&
+    !/Connected|Nothing can be connected/.test(m.menu), m.menu);
+  m = await menuFor({ connectors: [], logins: [login({ saved: true, complete: true, used: true }), cal], can_create: false });
+  check('one saved login: "Saved", never "Connected"', /Change AgencyZoom/.test(m.menu) && />Saved</.test(m.menu) && !/>Connected|· Connected/.test(m.menu), m.menu);
+  const lines = [[{ saved: true, complete: true, used: true, verdict: 'pass' }, 'Saved · tested and working'],
+    [{ saved: true, complete: true, used: true, verdict: 'fail' }, 'Saved · rejected by the provider'],
+    [{ saved: true, complete: true }, 'Saved · nothing uses it yet'],
+    [{ saved: true, used: true }, 'Partly filled in'],
+    [{ saved: true, complete: true, used: true, pending: 'Saved. It is not active yet.' }, 'Saved · not active yet']];
+  check('what a row says is only what is known', lines.every(([over, text]) => lib.loginStatus(login(over)) === text), lines.map(([o]) => lib.loginStatus(login(o))).join(' | '));
+
+  // saving goes to the vault route and nowhere else
+  const sent = [];
+  const form = (await menuFor({ connectors: [], logins: [login(), cal] })).c;
+  form._api = async (url, o) => { if (o && o.method === 'PUT') sent.push([url, JSON.parse(o.body)]); return { ok: true, status: 200, json: async () => ({ ok: true, connectors: [], logins: [] }) }; };
+  const formOf = (id, values) => { const inputs = Object.entries(values).map(([k, v]) => ({ value: v, getAttribute: () => k }));
+    return { inputs, getAttribute: () => id, querySelectorAll: () => inputs }; };
+  const half = formOf('agencyzoom', { username: 'someone@example.org', password: '' });
+  check('a new login with a field missing is not sent', await form.saveLogin(half) === false && sent.length === 0 && half.inputs[0].value === 'someone@example.org', JSON.stringify(sent));
+  const full = formOf('agencyzoom', { username: 'someone@example.org', password: 'not-a-real-one' });
+  await form.saveLogin(full);
+  check('a login is saved through the vault route, and the fields are emptied', sent.length === 1 && sent[0][0] === '/api/vault/credentials/agencyzoom' &&
+    JSON.stringify(sent[0][1]) === JSON.stringify({ fields: { username: 'someone@example.org', password: 'not-a-real-one' } }) &&
+    full.inputs.every((i) => i.value === ''), JSON.stringify(sent));
   m = await menuFor({ connectors: [], can_create: true });
   check('a vault key: the connector part with the button to create one', /Create a connector/.test(m.menu) && /Nothing connected yet/.test(m.menu) && !TECH.test(m.all), m.menu);
   m = await menuFor({ connectors: [svc('github')], can_create: false });
@@ -268,7 +305,7 @@ async function run() {
   const settle = async (c) => { for (let i = 0; i < 100 && (c.loading || i < 3); i++) await new Promise((go) => setTimeout(go, 5)); };
   const live = { answer: 401 };
   m = await menuFor(live);
-  check('a refused list hides the connector part', quickOnly(m.menu), m.menu);
+  check('a refused list offers nothing', noOffer(m.menu, SIGN_IN), m.menu);
   live.answer = { connectors: [], can_create: true };
   m.c.closeMenu(); m.c.openMenu(); await settle(m.c);
   check('a key that arrived later shows without reloading the page', /Create a connector/.test(m.box['cm-popover'].innerHTML), m.box['cm-popover'].innerHTML);
