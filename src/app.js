@@ -5227,8 +5227,9 @@ connectAiradio();
                         // Agent-initiated push — a background sub-agent finished
                         // AFTER the original turn ended. Server pre-generated TTS.
                         if (isNewProactivePush(data.id)) {
+                            // A sender that asked is told whether its words were heard.
+                            if (data.ack) data.heard = (ok, why) => window._pushChannel?.ack(data.id, ok ? { ok } : { ok, why });
                             this._handleProactiveMessage(data);
-                            if (data.ack) window._pushChannel?.ack(data.id, { ok: true });
                         }
                         // Music tags ("play it", sent later). The server marks each window: "music"
                         // runs the tags here, "quiet" stops (a "stop", or another window has taken over).
@@ -5296,6 +5297,7 @@ connectAiradio();
                 if (reload) setTimeout(() => window.location.reload(), 600);      // the answer leaves first
             }
 
+            // data.heard(ok, why), when asked for: once the voice has started, or once it is clear it will not now.
             async _handleProactiveMessage(data) {
                 const rawText = data.text || '';
                 if (!rawText.trim()) return;
@@ -5350,12 +5352,14 @@ connectAiradio();
                     const wakePaused = this._pushWakeGuard().pause();
                     let queued = false;
                     try {
-                        this.playAudio(data.audio, data.audio_format || 'wav');
+                        this.playAudio(data.audio, data.audio_format || 'wav', undefined, data.heard);
                         queued = this.isPlaying || this.audioQueue.length > 0;
                     } finally {
                         // Nothing will play (text mode, a throw): restore it now.
                         if (wakePaused && !queued) this._pushWake.resume();
                     }
+                } else {
+                    data.heard?.(false, 'no voice came with the words: they are on the screen only');
                 }
             }
 
@@ -5599,7 +5603,8 @@ connectAiradio();
                         // the steered/queued output.  Do NOT abort fetch or start a new one.
                         return;
                     }
-                } else {
+                } else if (text !== '__session_start__' || !this._wordsHeld) {
+                    // The touch that lets blocked words play may start a call: its greeting queues behind them.
                     this.stopAudio();
                 }
 
@@ -6570,6 +6575,11 @@ connectAiradio();
                     // is in flight — prevents restart after hang-up or greeting barge-in.
                     setTimeout(() => {
                         if (this._voiceActive && this.stt && !this._soundsFor() && !this._drainTimer && !this._fetchAbortController) {
+                            // Asked to sleep after this answer, and it had no voice whose end would do it.
+                            if (window._sleepAfterResponse && !this._sending && !this._afterRun?.length && !this._heldSpeech?.length) {
+                                goToSleep();
+                                return;
+                            }
                             console.log('🎤 Safety net: restarting STT (no audio played)');
                             this._ttsPlaying = false;
                             if (this._ttsGuardTimer) { clearTimeout(this._ttsGuardTimer); this._ttsGuardTimer = null; }
@@ -6892,16 +6902,40 @@ connectAiradio();
                 // unlocks AudioContext and plays the full reply in order.
                 this.audioQueue.unshift({ base64, format });
                 this.isPlaying = false;
+                this._audioBlocked = true;   // nothing tries it again before the person touches the page
+                this._wordsHeld = true;      // unheard words: until they are over or stopped
+                for (const piece of this.audioQueue) { piece.heard?.(false, this._blockedWhy()); piece.heard = null; }
                 this._showTTSErrorBanner(
                     'Browser blocked audio autoplay — click to hear the reply.',
                     '🔊 Play Audio',
-                    () => {
-                        this._unlockAudio();
-                        this.playNextAudio();
-                    }
+                    () => this._playBlockedAudio()
                 );
+                if (!this._onBlockedTouch) {
+                    this._onBlockedTouch = (e) => {
+                        // The banner's own buttons decide for themselves. Escape and the like are no touch.
+                        if (e.target?.closest?.('#tts-error-banner') || navigator.userActivation?.isActive === false) return;
+                        this._unlockAudio();   // now, while the browser counts the touch
+                        setTimeout(() => this._playBlockedAudio(), 0);   // after what was touched: a hang-up drops the words
+                    };
+                }
+                document.addEventListener('click', this._onBlockedTouch, true);
+                document.addEventListener('keydown', this._onBlockedTouch, true);
                 AgentActivityChip.show('🔇', 'Click Play Audio');
                 this._settleAfterReply();   // nothing is playing: do not stay on SPEAKING
+            }
+
+            _playBlockedAudio() {
+                if (!this._audioBlocked) return;
+                this._forgetBlockedAudio();
+                this._clearTTSErrorBanner();
+                this._unlockAudio();
+                this.playNextAudio();
+            }
+
+            _forgetBlockedAudio() {
+                this._audioBlocked = false;
+                document.removeEventListener('click', this._onBlockedTouch, true);
+                document.removeEventListener('keydown', this._onBlockedTouch, true);
             }
 
             _pcmBase64ToBytes(base64Pcm) {
@@ -7009,11 +7043,18 @@ connectAiradio();
                 }
             }
 
-            playAudio(base64Audio, format = 'wav', sampleRate = 24000) {
+            _blockedWhy() {
+                return 'the browser blocks sound until somebody touches the screen: the words wait there '
+                    + 'and play after the touch, do not send them again';
+            }
+
+            // heard(ok, why): for a caller that wants to know whether this piece was played.
+            playAudio(base64Audio, format = 'wav', sampleRate = 24000, heard) {
                 try {
                     // Skip audio if user switched to text mode mid-stream
                     if (window.TranscriptPanel?.textMode) {
                         console.log('[ClawdbotMode] Skipping audio chunk — text mode active');
+                        heard?.(false, 'the app is in text mode: the words are on the screen only');
                         return;
                     }
                     if (format === 'pcm_s16le') {
@@ -7036,7 +7077,8 @@ connectAiradio();
                         }
                     }
                     // Queue audio - if already playing, it will play after current finishes
-                    this.audioQueue.push({ base64: base64Audio, format, sampleRate });
+                    if (this._audioBlocked) heard?.(false, this._blockedWhy());   // behind words that wait
+                    this.audioQueue.push({ base64: base64Audio, format, sampleRate, heard: this._audioBlocked ? null : heard });
                     // If a drain timer is pending (gap between chunks), cancel it and
                     // trigger playback immediately — the new chunk arrived, no need to wait.
                     // Without this, multi-sentence TTS has a 30s silence gap between
@@ -7055,6 +7097,7 @@ connectAiradio();
             }
 
             async playNextAudio() {
+                if (this._audioBlocked) return;   // the queue waits for a touch
                 if (this.audioQueue.length === 0) {
                     // Don't immediately transition to listening — more TTS chunks
                     // may be in-flight from streamed sentences. Wait briefly and
@@ -7083,6 +7126,7 @@ connectAiradio();
                                 this.playNextAudio();
                             } else {
                                 // Truly done — transition to listening
+                                this._wordsHeld = false;
                                 this.currentAudio = null;
                                 this.isPlaying = false;
                                 try {
@@ -7113,7 +7157,7 @@ connectAiradio();
                     return;
                 }
 
-                const { base64, format, sampleRate } = this.audioQueue.shift();
+                const { base64, format, sampleRate, heard } = this.audioQueue.shift();
                 if (format === 'pcm_s16le') {
                     // Drain any consecutive queued PCM chunks onto the WebAudio schedule
                     this._schedulePcmChunk(base64, sampleRate || 24000);
@@ -7135,6 +7179,7 @@ connectAiradio();
                         }
                         if (this._audioCtx.state !== 'running') {
                             console.warn('[ClawdBot] AudioContext still suspended (autoplay blocked)');
+                            heard?.(false, this._blockedWhy());
                             this._showAudioBlockedBanner(base64, format);
                             return;
                         }
@@ -7161,11 +7206,13 @@ connectAiradio();
                             this.currentSource = source;
                             this._voiceLasts(audioBuffer.duration * 1000, () => this._audioCtx.currentTime * 1000);
                             source.start(0);
+                            heard?.(true);
                         });
 
                         this.currentSource = null;
                     } catch (err) {
                         console.error('[ClawdBot] AudioContext playback failed:', err);
+                        heard?.(false, 'the voice could not be played');
                         this.currentSource = null;
                         this._showTTSErrorBanner('Audio playback failed for this reply.');
                     }
@@ -7205,6 +7252,7 @@ connectAiradio();
 
                     audio.onerror = (e) => {
                         console.error('Audio playback error:', e);
+                        heard?.(false, 'the voice could not be played');
                         URL.revokeObjectURL(audioUrl);
                         this._fallbackSource = null;
                         this._showTTSErrorBanner('Audio playback error for this reply.');
@@ -7215,10 +7263,16 @@ connectAiradio();
                     const playPromise = audio.play();
                     if (playPromise) {
                         playPromise.then(() => {
+                            heard?.(true);
                             this._voiceLasts((audio.duration || Infinity) * 1000);
                             this._clearTTSErrorBanner();
                         }).catch(err => {
-                            console.error('Audio play blocked:', err.message);
+                            console.error('Audio play refused:', err.message);
+                            // Only NotAllowedError is a block. A broken chunk is onerror's to skip.
+                            if (err.name !== 'NotAllowedError') return;
+                            heard?.(false, this._blockedWhy());
+                            // Revoking the URL of an element still loading fires its error event.
+                            audio.onerror = null;
                             URL.revokeObjectURL(audioUrl);
                             this._fallbackSource = null;
                             this.currentAudio = null;
@@ -7254,6 +7308,9 @@ connectAiradio();
                 }
                 this.audioQueue = [];
                 this.isPlaying = false;
+                if (this._audioBlocked) this._clearTTSErrorBanner();   // its button has nothing left to play
+                this._wordsHeld = false;
+                this._forgetBlockedAudio();
                 this._voiceEnds();
                 // A stopped push never reaches the drain timer on the HTMLAudio path.
                 this._pushWake?.resume();
@@ -8929,9 +8986,11 @@ connectAiradio();
             // The face check takes a while. toggleVoice() would hang up a call that began meanwhile,
             // and nobody may be heard who has switched the wake word off meanwhile.
             if (conversationOpen()) return 'open';
-            if (!wakeModeOn()) {
+            const ptt = window.PTTButton;
+            const talkButton = !!(ptt?.pttMode || ptt?._holding || ptt?._standalone);
+            if (talkButton || !wakeModeOn()) {
                 StatusModule.update('idle', 'READY');
-                return 'off';
+                return talkButton ? 'talk button' : 'off';
             }
 
             // Show thinking immediately — user gets feedback before async startup
@@ -8981,6 +9040,8 @@ connectAiradio();
                 talkButton: () => !!(ptt?.pttMode || ptt?._holding || ptt?._standalone),
                 otherMode: () => mm?.currentMode === 'hume',
                 speaking: () => !!(cm?.isPlaying || cm?.audioQueue?.length),
+                // a question is being answered, or waits to be sent (again)
+                answering: () => !!(cm?._fetchAbortController || cm?._sending || cm?._afterRun?.length || cm?._heldSpeech?.length),
                 sleepLater: () => { window._sleepAfterResponse = true; },
                 sleep: goToSleep,
                 wake: wakeUp,

@@ -1280,9 +1280,12 @@ def register_routes(bp, api, ctx):
     @route('/posts/<pid>/versions', ['GET'], 'versions')
     def versions(pid):
         store = ctx.store()
-        _post(store, pid)
+        p = _post(store, pid)
         vs = sorted(_all(store, VERSION, where={'post': pid}), key=lambda r: r['data'].get('n') or 0)
-        return jsonify({'versions': [dict(r['data'], id=r['id'], media=_media_out(r['data'].get('media')),
+        return jsonify({'versions': [dict(r['data'], id=r['id'],
+                                          media=_media_out(with_ai_answers(p, r['data'].get('media'))
+                                                           if r['id'] == p['data'].get('current_version_id')
+                                                           else r['data'].get('media')),
                                           made_by=r['created_by'], at=r['created_at']) for r in vs]})
 
     @route('/checks/<pid>', ['GET'], 'checks')
@@ -2047,6 +2050,12 @@ def register_routes(bp, api, ctx):
         pdata = {'title': d['title'], 'state': 'awaiting_approval', 'current_version': 1,
                  'platforms': td.get('platforms') or [], 'scheduled_at': _iso(when), 'tz': d.get('tz') or 'UTC',
                  'post_by': pb, 'series': s['id'], 'series_window': first.isoformat(), 'series_n': len(occ) + 1}
+        try:                                            # late answers ride on the turn's own field, never its version
+            late = store.get_on(conn, POST, d['source_post'])['data'].get('ai_answers') if d.get('source_post') else None
+        except SchemaError:
+            late = None
+        if isinstance(late, dict) and late:
+            pdata['ai_answers'] = late
         post = store.create(POST, pdata, by=SERIES_BY, agent=False, via_pack=True, route=True, conn=conn)
         return _finish_on(store, conn, st, s, post, tmpl, new=True, approve=approve)
 
@@ -2181,9 +2190,11 @@ def register_routes(bp, api, ctx):
                 nxt = {'post': np_['id'], 'state': effective_state(np_), 'scheduled_at': np_['data'].get('scheduled_at')}
             except SchemaError:
                 nxt = None
-        sv, cur_sv = tv.get('n'), None                  # the version the card SHOWS (what the repeat was made from)
+        sv, cur_sv, source = tv.get('n'), None, None   # the version the card SHOWS (what the repeat was made from)
         try:                                            # ... and whether the source post has moved on since
-            cur_sv = store.get(POST, d['source_post'])['data'].get('current_version') if d.get('source_post') else None
+            if d.get('source_post'):
+                source = store.get(POST, d['source_post'])
+                cur_sv = source['data'].get('current_version')
         except SchemaError:
             pass
         return {'id': s['id'], 'record_version': s['version'], 'source_version': sv, 'source_current': cur_sv,
@@ -2199,7 +2210,7 @@ def register_routes(bp, api, ctx):
                 'platforms': tv.get('platforms') or [], 'source_post': d.get('source_post'),
                 'caption': (tv.get('caption') or '')[:400], 'created_by': s.get('created_by'),
                 'preview': {'caption': tv.get('caption') or '', 'hashtags': tv.get('hashtags') or [], 'link': tv.get('link'),
-                            'per_platform': tv.get('per_platform') or {}, 'media': _media_out(tv.get('media')),
+                            'per_platform': tv.get('per_platform') or {}, 'media': _media_out(with_ai_answers(source, tv.get('media'))),
                             'platforms': tv.get('platforms') or [], 'content_hash': tv.get('content_hash'),
                             'template_version': d.get('template_version')}}
 
