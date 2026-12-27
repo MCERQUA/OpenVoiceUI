@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026-12-24-pass-from-the-app-only -->
+<!-- openvoiceui-version: 2026-12-24-phone-pass -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -14,7 +14,7 @@
   --bg:#0f0f0f;--bg1:#1a1a1a;--bg2:#222;--bg3:#2a2a2a;
   --border:rgba(255,255,255,.08);--border-h:rgba(255,255,255,.16);
   --tx:#e4e4e7;--tx2:#a1a1aa;--tx3:#71717a;
-  --accent:#2563eb;--accent-dim:rgba(37,99,235,.12);--accent-glow:rgba(37,99,235,.25);
+  --accent:#3b82f6;--accent-dim:rgba(59,130,246,.14);--accent-glow:rgba(59,130,246,.25);
   --green:#22c55e;--green-dim:rgba(34,197,94,.12);
   --red:#ef4444;--red-dim:rgba(239,68,68,.1);
   --amber:#f59e0b;--amber-dim:rgba(245,158,11,.12);
@@ -274,6 +274,31 @@ button{font-family:inherit}
 /* ── Section label ── */
 .section-lbl{font-size:.7rem;font-weight:600;color:var(--tx3);text-transform:uppercase;letter-spacing:.05em;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between}
 .section-lbl .ct{color:var(--tx2);font-weight:700;font-size:.85em;background:var(--bg1);border:1px solid var(--border);border-radius:12px;padding:1px 8px}
+
+/* ── Touch and reading sizes ── */
+html{background:var(--bg)}
+@media(max-width:640px){.app{padding-left:0;padding-right:0}}
+.search-input{min-width:0;font-size:16px;min-height:44px}
+.new-album-btn,.back-btn,.folder-tab,.batch-btn,.batch-cancel,.v-btn,.modal-actions button,.modal-gps-btn,.modal-folder-add,.viewer-tag-add,.viewer-tag-input button,.annot-save,.viewer-ba-toggle{min-height:44px}
+.back-btn{min-width:44px}
+.hdr-icon{width:44px;height:44px}
+.hdr-text p,.album-client,.album-meta,.album-ct-badge,.album-status,.album-info-label,.photo-card-folder,.photo-card-caption,.camera-shutter-label,.viewer-section-lbl,.modal-field label,.annot-size span,.capture-hint,.section-lbl{font-size:.75rem}
+.back-title,.album-name,.batch-ct{font-size:.9rem}
+.folder-tab,.batch-btn,.v-btn,.viewer-tag,.viewer-tag-add,.modal-folder-add,.modal-folder-chip,.toast{font-size:.82rem}
+.modal-field input,.modal-field select,.modal-field textarea,.viewer-tag-input input,.viewer-note{font-size:16px;min-height:44px}
+.camera-top-btn,.viewer-close,.viewer-nav,.annot-btn,.annot-close,.annot-color{width:44px;height:44px;min-width:44px}
+.viewer-sheet-toggle{min-height:44px}
+.viewer-tag button,.modal-folder-chip button{min-width:44px;min-height:44px;margin:-6px -8px -6px 0}
+.batch-bar{flex-wrap:wrap;justify-content:flex-end;padding:8px}
+.batch-ct{flex:1 1 100%}
+.toast{white-space:normal;width:max-content;max-width:calc(100vw - 32px);bottom:150px}
+.toast.undo{pointer-events:auto}
+.toast button{min-height:44px;padding:0 14px;border-radius:8px;border:0;background:var(--accent);color:#fff;font-weight:600;cursor:pointer}
+.err-line{display:none;align-items:center;justify-content:space-between;gap:10px;background:var(--red-dim);border:1px solid rgba(239,68,68,.4);border-radius:var(--r);padding:10px 12px;margin-bottom:14px;color:var(--tx);font-size:.85rem}
+.err-line.on{display:flex}
+.err-line button{min-height:44px;padding:0 14px;border-radius:8px;border:1px solid var(--border-h);background:var(--bg2);color:var(--tx);cursor:pointer;white-space:nowrap}
+.choice-list{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.choice-list button{min-height:44px;padding:0 16px;border-radius:22px;border:1px solid var(--border-h);background:var(--bg2);color:var(--tx);cursor:pointer}
 </style>
 </head>
 <body>
@@ -292,6 +317,8 @@ button{font-family:inherit}
       <div class="gps-dot" id="gpsDot"></div>
     </div>
   </div>
+
+  <div class="err-line" id="loadErr" role="alert"><span id="loadErrMsg"></span><button onclick="renderAlbumList()">Try again</button></div>
 
   <!-- Search bar (album list view) -->
   <div class="search-bar" id="searchBar">
@@ -504,6 +531,14 @@ button{font-family:inherit}
   <span id="toastMsg"></span>
 </div>
 
+<div class="modal-bg" id="askBg" role="dialog" aria-modal="true" aria-labelledby="askTitle">
+  <form class="modal" id="askForm">
+    <h2 id="askTitle"></h2>
+    <div class="modal-field"><label id="askLabel" for="askInput"></label><div class="choice-list" id="askChoices"></div><input type="text" id="askInput" autocomplete="off"></div>
+    <div class="modal-actions"><button type="button" class="modal-cancel" id="askCancel">Cancel</button><button type="submit" class="modal-save">OK</button></div>
+  </form>
+</div>
+
 <script>
 // ════════════════════════════════════════════════════════════════
 // STATE
@@ -512,6 +547,7 @@ const API = '/api/capture';
 let albums = [];
 let currentAlbum = null;   // album object
 let albumPhotos = [];      // photos in current album (server-ordered)
+let pendingRemove = null;  // photos taken out of view and not yet sent to the server
 let filteredPhotos = [];   // after folder filter
 let activeFolder = null;  // null = all
 let searchQuery = '';
@@ -624,6 +660,7 @@ function startGPS() {
 // NAVIGATION
 // ════════════════════════════════════════════════════════════════
 function goHome() {
+  commitRemove();
   currentAlbum = null;
   albumPhotos = [];
   filteredPhotos = [];
@@ -641,12 +678,18 @@ function goHome() {
   renderAlbumList();
 }
 
+// The server keeps removed photos in the record, so leave them out, and those still held back.
+function livePhotos(album) {
+  const held = pendingRemove && pendingRemove.albumId === album.id ? pendingRemove.ids : [];
+  return (album.photos || []).filter(p => !p.deleted && !held.includes(p.id));
+}
+
 async function openAlbumDetail(albumId) {
   try {
     const r = await apiFetch(`${API}/albums/${albumId}`);
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     currentAlbum = await r.json();
-    albumPhotos = currentAlbum.photos || [];
+    albumPhotos = livePhotos(currentAlbum);
   } catch (e) {
     console.error('Failed to load album:', e);
     toast('err', 'Failed to load album');
@@ -694,12 +737,22 @@ async function renderAlbumList() {
   const grid = document.getElementById('albumGrid');
   const empty = document.getElementById('emptyState');
   const secLbl = document.getElementById('sectionLbl');
+  const err = document.getElementById('loadErr');
   try {
     albums = await loadAlbums();
-  } catch {
+    err.classList.remove('on');
+  } catch (e) {
+    console.warn('albums not loaded', e);
     albums = [];
+    grid.innerHTML = '';
+    secLbl.style.display = 'none';
+    empty.style.display = 'none';
+    document.getElementById('loadErrMsg').textContent = /401/.test(e.message) ? 'You are signed out. Sign in again to see your albums.' : 'Your albums could not be loaded.';
+    err.classList.add('on');
+    return;
   }
   if (albums.length === 0) {
+    empty.querySelector('p').innerHTML = searchQuery ? 'No album matches your search.' : 'No albums yet.<br>Tap <b>New Album</b> to get started.';
     empty.style.display = '';
     secLbl.style.display = 'none';
     grid.innerHTML = '';
@@ -710,8 +763,8 @@ async function renderAlbumList() {
   document.getElementById('sectionTitle').textContent = 'Albums';
   document.getElementById('sectionCount').textContent = albums.length;
   grid.innerHTML = albums.map(a => {
-    const ct = (a.photos || []).length;
-    const coverUrl = a.cover_photo_id ? `${API}/albums/${a.id}/thumb/${a.cover_photo_id}` : '';
+    const ct = a.photo_count ?? (a.photos || []).length;
+    const coverUrl = a.cover_url || (a.cover_photo_id ? `${API}/albums/${a.id}/thumb/${a.cover_photo_id}` : '');
     const lastPhoto = (a.photos || []).slice(-1)[0];
     const thumbUrl = coverUrl || (lastPhoto ? `${API}/albums/${a.id}/thumb/${lastPhoto.id}` : '');
     const statusCls = a.status || 'in_progress';
@@ -875,46 +928,69 @@ function updateBatchBar() {
 // ════════════════════════════════════════════════════════════════
 // BATCH OPERATIONS
 // ════════════════════════════════════════════════════════════════
-async function batchTag() {
-  const tag = prompt('Enter tag to add to all selected photos:');
-  if (!tag || !currentAlbum) return;
-  toast('spin', 'Tagging...');
-  let ok = 0;
+// In-page question: resolves with the typed or picked text, or null
+function askText(title, label, choices) {
+  const bg = document.getElementById('askBg'), input = document.getElementById('askInput'), list = document.getElementById('askChoices');
+  document.getElementById('askTitle').textContent = title;
+  document.getElementById('askLabel').textContent = label;
+  input.value = '';
+  list.innerHTML = '';
+  return new Promise(done => {
+    const end = v => { bg.classList.remove('open'); done(v); };
+    (choices || []).forEach(c => {
+      const btn = document.createElement('button');
+      btn.type = 'button'; btn.textContent = c; btn.onclick = () => end(c);
+      list.appendChild(btn);
+    });
+    document.getElementById('askForm').onsubmit = e => { e.preventDefault(); const v = input.value.trim(); if (v) end(v); };
+    document.getElementById('askCancel').onclick = () => end(null);
+    bg.onclick = e => { if (e.target === bg) end(null); };
+    bg.classList.add('open');
+    if (!(choices || []).length) input.focus();
+  });
+}
+
+async function patchSelected(body) {
+  let ok = 0, failed = 0;
   for (const pid of selectedIds) {
     const p = albumPhotos.find(x => x.id === pid);
     if (!p) continue;
-    if (!p.tags) p.tags = [];
-    if (!p.tags.includes(tag)) p.tags.push(tag);
+    const change = body(p);
     try {
-      await apiFetch(`${API}/albums/${currentAlbum.id}/photos/${pid}`, {
+      const r = await apiFetch(`${API}/albums/${currentAlbum.id}/photos/${pid}`, {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tags: p.tags })
+        body: JSON.stringify(change)
       });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      Object.assign(p, change);
       ok++;
-    } catch { /* skip */ }
+    } catch (e) { failed++; }
   }
-  toast('ok', `Tagged ${ok} photo${ok === 1 ? '' : 's'}`);
+  return { ok, failed };
+}
+
+function report(word, res) {
+  if (res.failed) toast('err', `${word} ${res.ok}, ${res.failed} did not save`);
+  else toast('ok', `${word} ${res.ok} photo${res.ok === 1 ? '' : 's'}`);
+}
+
+async function batchTag() {
+  if (!currentAlbum) return;
+  const tag = await askText('Add a tag', `This tag goes on the ${selectedIds.size} selected photos.`);
+  if (!tag) return;
+  toast('spin', 'Tagging...');
+  const res = await patchSelected(p => ({ tags: (p.tags || []).includes(tag) ? p.tags : (p.tags || []).concat(tag) }));
+  report('Tagged', res);
   cancelBatch();
 }
 
 async function batchMove() {
-  const folders = currentAlbum ? (currentAlbum.folders || []) : [];
-  const target = prompt(`Move to folder:\n${folders.join(', ')}\n\nType folder name:`);
-  if (!target || !currentAlbum) return;
+  if (!currentAlbum) return;
+  const target = await askText('Move to folder', 'Tap a folder, or type a new name.', currentAlbum.folders || []);
+  if (!target) return;
   toast('spin', 'Moving...');
-  let ok = 0;
-  for (const pid of selectedIds) {
-    try {
-      await apiFetch(`${API}/albums/${currentAlbum.id}/photos/${pid}`, {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ folder: target })
-      });
-      const p = albumPhotos.find(x => x.id === pid);
-      if (p) p.folder = target;
-      ok++;
-    } catch { /* skip */ }
-  }
-  toast('ok', `Moved ${ok} photo${ok === 1 ? '' : 's'}`);
+  const res = await patchSelected(() => ({ folder: target }));
+  report('Moved', res);
   cancelBatch();
   selectFolder(activeFolder);
 }
@@ -923,17 +999,18 @@ async function batchDescribe() {
   if (!currentAlbum) return;
   toast('spin', 'AI describing...');
   try {
-    await apiFetch(`${API}/albums/${currentAlbum.id}/ai/batch-describe`, {
+    const res = await apiFetch(`${API}/albums/${currentAlbum.id}/ai/batch-describe`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ photo_ids: [...selectedIds] })
     });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     // Reload album
     const r = await apiFetch(`${API}/albums/${currentAlbum.id}`);
     if (r.ok) {
       const data = await r.json();
       currentAlbum = data;
-      albumPhotos = data.photos || [];
+      albumPhotos = livePhotos(data);
       selectFolder(activeFolder);
     }
     toast('ok', 'AI descriptions complete');
@@ -943,28 +1020,66 @@ async function batchDescribe() {
   cancelBatch();
 }
 
-async function batchDelete() {
-  const ct = selectedIds.size;
-  if (!confirm(`Soft-delete ${ct} photo${ct === 1 ? '' : 's'}?`)) return;
-  if (!currentAlbum) return;
-  toast('spin', 'Deleting...');
-  let ok = 0;
-  for (const pid of selectedIds) {
-    try {
-      await apiFetch(`${API}/albums/${currentAlbum.id}/photos/${pid}`, { method: 'DELETE' });
-      ok++;
-    } catch { /* skip */ }
+// Removing is held back for a few seconds so it can be taken back; the server keeps the file either way.
+function removePhotos(ids) {
+  if (!currentAlbum || !ids.length) return;
+  commitRemove();
+  const albumId = currentAlbum.id;
+  const gone = albumPhotos.filter(p => ids.includes(p.id));
+  const before = albumPhotos.slice();
+  albumPhotos = albumPhotos.filter(p => !ids.includes(p.id));
+  const undo = () => {
+    if (!pendingRemove) return;
+    clearTimeout(pendingRemove.timer);
+    pendingRemove = null;
+    if (currentAlbum && currentAlbum.id === albumId) { albumPhotos = before; showPhotos(); }
+    toast('ok', 'Put back');
+  };
+  pendingRemove = { albumId, before, undo, ids: gone.map(p => p.id), timer: setTimeout(commitRemove, 8000) };
+  showPhotos();
+  // nothing is removed yet: that word waits for the server's answer
+  toast('undo', `Removing ${gone.length} photo${gone.length === 1 ? '' : 's'}`, undo);
+}
+async function commitRemove() {
+  const job = pendingRemove;
+  if (!job) return;
+  pendingRemove = null;
+  clearTimeout(job.timer);
+  // every request leaves at once: when the page is closing there is no later turn to send the next one
+  const sent = job.ids.map(pid => apiFetch(`${API}/albums/${job.albumId}/photos/${pid}`, { method: 'DELETE', keepalive: true })
+    .then(r => r.ok ? 0 : r.status, () => -1));
+  const answers = await Promise.all(sent);
+  const kept = job.ids.filter((pid, i) => answers[i] !== 0);
+  const later = pendingRemove ? pendingRemove.undo : undefined;   // a newer removal still waiting keeps its Undo
+  if (!kept.length) {
+    if (!later) toast('ok', `Removed ${job.ids.length} photo${job.ids.length === 1 ? '' : 's'}`);
+    return;
   }
-  toast('ok', `Removed ${ok} photo${ok === 1 ? '' : 's'}`);
+  // the server still has these, so they come back, in their old places
+  const bringBack = list => job.before.filter(p => kept.includes(p.id) || list.some(q => q.id === p.id))
+    .concat(list.filter(q => !job.before.some(p => p.id === q.id)));
+  if (currentAlbum && currentAlbum.id === job.albumId) {
+    albumPhotos = bringBack(albumPhotos);
+    showPhotos();
+  }
+  // a newer removal's Undo restores the view it started from, so that view gets them too
+  if (pendingRemove && pendingRemove.albumId === job.albumId) {
+    const waiting = pendingRemove.before;
+    waiting.splice(0, waiting.length, ...bringBack(waiting));
+  }
+  const what = `${kept.length} photo${kept.length === 1 ? '' : 's'} could not be removed`;
+  toast('err', answers.includes(401) ? `Your sign-in ran out: ${what}. Sign in again.` : `${what}.`, later);
+}
+window.addEventListener('pagehide', commitRemove);
+function showPhotos() {
+  document.getElementById('backCount').textContent = `${albumPhotos.length} photo${albumPhotos.length === 1 ? '' : 's'}`;
+  selectFolder(activeFolder);
+}
+
+function batchDelete() {
+  const ids = [...selectedIds];
   cancelBatch();
-  // Reload
-  const r = await apiFetch(`${API}/albums/${currentAlbum.id}`);
-  if (r.ok) {
-    const data = await r.json();
-    currentAlbum = data;
-    albumPhotos = data.photos || [];
-    selectFolder(activeFolder);
-  }
+  removePhotos(ids);
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -1501,25 +1616,10 @@ async function viewerAiDescribe(pid) {
   }
 }
 
-async function viewerDelete(pid) {
-  if (!confirm('Remove this photo?')) return;
+function viewerDelete(pid) {
   if (!currentAlbum) return;
-  try {
-    await apiFetch(`${API}/albums/${currentAlbum.id}/photos/${pid}`, { method: 'DELETE' });
-    const newPhotos = albumPhotos.filter(x => x.id !== pid);
-    albumPhotos = newPhotos;
-    filteredPhotos = activeFolder ? albumPhotos.filter(p => p.folder === activeFolder) : [...albumPhotos];
-    if (viewerPhotos.length > 1) {
-      viewerPhotos = filteredPhotos;
-      viewerIdx = Math.min(viewerIdx, viewerPhotos.length - 1);
-      populateViewer();
-    } else {
-      closeViewer();
-    }
-    renderPhotoGrid();
-    document.getElementById('backCount').textContent = `${albumPhotos.length} photo${albumPhotos.length === 1 ? '' : 's'}`;
-    toast('ok', 'Photo removed');
-  } catch { toast('err', 'Delete failed'); }
+  closeViewer();
+  removePhotos([pid]);
 }
 
 function openViewerLast() {
@@ -1816,7 +1916,7 @@ function setupLevel() {
 // TOAST
 // ════════════════════════════════════════════════════════════════
 let toastTimer = null;
-function toast(type, msg) {
+function toast(type, msg, undo) {
   const el = document.getElementById('toast');
   const icon = document.getElementById('toastIcon');
   const msgEl = document.getElementById('toastMsg');
@@ -1825,11 +1925,19 @@ function toast(type, msg) {
     ok: '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>',
     err: '<circle cx="12" cy="12" r="10"/><path d="M15 9l-6 6M9 9l6 6"/>'
   };
-  el.className = `toast show ${type}`;
-  icon.innerHTML = paths[type] || paths.spin;
+  el.className = `toast show ${type}${undo ? ' undo' : ''}`;   // .undo lets the button be tapped
+  icon.innerHTML = paths[type] || paths.ok;
   msgEl.textContent = msg;
+  const old = el.querySelector('button');
+  if (old) old.remove();
+  if (undo) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = 'Undo';
+    b.onclick = () => { el.classList.remove('show'); b.remove(); undo(); };
+    el.appendChild(b);
+  }
   clearTimeout(toastTimer);
-  if (type !== 'spin') toastTimer = setTimeout(() => el.classList.remove('show'), 2500);
+  if (type !== 'spin') toastTimer = setTimeout(() => { el.classList.remove('show', 'undo'); const b = el.querySelector('button'); if (b) b.remove(); }, undo ? 8000 : type === 'err' ? 5000 : 2500);
 }
 
 // ════════════════════════════════════════════════════════════════

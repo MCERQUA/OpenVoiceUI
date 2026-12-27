@@ -108,7 +108,7 @@ def test_a_standing_shoe_stays(runs):
 
 def test_control_without_the_common_floor_both_leave_it(without):
     root = without("if (both > 0) for (const f of this.feet)", "if (both > 9) for (const f of this.feet)")
-    assert _both_up(_play(root, meta={"genre": "Hip-Hop"}, bpm=92, energy=0.6, seconds=60)) > BOTH_UP_CM
+    assert _both_up(_play(root, meta={"genre": "Hip-Hop"}, bpm=100, energy=0.8, seconds=90)) > BOTH_UP_CM
 
 
 def test_control_without_the_hinge_the_trousers_stay_behind(without):

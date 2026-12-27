@@ -40,11 +40,22 @@ ENDPOINT_RATE_LIMITS = {
     'groq_stt':                      '60/minute',
     'local_stt':                     '60/minute',
     'external_stt':                  '60/minute',
+    # Google charges per call for these; the day value is what bounds the bill of a loop.
+    'maps.maps_directions':          '30/minute;200/day',
+    'maps.maps_geocode':             '30/minute;500/day',
+    'maps.maps_roof':                '20/minute;200/day',
+    'maps.maps_satellite':           '60/minute;500/day',
+    # Free, but a public service: the day value stops a loop from hammering it.
+    'geo.census_lookup':             '30/minute;500/day',
+    # Reads every post of the business and re-derives each approval; the page asks once a minute.
+    'biz.soc_due':                   '60/minute',
+    'biz.soc_posted':                '60/minute',
+    'biz.soc_unschedule':            '30/minute',
 }
 
 
-# Limits that apply only to callers WITHOUT a verified credential (Clerk session or the tenant
-# agent key). /api/upload is public in the auth gate (canvas pages lose the Clerk JWT), so an
+# Limits that apply only to callers WITHOUT a verified credential (Clerk session, tenant agent key
+# or upload grant). /api/upload is public in the auth gate (the handler decides), so an
 # anonymous client is the abuse case. A signed-in owner on bulk-image-uploader.html sends one
 # POST per file, three at a time, so 5/minute for owners would fail most of a 10-photo batch;
 # behind the proxy every caller of a tenant shares one remote address, so it would also be
@@ -55,23 +66,12 @@ ANONYMOUS_RATE_LIMITS = {
 
 
 def caller_has_verified_credential() -> bool:
-    """True when the request carries a credential the app's auth gate accepts. An install with
-    no login configured has no anonymous/owner distinction: everyone counts as the owner."""
-    import hmac
-    import os
-    from flask import request
-    if not (os.getenv('CLERK_PUBLISHABLE_KEY') or os.getenv('VITE_CLERK_PUBLISHABLE_KEY', '')).strip():
-        return True
-    agent_key = os.getenv('AGENT_API_KEY', '').strip()
-    presented = request.headers.get('X-Agent-Key', '')
-    if agent_key and presented and hmac.compare_digest(presented.encode('utf-8'), agent_key.encode('utf-8')):
-        return True
-    from services.auth import verify_clerk_token
-    auth = request.headers.get('Authorization', '')
-    for tok in (auth[7:].strip() if auth.startswith('Bearer ') else '', request.cookies.get('__session', '')):
-        if tok and verify_clerk_token(tok):
-            return True
-    return False
+    """True when the request carries a credential the upload handler accepts (session, agent key
+    or upload grant). An install with no login configured has no anonymous/owner distinction:
+    everyone counts as the owner. One rule, in routes/static_files.py: a signed-in owner whose
+    page only holds the grant must not be limited like a stranger."""
+    from routes.static_files import _chunk_start_credential
+    return _chunk_start_credential({}) is not None
 
 
 def apply_endpoint_rate_limits(app, table=None, anonymous_table=None):

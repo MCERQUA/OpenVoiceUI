@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- openvoiceui-version: 2026-12-24-phone-pass -->
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -259,12 +260,31 @@
             h1 { font-size: 1.35rem; }
             .voice-grid { grid-template-columns: 1fr 1fr; }
         }
+
+        /* touch and reading sizes */
+        html { background: #0b1220; }
+        textarea, input[type=text] { font-size: 16px; }
+        .opt-btn, .voice-play { min-height: 44px; min-width: 44px; }
+        .voice-play { display: inline-flex; align-items: center; justify-content: center; flex: none; }
+        .voice-play svg { width: 16px; height: 16px; fill: currentColor; stroke: currentColor; stroke-linejoin: round; stroke-width: 2; }
+        .voice-meta, .charcount, .clip-sub, .provider-status { font-size: .8rem; }
+        .voice-meta, .clip-sub, .charcount { color: #94a3b8; }
+        .clip-actions a, .clip-actions button { min-height: 44px; min-width: 44px; justify-content: center; padding: 6px 16px; font-size: .85rem; }
+        .clip-label, .clip-sub { overflow-wrap: anywhere; }
+        .clip-row audio { width: 100%; margin-top: 0; }
+        .clip-meta { min-width: 100%; }
+        a.btn { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
+        details.off-voices summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-size: .85rem; color: #94a3b8; }
+        .voice-empty { color: #94a3b8; font-size: .9rem; line-height: 1.5; }
+        .err-text { color: #fca5a5; font-size: .9rem; line-height: 1.5; }
+        @media (max-width: 600px) { body { padding: 0; } .card { padding: 12px; } }
+        @media (max-width: 360px) { .voice-grid { grid-template-columns: 1fr; } }
     </style>
 </head>
 <body>
 <div class="wrap">
     <h1>Audio Clip Creator</h1>
-    <p class="sub">Type or paste text, pick a voice, generate an MP3 with 1s leading silence. Download or email it. Every clip is saved on the server.</p>
+    <p class="sub">Type or paste text, pick a voice, and make an audio file you can download or email. Every clip is saved.</p>
 
     <!-- Input card -->
     <div class="card">
@@ -292,16 +312,16 @@
         <label style="margin-top: 14px;">Voice</label>
         <div id="voicesContainer"><p style="color:#64748b;font-size:0.85rem">Loading voices…</p></div>
 
-        <label style="margin-top: 14px;">Leading silence (ms)</label>
+        <label style="margin-top: 14px;">Silence before the voice starts</label>
         <div class="opt-row" id="silenceRow">
             <button class="opt-btn" data-ms="0">None</button>
-            <button class="opt-btn" data-ms="500">500ms</button>
-            <button class="opt-btn active" data-ms="1000">1000ms</button>
-            <button class="opt-btn" data-ms="2000">2000ms</button>
+            <button class="opt-btn" data-ms="500">Half a second</button>
+            <button class="opt-btn active" data-ms="1000">1 second</button>
+            <button class="opt-btn" data-ms="2000">2 seconds</button>
         </div>
 
         <label style="margin-top: 14px;">Label (for clip history)</label>
-        <input type="text" id="labelInput" placeholder="e.g. delphina-letter" maxlength="60">
+        <input type="text" id="labelInput" placeholder="e.g. friday-reminder" maxlength="60">
 
         <div class="row">
             <button class="btn" id="generateBtn">Generate clip</button>
@@ -338,7 +358,7 @@
         <textarea id="emBody" rows="5">Audio clip attached.</textarea>
 
         <div class="confirm-bar" id="confirmBar">
-            Click <strong>Send</strong> to confirm. This will email the clip via the tenant's AgentMail inbox.
+            Tap <strong>Send</strong> to confirm. The clip is emailed from your assistant's mail address.
         </div>
 
         <div class="row">
@@ -431,10 +451,9 @@ $('aiSubmitBtn').addEventListener('click', async () => {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ message: prompt }),
         });
-        const data = await r.json();
-        if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+        const data = await answer(r);
         const text = (data.response || '').trim().replace(/^["']|["']$/g, '');
-        if (!text) throw new Error('empty response from LLM');
+        if (!text) throw new Error('the assistant sent back nothing');
         _previousText = $('textInput').value;
         $('textInput').value = text;
         updateCharCount();
@@ -442,7 +461,7 @@ $('aiSubmitBtn').addEventListener('click', async () => {
         closeAiPanel();
         showStatus(_aiMode === 'generate' ? 'AI wrote your text. Review and tweak as needed.' : 'AI polished your text. Review and tweak as needed.', 'success');
     } catch (e) {
-        $('aiStatus').textContent = `Failed: ${e.message}`;
+        $('aiStatus').textContent = `That did not work: ${why(e)}.`;
     } finally {
         $('aiSubmitBtn').disabled = false;
     }
@@ -467,6 +486,14 @@ document.querySelectorAll('#silenceRow .opt-btn').forEach(b => {
 });
 
 // ── Status helper ──
+function esc(v) { return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+async function answer(r) {
+    let data = {};
+    try { data = await r.json(); } catch (e) {}
+    if (!r.ok) throw new Error(data.error || (r.status === 401 ? 'you are signed out, sign in again' : `the server answered with error ${r.status}`));
+    return data;
+}
+function why(e) { return e instanceof TypeError ? 'check your connection' : e.message; }
 function showStatus(msg, kind='info') {
     const el = $('status');
     el.textContent = msg;
@@ -478,11 +505,10 @@ function hideStatus() { $('status').className = ''; }
 async function loadVoices() {
     try {
         const r = await fetch('/api/tts/providers');
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        const data = await r.json();
+        const data = await answer(r);
         renderVoices(data.providers || []);
     } catch (e) {
-        $('voicesContainer').innerHTML = `<p style="color:#fca5a5;font-size:0.85rem">Failed to load voices: ${e.message}</p>`;
+        $('voicesContainer').innerHTML = `<p class="err-text">The voices could not be loaded: ${esc(why(e))}.</p><button class="btn secondary" type="button" onclick="loadVoices()">Try again</button>`;
     }
 }
 
@@ -491,6 +517,9 @@ function renderVoices(providers) {
     const container = $('voicesContainer');
     container.innerHTML = '';
 
+    const off = document.createElement('details');
+    off.className = 'off-voices';
+    off.innerHTML = '<summary></summary>';
     for (const p of providers) {
         const provVoices = [];
         for (const cv of (p.cloned_voices || [])) {
@@ -507,7 +536,7 @@ function renderVoices(providers) {
         const head = document.createElement('div');
         head.className = 'provider-header';
         head.innerHTML = `
-            <span>${p.provider_id}</span>
+            <span>${esc(p.name || p.provider_id)}</span>
             <span class="provider-status ${p.status === 'active' ? 'active' : 'inactive'}">${p.status === 'active' ? 'active' : 'unavailable'}</span>
         `;
         sec.appendChild(head);
@@ -521,10 +550,10 @@ function renderVoices(providers) {
             const meta = [v.type, gender ? (gender === 'F' ? 'female' : 'male') : ''].filter(Boolean).join(' · ');
             card.innerHTML = `
                 <div class="voice-info">
-                    <div class="voice-name">${v.name}</div>
-                    <div class="voice-meta">${meta}</div>
+                    <div class="voice-name">${esc(v.name)}</div>
+                    <div class="voice-meta">${esc(meta)}</div>
                 </div>
-                <button class="voice-play" title="Preview" aria-label="Preview ${v.name}">▶</button>
+                <button class="voice-play" type="button" title="Preview" aria-label="Preview ${esc(v.name)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5l12 7-12 7z"/></svg></button>
             `;
             const playBtn = card.querySelector('.voice-play');
             playBtn.addEventListener('click', e => { e.stopPropagation(); previewVoice(v.provider, v.voice, playBtn); });
@@ -534,10 +563,15 @@ function renderVoices(providers) {
             grid.appendChild(card);
         }
         sec.appendChild(grid);
-        container.appendChild(sec);
+        (p.status === 'active' ? container : off).appendChild(sec);
     }
-    if (voices.length === 0) {
-        container.innerHTML = '<p style="color:#fca5a5;font-size:0.85rem">No TTS voices available.</p>';
+    const hidden = off.querySelectorAll('.voice-card').length;
+    if (hidden) {
+        off.querySelector('summary').textContent = `Voices that are not set up (${hidden})`;
+        container.appendChild(off);
+    }
+    if (!voices.some(v => v.active)) {
+        container.insertAdjacentHTML('afterbegin', '<p class="voice-empty">No voice is ready to use yet. Ask your assistant to set one up.</p>');
     }
 }
 
@@ -549,30 +583,33 @@ function selectVoice(v, card) {
 }
 
 // ── Voice preview ──
+const PLAY_STOP = ['<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5l12 7-12 7z"/></svg>', '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1"/></svg>'];
 async function previewVoice(provider, voice, btn) {
     if (_previewAudio) { _previewAudio.pause(); _previewAudio = null; }
-    document.querySelectorAll('.voice-play.playing').forEach(b => b.classList.remove('playing'));
+    document.querySelectorAll('.voice-play.playing').forEach(b => { b.classList.remove('playing'); b.innerHTML = PLAY_STOP[0]; });
     btn.classList.add('playing');
-    btn.textContent = '■';
+    btn.innerHTML = PLAY_STOP[1];
+    // the preview reads the person's own words; with nothing typed yet it says the voice's name
+    const own = $('textInput').value.trim().split(/(?<=[.!?])\s+/)[0].slice(0, 120);
     try {
         const r = await fetch('/api/tts/generate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                text: "Hi, this is a quick voice preview.",
+                text: own || String(voice).replace(/[_-]+/g, ' '),
                 provider, voice,
             }),
         });
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const blob = await r.blob();
         const a = new Audio(URL.createObjectURL(blob));
-        a.onended = () => { btn.classList.remove('playing'); btn.textContent = '▶'; _previewAudio = null; };
-        a.play();
+        a.onended = () => { btn.classList.remove('playing'); btn.innerHTML = PLAY_STOP[0]; _previewAudio = null; };
         _previewAudio = a;
+        await a.play();
     } catch (e) {
         btn.classList.remove('playing');
-        btn.textContent = '▶';
-        showStatus(`Preview failed: ${e.message}`, 'error');
+        btn.innerHTML = PLAY_STOP[0];
+        showStatus(`The preview did not play: ${why(e)}.`, 'error');
     }
 }
 
@@ -600,8 +637,7 @@ $('generateBtn').addEventListener('click', async () => {
                 leading_silence_ms: leadingSilenceMs,
             }),
         });
-        const data = await r.json();
-        if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+        const data = await answer(r);
 
         lastClipId = data.id;
         $('audioPlayer').src = data.url;
@@ -613,7 +649,7 @@ $('generateBtn').addEventListener('click', async () => {
         showStatus(`Generated. ${dur}, ${kb} KB. Saved as ${data.filename}.`, 'success');
         loadClips();
     } catch (e) {
-        showStatus(`Generation failed: ${e.message}`, 'error');
+        showStatus(`The clip was not made: ${why(e)}.`, 'error');
     } finally {
         $('generateBtn').disabled = false;
     }
@@ -625,7 +661,7 @@ function openEmail(clipId) {
     lastClipId = clipId;
     modalArmed = false;
     $('confirmBar').classList.remove('armed');
-    $('confirmBar').innerHTML = 'Click <strong>Send</strong> to arm, then <strong>Send</strong> again to confirm. Two clicks required.';
+    $('confirmBar').innerHTML = 'The clip is emailed from your assistant\'s mail address. You will be asked to confirm.';
     $('emSend').textContent = 'Send';
     $('emStatus').textContent = '';
     $('emailModal').classList.add('open');
@@ -637,8 +673,8 @@ $('emSend').addEventListener('click', async () => {
     if (!modalArmed) {
         modalArmed = true;
         $('confirmBar').classList.add('armed');
-        $('confirmBar').innerHTML = '<strong>Armed.</strong> Click <strong>Send</strong> once more to actually send the email.';
-        $('emSend').textContent = 'Send (confirm)';
+        $('confirmBar').innerHTML = '<strong>Ready to send.</strong> Tap <strong>Send now</strong> to email it.';
+        $('emSend').textContent = 'Send now';
         return;
     }
     const to = $('emTo').value.split(',').map(s => s.trim()).filter(Boolean);
@@ -657,13 +693,12 @@ $('emSend').addEventListener('click', async () => {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ clip_id: lastClipId, to, cc, subject, body }),
         });
-        const data = await r.json();
-        if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
-        $('emStatus').innerHTML = `<span style="color:#86efac">Sent. Message ID: ${data.message_id}</span>`;
+        await answer(r);
+        $('emStatus').innerHTML = '<span style="color:#86efac">Sent.</span>';
         setTimeout(() => $('emailModal').classList.remove('open'), 2000);
         loadClips();
     } catch (e) {
-        $('emStatus').innerHTML = `<span style="color:#fca5a5">Failed: ${e.message}</span>`;
+        $('emStatus').innerHTML = `<span style="color:#fca5a5">It was not sent: ${esc(why(e))}.</span>`;
     } finally {
         $('emSend').disabled = false;
     }
@@ -673,18 +708,17 @@ $('emSend').addEventListener('click', async () => {
 async function loadClips() {
     try {
         const r = await fetch('/api/audio-clips/list');
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        const data = await r.json();
+        const data = await answer(r);
         renderClips(data.clips || []);
     } catch (e) {
-        $('clipsList').innerHTML = `<p style="color:#fca5a5;font-size:0.85rem">Failed to load clips: ${e.message}</p>`;
+        $('clipsList').innerHTML = `<p class="err-text">Your clips could not be loaded: ${esc(why(e))}.</p><button class="btn secondary" type="button" onclick="loadClips()">Try again</button>`;
     }
 }
 
 function renderClips(clips) {
     const list = $('clipsList');
     if (clips.length === 0) {
-        list.innerHTML = '<p style="color:#64748b;font-size:0.85rem">No clips yet.</p>';
+        list.innerHTML = '<p class="voice-empty">No clips yet. Type some text above, pick a voice and tap Generate clip.</p>';
         return;
     }
     list.innerHTML = '';
@@ -693,18 +727,18 @@ function renderClips(clips) {
         const kb = c.size_bytes ? `${(c.size_bytes / 1024).toFixed(0)} KB` : '';
         const when = c.created_at ? new Date(c.created_at).toLocaleString() : '';
         const sentCount = (c.emails_sent || []).length;
-        const sentBadge = sentCount > 0 ? ` · sent ${sentCount}×` : '';
+        const sentBadge = sentCount > 0 ? ` · emailed ${sentCount} time${sentCount === 1 ? '' : 's'}` : '';
         const row = document.createElement('div');
         row.className = 'clip-row';
         row.innerHTML = `
             <div class="clip-meta">
-                <div class="clip-label">${c.label || c.id}</div>
-                <div class="clip-sub">${c.provider}/${c.voice || '?'} · ${dur} · ${kb} · ${when}${sentBadge}</div>
+                <div class="clip-label">${esc(c.label || c.id)}</div>
+                <div class="clip-sub">${esc(c.voice || c.provider || '')} · ${dur} · ${kb} · ${esc(when)}${sentBadge}</div>
             </div>
-            <audio controls style="width: 220px; min-width: 180px;" preload="none" src="${c.url}"></audio>
+            <audio controls preload="none" src="${esc(c.url)}"></audio>
             <div class="clip-actions">
-                <a href="${c.url}" download="${c.filename}">Download</a>
-                <button data-id="${c.id}" class="email-clip">Email</button>
+                <a href="${esc(c.url)}" download="${esc(c.filename)}">Download</a>
+                <button data-id="${esc(c.id)}" class="email-clip">Email</button>
             </div>
         `;
         row.querySelector('.email-clip').addEventListener('click', () => openEmail(c.id));

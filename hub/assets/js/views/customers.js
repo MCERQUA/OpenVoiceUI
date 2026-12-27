@@ -23,11 +23,11 @@ export async function overview({ api }) {
     api.metric({ value: c.deals, display: String(c.deals ?? ''), state: 'ok',
       icon: 'handshake', label: 'Open jobs' }),
     api.metric({ value: c.value, display: c.value_display, state: 'ok',
-      icon: 'request_quote', label: 'Open estimates',
+      icon: 'request_quote', label: 'Open quotes',
       link: { href: '#/quotes', label: 'Quotes' } })
   ])}
   ${grid(`
-    ${block({ title: 'Latest enquiries', icon: 'inbox', flush: true,
+    ${block({ title: 'Latest inquiries', icon: 'inbox', flush: true,
       action: { label: 'All leads', href: '#/customers/leads' },
       body: rows((ld.data?.recent || []).map(r => ({
         icon: 'person', title: r.name, meta: `${r.what} · ${r.when}`,
@@ -50,14 +50,14 @@ export async function leads({ api }) {
   const st = (await api.get('leads.stats')).data?.stats || {};
   return `
   ${pageHead({ eyebrow: 'Customers', title: 'Leads',
-    sub: 'Every enquiry from your website forms, in one list, the moment it arrives.',
+    sub: 'Every inquiry from your website forms, in one list, the moment it arrives.',
     actions: Number.isFinite(st.spam) ? [{ label: st.spam > 0 ? `Spam folder (${st.spam})` : 'Spam folder', icon: 'shield', href: '#/plan/spam-folder' }] : [] })}
   ${filterbar([
     { label: 'All', val: 'all', count: st.total }, { label: 'New', val: 'new', count: st.new_count },
     { label: 'Contacted', val: 'contacted', count: st.contacted }, { label: 'Quoted', val: 'quoted', count: st.quoted },
     { label: 'Won', val: 'won', count: st.won }
   ], 0, { group: 'leads' })}
-  ${note('New enquiries appear here within seconds of someone hitting send, and we text you straight away.')}
+  ${note('New inquiries appear here within seconds of someone hitting send, and we text you straight away.')}
   ${block({ flush: true, body: table({
     cols: [
       { label: 'Name', key: 'name', strong: true },
@@ -92,9 +92,9 @@ export async function pipeline({ api }) {
   const res = await api.get('crm.pipeline');
   const d = res.data || {};
   return `
-  ${pageHead({ eyebrow: 'Customers', title: 'Pipeline',
-    sub: 'Work in progress, from first enquiry to paid.' })}
-  ${note('Stages after "New enquiry" are not being tracked yet — nothing currently moves a lead along. Rather than show you zeroes that look like lost business, we mark them as not tracked.', 'warn')}
+  ${pageHead({ eyebrow: 'Customers', title: 'Job stages',
+    sub: 'Work in progress, from first inquiry to paid.' })}
+  ${note('Stages after "New inquiry" are not being tracked yet — nothing currently moves a lead along. Rather than show you zeroes that look like lost business, we mark them as not tracked.', 'warn')}
   ${block({ title: 'Stages', icon: 'view_kanban', body: `
     <div class="grid grid--3">
       ${(d.stages || []).map(s => `<div class="card" style="padding:16px">

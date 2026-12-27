@@ -15,6 +15,7 @@
   {
    "approvals": [],
    "approve_by": null,
+   "by_hand": {},
    "content": {
     "caption": "To every family that let us into their home this year: thank you.",
     "content_hash": "c9e85381c1962ade5a5e516bf0f2b0b81e98178b231b43e1d8faed5ecf23b251",
@@ -36,11 +37,11 @@
     ],
     "utm": null
    },
-   "created_at": "2026-12-19T18:09:30.733Z",
+   "created_at": "2026-12-25T15:08:44.858Z",
    "created_by": "agent:tenant-a",
    "current_version": 1,
    "effective_state": "awaiting_approval",
-   "id": "b0ad10e4-77e9-4d5b-8cec-7829f467885c",
+   "id": "b4f95957-3f33-4604-bc49-0477b62ec2ec",
    "labels": [],
    "live_url": null,
    "live_urls": [],
@@ -57,22 +58,23 @@
    "record_version": 3,
    "released_at": null,
    "scheduled_at": "2099-12-31T15:00:00Z",
+   "series": null,
+   "series_n": null,
    "state": "awaiting_approval",
    "title": "New year thank-you",
    "tz": "America/New_York",
-   "updated_at": "2026-12-19T18:09:30.735Z",
+   "updated_at": "2026-12-25T15:08:44.859Z",
    "view": "needs_me",
    "you": {
     "can_approve": true,
     "can_edit": true,
     "role": "owner"
-   },
-   "series": null,
-   "series_n": null
+   }
   },
   {
    "approvals": [],
    "approve_by": "2099-12-15T17:00:00Z",
+   "by_hand": {},
    "content": {
     "caption": "Cold rooms upstairs? A well insulated attic keeps the heat where you paid for it.\n\nBook a free attic check this month and we will show you where the heat is getting out.",
     "content_hash": "c82e0080280dd931f08fc451706fb91a312d207ca12eac1ff836190dd670430e",
@@ -109,11 +111,11 @@
     ],
     "utm": null
    },
-   "created_at": "2026-12-19T18:09:30.687Z",
+   "created_at": "2026-12-25T15:08:44.843Z",
    "created_by": "agent:tenant-a",
    "current_version": 1,
    "effective_state": "awaiting_approval",
-   "id": "f7711804-f100-4717-9b7f-c7b1ff59724e",
+   "id": "85e0e6a1-ccea-489b-aba3-3cc686bbb9de",
    "labels": [],
    "live_url": null,
    "live_urls": [],
@@ -130,22 +132,23 @@
    "record_version": 3,
    "released_at": null,
    "scheduled_at": null,
+   "series": null,
+   "series_n": null,
    "state": "awaiting_approval",
    "title": "Winter attic special",
    "tz": null,
-   "updated_at": "2026-12-19T18:09:30.689Z",
+   "updated_at": "2026-12-25T15:08:44.844Z",
    "view": "needs_me",
    "you": {
     "can_approve": true,
     "can_edit": true,
     "role": "owner"
-   },
-   "series": null,
-   "series_n": null
+   }
   },
   {
    "approvals": [],
    "approve_by": null,
+   "by_hand": {},
    "content": {
     "caption": "Twelve years, a few thousand attics, and still the first truck out every morning.\n\nSay hello if you see us in your neighborhood.",
     "content_hash": "ae584db88b89438f4335375f5e88e166d176cd1b531cced5a07dda245d995a4d",
@@ -173,11 +176,11 @@
     ],
     "utm": null
    },
-   "created_at": "2026-12-19T18:09:30.697Z",
+   "created_at": "2026-12-25T15:08:44.846Z",
    "created_by": "agent:tenant-a",
    "current_version": 1,
    "effective_state": "awaiting_approval",
-   "id": "2e53177c-915e-4607-99aa-5c3763d06062",
+   "id": "380e7085-230d-4a5d-8049-0bbdfa1d3a2e",
    "labels": [],
    "live_url": null,
    "live_urls": [],
@@ -194,22 +197,23 @@
    "record_version": 3,
    "released_at": null,
    "scheduled_at": null,
+   "series": null,
+   "series_n": null,
    "state": "awaiting_approval",
    "title": "Meet the crew: 12 years on the job",
    "tz": null,
-   "updated_at": "2026-12-19T18:09:30.699Z",
+   "updated_at": "2026-12-25T15:08:44.847Z",
    "view": "needs_me",
    "you": {
     "can_approve": true,
     "can_edit": true,
     "role": "owner"
-   },
-   "series": null,
-   "series_n": null
+   }
   },
   {
    "approvals": [],
    "approve_by": null,
+   "by_hand": {},
    "content": {
     "caption": "Spring is the easy time to fix what winter showed you. Booking opens in March.",
     "content_hash": "25a60acc2626cc89cd782eb92a96bca45a5e8355041ab309de98938ee525ad47",
@@ -224,11 +228,11 @@
     ],
     "utm": null
    },
-   "created_at": "2026-12-19T18:09:30.729Z",
+   "created_at": "2026-12-25T15:08:44.856Z",
    "created_by": "clerk:user_team_a",
    "current_version": 1,
    "effective_state": "draft",
-   "id": "f424f6cd-e9da-4f49-808a-971b97561567",
+   "id": "810dc2c7-17e3-4d93-b745-ad0f11497669",
    "labels": [],
    "live_url": null,
    "live_urls": [],
@@ -245,29 +249,30 @@
    "record_version": 2,
    "released_at": null,
    "scheduled_at": null,
+   "series": null,
+   "series_n": null,
    "state": "draft",
    "title": "Spring tune-up reminder",
    "tz": null,
-   "updated_at": "2026-12-19T18:09:30.730Z",
+   "updated_at": "2026-12-25T15:08:44.856Z",
    "view": "drafts",
    "you": {
     "can_approve": false,
     "can_edit": true,
     "role": "owner"
-   },
-   "series": null,
-   "series_n": null
+   }
   },
   {
    "approvals": [
     {
-     "at": "2026-12-19T18:09:30Z",
+     "at": "2026-12-25T15:08:44Z",
      "by": "clerk:user_owner_a",
      "role": "owner",
      "version": 1
     }
    ],
    "approve_by": null,
+   "by_hand": {},
    "content": {
     "caption": "Damp, musty and cold on Monday. Sealed, dry and warm by Wednesday.",
     "content_hash": "dad5d0d47933cab0bd2ee5648f44de79e0ecc7176751ee89fe9f32189ed98018",
@@ -291,17 +296,17 @@
     ],
     "utm": null
    },
-   "created_at": "2026-12-19T18:09:30.704Z",
+   "created_at": "2026-12-25T15:08:44.849Z",
    "created_by": "agent:tenant-a",
    "current_version": 1,
    "effective_state": "approved",
-   "id": "60f431cf-46cf-455e-9db0-b1774d397a14",
+   "id": "959523c7-3b01-413e-bccc-8a36759d8518",
    "labels": [],
    "live_url": null,
    "live_urls": [],
    "live_verified": false,
    "metrics": null,
-   "next_step": "Approved. Nothing goes to Postiz yet: the Postiz publisher is off for this business.",
+   "next_step": "Approved. Nothing goes out by itself here: post it yourself when its time comes.",
    "note": null,
    "occasion": null,
    "post_by": null,
@@ -312,22 +317,23 @@
    "record_version": 4,
    "released_at": null,
    "scheduled_at": null,
+   "series": null,
+   "series_n": null,
    "state": "approved",
    "title": "Before and after: a dry crawl space",
    "tz": null,
-   "updated_at": "2026-12-19T18:09:30.742Z",
+   "updated_at": "2026-12-25T15:08:44.862Z",
    "view": "approved",
    "you": {
     "can_approve": false,
     "can_edit": true,
     "role": "owner"
-   },
-   "series": null,
-   "series_n": null
+   }
   },
   {
    "approvals": [],
    "approve_by": null,
+   "by_hand": {},
    "content": {
     "caption": "We are closed December 24 to 26 and back on the 27th. Happy holidays from all of us.",
     "content_hash": "9a9db5045612a9c8f0d39d483dec484ec1dcf6f6dbccd9cfb6abb68785940530",
@@ -349,11 +355,11 @@
     ],
     "utm": null
    },
-   "created_at": "2026-12-19T18:09:30.717Z",
+   "created_at": "2026-12-25T15:08:44.851Z",
    "created_by": "agent:tenant-a",
    "current_version": 1,
    "effective_state": "changes_requested",
-   "id": "22db75b5-02e1-4372-b3cf-d080b5c90a31",
+   "id": "d79a54f1-aa63-49c1-8f2a-6494275e10f8",
    "labels": [],
    "live_url": null,
    "live_urls": [],
@@ -370,18 +376,18 @@
    "record_version": 4,
    "released_at": null,
    "scheduled_at": null,
+   "series": null,
+   "series_n": null,
    "state": "changes_requested",
    "title": "Holiday hours",
    "tz": null,
-   "updated_at": "2026-12-19T18:09:30.750Z",
+   "updated_at": "2026-12-25T15:08:44.865Z",
    "view": "changes",
    "you": {
     "can_approve": false,
     "can_edit": true,
     "role": "owner"
-   },
-   "series": null,
-   "series_n": null
+   }
   }
  ],
  "settings": {

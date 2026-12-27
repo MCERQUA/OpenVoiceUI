@@ -18,6 +18,7 @@ ignored (the reply is spoken as normal).
 
 import json
 import sys
+import time
 import types
 
 import pytest
@@ -220,3 +221,40 @@ class TestDeferredNonStreaming:
         assert spies['flash'], 'non-deferred empty must still reach the flash fallback'
         assert data['response'] == 'FLASH FALLBACK TEXT'
         assert 'deferred' not in data
+
+
+class TestPendingSongNoteGateway:
+
+    def test_gateway_receives_pending_note_on_real_turn(self, app_client, monkeypatch, spies):
+        import routes.suno as suno_mod
+        job_id = 'pending-test-job'
+        job = {'status': 'generating', 'title': 'Test Jingle', 'kind': 'jingle',
+               'created_at': time.time() - 60}
+        suno_mod.suno_jobs[job_id] = job
+        try:
+            gw, events = _stream(
+                app_client, monkeypatch,
+                [[{'type': 'text_done', 'response': 'Still cooking.', 'actions': []}]],
+                message='Play the song we made')
+            assert len(gw.calls) == 1
+            assert '[SYSTEM:' in gw.calls[0]
+            assert 'Test Jingle' in gw.calls[0]
+            assert 'still being made' in gw.calls[0]
+            assert 'not ready yet' in gw.calls[0]
+            assert gw.calls[0].index('Test Jingle') < gw.calls[0].index('Play the song we made')
+            # Read-only: the job is still there for the next turn.
+            assert suno_mod.suno_jobs[job_id] == job
+        finally:
+            suno_mod.suno_jobs.pop(job_id, None)
+
+    def test_session_start_carries_no_pending_note(self, app_client, monkeypatch, spies):
+        import routes.suno as suno_mod
+        monkeypatch.setitem(suno_mod.suno_jobs, 'pending-test-job', {
+            'status': 'generating', 'title': 'Test Jingle', 'kind': 'jingle',
+            'created_at': time.time() - 60})
+        gw, events = _stream(
+            app_client, monkeypatch,
+            [[{'type': 'text_done', 'response': 'Hello there.', 'actions': []}]],
+            message='__session_start__')
+        assert gw.calls
+        assert 'still being made' not in gw.calls[0]

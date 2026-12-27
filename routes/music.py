@@ -29,7 +29,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-from flask import Blueprint, jsonify, request, send_file
+from flask import Blueprint, g, jsonify, request, send_file
 from routes.static_files import _safe_path
 
 # ---------------------------------------------------------------------------
@@ -577,9 +577,14 @@ def handle_music():
     requested = request.args.get("playlist")
     # Listening to one song (the popup, or a song named from Other) must not make
     # that list the one that next / autoplay carry on with.
-    preview = bool(request.args.get("preview")) or bool(
+    # Without a sign-in (app.py sets this; only "list" and "latest" get here then): the shared
+    # lists only, and the player is not moved.
+    signed_out = g.get("signed_out", False)
+    if signed_out and requested and (requested == "other" or requested.startswith("pl_")):
+        return jsonify({"error": "Unauthorized", "code": "auth_required"}), 401
+    preview = signed_out or bool(request.args.get("preview")) or bool(
         action == "play" and track_param and requested == "other")
-    playlist = requested or current_music_state.get("current_playlist", "library")
+    playlist = requested or ("library" if signed_out else current_music_state.get("current_playlist", "library"))
     if playlist == "music":   # the player's own word for the library ("Playlist 1")
         playlist = "library"
 

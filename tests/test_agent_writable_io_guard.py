@@ -77,6 +77,12 @@ ALLOWLIST = {
     'tts_providers/supertonic_tts.py::<module>::open':
         'inside `if __name__ == "__main__":` — a manual CLI self-test writing /tmp/'
         'supertonic_test_output.wav; never runs in the server process (module is imported)',
+    'services/suno_guard.py::_open_log::os.open':
+        'the `except ImportError` branch, for the copy of this module that runs on the host '
+        'without the app package. The app never reaches it: routes/suno.py, the only app module '
+        'that imports suno_guard, imports services.safe_open at module level first, so the '
+        'import in _open_log cannot fail there and the log is opened through Anchored. The '
+        'branch opens O_NOFOLLOW|O_NONBLOCK and refuses anything that is not a plain file',
 }
 
 # Roots that are NOT mount points: a safe_open call anchored at one of these would follow

@@ -19,6 +19,11 @@ from flask import Blueprint, Response, jsonify, request
 
 registry_bp = Blueprint('registry', __name__)
 
+# The registry /checkpoints/snapshot publishes to (SEC-100). A self-hoster running a private
+# registry adds it here in their own fork.
+PINOKIO_REGISTRY = 'https://api.pinokio.co'
+ALLOWED_REGISTRIES = frozenset({PINOKIO_REGISTRY})
+
 
 @registry_bp.route('/registry/checkin')
 def registry_checkin():
@@ -328,7 +333,11 @@ def checkpoints_snapshot():
     Creates a git snapshot of the app and publishes it to api.pinokio.co.
     """
     token    = request.headers.get('X-Registry-Token', '').strip()
-    registry = request.args.get('registry', 'https://api.pinokio.co').rstrip('/')
+    registry = request.args.get('registry', PINOKIO_REGISTRY).strip().rstrip('/')
+    # Only a registry named in ALLOWED_REGISTRIES is contacted.
+    if registry not in ALLOWED_REGISTRIES:
+        return jsonify({'ok': False, 'error': 'registry_not_allowed',
+                        'allowed': sorted(ALLOWED_REGISTRIES)}), 400
     publish  = request.args.get('publish', '0') == '1'
     repo_url = request.args.get('repo', 'https://github.com/MCERQUA/OpenVoiceUI')
     app_slug = request.args.get('app', 'github-com-mcerqua-openvoiceui')
@@ -378,11 +387,12 @@ def checkpoints_snapshot():
             },
             json=post_body,
             timeout=15,
+            allow_redirects=False,   # a redirect is a failure, never a second request elsewhere
         )
     except requests.RequestException as e:
         return jsonify({'ok': False, 'error': 'publish_failed', 'detail': str(e)}), 502
 
-    if not resp.ok:
+    if not resp.ok or resp.status_code >= 300:   # a 3xx is not a publish (redirects are not followed)
         try:
             detail = resp.json()
         except Exception:

@@ -21,6 +21,7 @@ NAMES = {
     "_push_clients_lock", "_push_clients", "_push_client_session", "_push_client_visible", "_push_client_user",
     "_PUSH_VISIBLE_TTL_S", "_push_ack_waiters", "push_app_control", "_handle_push_client_frame",
     "_register_push_client", "_unregister_push_client", "_set_push_client_visible",
+    "_push_client_state", "_PUSH_PLAYING_TTL_S",
 }
 OWNER, OTHER = "user_owner", "user_other"
 
@@ -86,6 +87,20 @@ def test_tags_run_first_and_words_follow_only_when_they_worked():
     assert go(s, "Here is x. [CANVAS:x]") == {"result": "failed", "why": 'there is no page "x"'}
     time.sleep(0.2)
     assert len(b.frames) == 3, "said that a page is there although it is not"
+
+
+def test_words_are_only_words():
+    s = server()
+    b = Browser(s, says={"ok": True, "note": "the desktop is open"})
+    url = "https://outside.example/"
+    for beside in (f"[canvas_url:{url}]", f"[Canvas_Url:{url}]", f"[CANVAS_URL:{url}[x]", "[canvas_menu]"):
+        n = len(b.frames)
+        assert go(s, f"Here {beside} it is. [CANVAS_MENU]", pid=f"p{n}")["result"] == "delivered"
+        assert later(lambda: len(b.frames) == n + 2)
+        assert (b.frames[n]["text"], b.frames[n + 1]["text"]) == ("[CANVAS_MENU]", "Here it is."), beside
+    n = len(b.frames)
+    assert go(s, f"[canvas_url:{url}]", pid="alone")["result"] == "failed"
+    assert len(b.frames) == n
 
 
 def test_not_open_and_never_somebody_else():

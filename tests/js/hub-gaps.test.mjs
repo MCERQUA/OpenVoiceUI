@@ -77,7 +77,7 @@ rec('not connected social still shows Connect (and the posting tool wording)', /
 // ---- gap 3: create forms ----------------------------------------------------------------------------------------
 const { FORMS } = await imp('create.js');
 for (const k of ['service', 'paylink', 'ticket']) rec(`form ${k} exists and is a REQUEST (no record collection invented)`, FORMS[k] && FORMS[k].special === 'ask' && !FORMS[k].collection && FORMS[k].view && FORMS[k].fields.length);
-rec('request text carries what the person typed', /Spray foam/.test(FORMS.service.text({ service: 'Spray foam roofs' })) && /\$250\.00/.test(FORMS.paylink.text({ what: 'Deposit', amount: 250 })) && /leak/.test(FORMS.ticket.text({ what: 'leak' })));
+rec('request text carries what the person typed', /Spray foam/.test(FORMS.service.text({ service: 'Spray foam roofs' })) && /Amount: \$250\./.test(FORMS.paylink.text({ what: 'Deposit', amount: 250 })) && /Amount: \$1,234\.05\./.test(FORMS.paylink.text({ what: 'Deposit', amount: '1234.05' })) && /leak/.test(FORMS.ticket.text({ what: 'leak' })));
 const acct = readFileSync(join(ROOT, 'views/account.js'), 'utf8');
 const liveSec = readFileSync(join(ROOT, 'views/live-sections.js'), 'utf8');
 rec('account.js Add a service button has a handler (data-create=service)', /label: 'Add', small: true, create: 'service'/.test(acct));

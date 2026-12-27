@@ -4,27 +4,37 @@
    one menu definition and one mount point.
    ========================================================================== */
 
-import { NAV, NAV_GROUPS, TABS, resolve, setTools, setBrandVisionVisible } from './nav.js';
+import { NAV, NAV_GROUPS, TABS, resolve, setTools, setBrandVisionVisible, arrange, frontPages, moreHtml } from './nav.js';
 import * as api from './api.js';
-import { showMoreNeeds } from './views/home-live.js';
+import { showMoreNeeds, fillPublishWarning } from './views/home-live.js';
 import { isDefaultVisibleTool } from './adapters.js';
-import { icon, esc } from './ui.js';
+import { icon, esc, tryAgain, signInFirst, sayOnce } from './ui.js';
+import { leaveGuard, hasUnsaved, guardWheel, registerDraft } from './unsaved.js';
+import { sendPlans, SENDING_QUESTION } from './takeoff-upload.js';
+import { wireFilters } from './filters.js';
+import { wireCalendar } from './calendar-sheet.js';
+import { markNext, showMarked } from './mark.js';
 import { initTheme, syncControls } from './theme.js';
 import { VIEWS } from './views/index.js';
 import { renderToolDetailPanel } from './views/tools.js';
 import { isAdminHost, adminView, adminShell, loadAdminFeed } from './views/fleet.js';
 import { isBrandVisionEnabledResponse, shouldProbeBrandVision } from './views/brand-vision.js';
-import { buildSearchIndex, filterSearchItems } from './search.js';
+import { buildSearchIndex, leadSearchNote, withLoadedLeads, filterSearchItems } from './search.js';
 import { applyEmbedMode, buildFullHubUrl } from './embed.js';
 import { loadHubExtensions } from './ext.js';
 import { hydrateJbMounts } from './jb-mount.js';
-import { wireCreate, ensureAddActions, applyPendingCompose } from './create.js';
+import { wireCreate, ensureAddActions, applyPendingCompose, toast } from './create.js';
 import { hydrateCompany } from './company.js';
 import { wireLightbox } from './lightbox.js';
-import { makeNavGuard } from './nav-seq.js';
+import { wireRecordSheets, openLead } from './record-sheets.js';
+import { loadedLeads } from './views/lead-list.js';
+import { uncap } from './show-more.js';
+import { beforeFirstDraw, makeNavGuard } from './nav-seq.js';
+import { closePostPopup } from './post-popup.js';
 
 wireCreate();
 wireLightbox();
+wireRecordSheets();
 
 // jamdash.jam-bot.com shows the REAL client list (views/fleet.js); every other host is unchanged.
 const ADMIN = !api.isLive && isAdminHost();
@@ -68,7 +78,7 @@ async function hydrateNavState() {
       if (typeof id === 'string') { collapsedSections.add(id); expandedSections.delete(id); }
     }
   }
-  if (typeof st.job === 'string' && st.job) {
+  if (typeof st.job === 'string' && st.job && !activeTakeoffJob) {   // a job opened meanwhile wins
     activeTakeoffJob = st.job;
   }
 }
@@ -83,19 +93,21 @@ function renderRail(activeSection, activePath) {
   const activeGroup = activeSection.group && byGroup.has(activeSection.group) ? activeSection.group : null;
   if (activeGroup) collapsedGroups.delete(activeGroup);
 
+  const moreOpen = Boolean(railNav.querySelector('.rail__more[open]'));
   railNav.innerHTML = NAV_GROUPS.map(g => {
-    const secs = byGroup.get(g.id) || [];
+    const secs = (byGroup.get(g.id) || []).filter(s => frontPages(s, activePath).length);
     if (!secs.length) return '';
     const isCollapsed = collapsedGroups.has(g.id);
     const itemsHtml = secs.map(s => {
-      const visiblePages = s.pages.filter(p => !p.hidden);
+      const visiblePages = frontPages(s, activePath);
+      const first = visiblePages[0];
       const isActive = s.id === activeSection.id;
       const multi = visiblePages.length > 1;
       const isOpen = multi && (isActive ? !collapsedSections.has(s.id) : expandedSections.has(s.id));
       const count = s.badge ? badges[s.badge] : null;
       const head = `<div class="navitem">
         <a class="navlink${isActive && !multi ? ' is-active' : ''}${isActive && multi ? ' is-active-sec' : ''}${isOpen ? ' is-open' : ''}"
-          href="#/${s.id}" data-section="${s.id}">
+          href="#/${first.id && first.later !== true ? `${s.id}/${first.id}` : s.id}" data-section="${s.id}">
           ${icon(s.icon)}<span class="navlink__label">${esc(s.label)}</span>
           ${count ? `<span class="navlink__badge">${esc(count)}</span>` : ''}
         </a>
@@ -126,8 +138,17 @@ function renderRail(activeSection, activePath) {
       </button>
       <div class="rail__group-body">${itemsHtml}</div>
     </div>`;
-  }).join('');
+  }).join('') + moreHtml(activePath, moreOpen);
 }
+
+/** The chosen entry of a menu or a row of filters that scrolls is never out of sight. */
+function showChosen(box, on) {
+  if (!box || !on) return;
+  const a = on.getBoundingClientRect(), b = box.getBoundingClientRect();
+  if (a.top < b.top || a.bottom > b.bottom) box.scrollTop += a.top - b.top - (b.height - a.height) / 2;
+  if (a.left < b.left || a.right > b.right) box.scrollLeft += a.left - b.left - (b.width - a.width) / 2;
+}
+const showInMenu = () => showChosen(railNav, railNav.querySelector('.sublink.is-active') || railNav.querySelector('.navlink.is-active,.navlink.is-active-sec'));
 
 function renderBreadcrumbs(r) {
   if (!crumbsEl) return;
@@ -146,10 +167,14 @@ function renderBreadcrumbs(r) {
   }).join('');
 }
 
+/* "More" opens the menu (the whole app); its number is what waits in the parts the bar does not show. */
 function renderTabs(activeSection) {
-  tabbar.innerHTML = [...TABS, { id: 'account', label: 'More', icon: 'more_horiz' }]
-    .map(s => `<a href="#/${s.id}" class="${s.id === activeSection.id ? 'is-active' : ''}">
-      ${icon(s.icon)}<span>${esc(s.label)}</span></a>`).join('');
+  const shown = new Set(TABS.map(t => t.id));
+  const waiting = NAV.reduce((n, s) => n + (!shown.has(s.id) && s.badge ? Number(badges[s.badge]) || 0 : 0), 0);
+  tabbar.innerHTML = TABS.map(s => `<a href="#/${s.id}" class="${s.id === activeSection.id ? 'is-active' : ''}">
+      ${icon(s.icon)}<span>${esc(s.label)}</span></a>`).join('')
+    + `<button type="button" class="${shown.has(activeSection.id) ? '' : 'is-active'}" data-more aria-controls="rail" aria-expanded="false">
+      ${icon('more_horiz')}<span>More</span>${waiting ? `<span class="navlink__badge">${esc(waiting)}</span>` : ''}</button>`;
 }
 
 /* ---------- drawer ---------- */
@@ -159,11 +184,14 @@ const closeDrawer = () => {
   scrim.classList.remove('is-open');
   if (menuBtn) menuBtn.setAttribute('aria-expanded', 'false');
 };
-menuBtn?.addEventListener('click', () => {
+const toggleDrawer = () => {
   const open = rail.classList.toggle('is-open');
   scrim.classList.toggle('is-open', open);
-  menuBtn.setAttribute('aria-expanded', String(open));
-});
+  menuBtn?.setAttribute('aria-expanded', String(open));
+  tabbar.querySelector('[data-more]')?.setAttribute('aria-expanded', String(open));
+};
+menuBtn?.addEventListener('click', toggleDrawer);
+tabbar.addEventListener('click', e => { if (e.target.closest('[data-more]')) toggleDrawer(); });
 scrim.addEventListener('click', closeDrawer);
 
 railNav.addEventListener('click', e => {
@@ -209,23 +237,38 @@ function syncEmbedHeader(r) {
 /* ---------- router ---------- */
 const navGuard = makeNavGuard();   // the newest navigation wins; an older, slower page must never overwrite it
 let lastRouteAt = 0;
+let pageNotice = null;   // one plain line shown on top of the next drawing of a page
+/* While a page is read again (opts.quiet) it stays readable - the number that was just called, a sum - but cannot be
+   pressed or typed in: it is about to be replaced. */
+function hold(on) {
+  viewEl.inert = on;
+  viewEl.setAttribute('aria-busy', String(on));
+  viewEl.classList.toggle('is-rereading', on);
+}
 async function route(opts = {}) {
   const firstDraw = !navGuard.current();
   const { stale } = navGuard.begin();
+  guard.drawn();
   // revisit = ask the server again (the server is the truth); within ONE draw reads still share a single fetch
   if (!opts.keepCache && api.revalidate) api.revalidate();
   lastRouteAt = Date.now();
   const r = resolve(location.hash);
+  const again = Boolean(opts.quiet) && viewEl.dataset.ready === '1' && viewEl.dataset.route === r.path;
+  hold(again);
   // Refresh the badges from this draw's company summary. A previous visit cannot set them.
   if (!ADMIN && api.isLive && (firstDraw || r.path === 'home' || r.path === 'customers')) {
     badges = {};
-    api.badges().then(b => {
+    Promise.all([api.badges(), api.get('hub.summary')]).then(([b, hub]) => {   // one request, shared
       if (stale()) return;
       badges = b;
+      arrange(hub.ok ? hub.data : null);
       renderRail(r.section, r.path);
+      if (firstDraw) showInMenu();       // the badges and the last entries came later
+      renderTabs(r.section);
     }).catch(() => {});
   }
   renderRail(r.section, r.path);
+  showInMenu();
   renderBreadcrumbs(r);
   renderTabs(r.section);
   syncEmbedHeader(r);
@@ -240,10 +283,13 @@ async function route(opts = {}) {
     return;
   }
 
+  // a redraw of the same page keeps the reader's place: the "Loading" card below is short and would lose it
+  const place = opts.keepScroll ? window.scrollY : 0;
   viewEl.dataset.ready = '0';   // hydration signal for tests/tools: '1' once this route's view has finished rendering
   viewEl.dataset.route = r.path;
   // Loading state is a first-class state — never a blank frame.
-  viewEl.innerHTML = `<div class="card"><div class="empty">${icon('hourglass_top')}
+  // The very first drawing keeps the start picture of index.html ("Loading your dashboard…") until the page is there.
+  if (!again && (!firstDraw || !document.getElementById('startup'))) viewEl.innerHTML = `<div class="card"><div class="empty">${icon('hourglass_top')}
     <div class="empty__title">Loading ${esc(r.page.label)}…</div></div></div>`;
 
   try {
@@ -253,9 +299,18 @@ async function route(opts = {}) {
         persistNavState();
       }
     }
+    const came = api.readsThatCame();
+    const nothingCame = () => api.isLive && api.readsThatCame() === came;
     const html = await render({ api, section: r.section, page: r.page, path: r.path, hash: location.hash, params: Object.assign({}, r.params || {}, { activeTakeoffJob }) });
     if (stale()) return;     // a newer navigation owns the screen now
+    hold(false);
     viewEl.innerHTML = html;
+    if (nothingCame()) sayOnce(viewEl);
+    if (r.path === 'home' && api.isLive) fillPublishWarning(viewEl, api).catch(() => {});   // a slow read of its own: Home stands already
+    if (pageNotice && pageNotice.path === r.path) {
+      viewEl.insertAdjacentHTML('afterbegin', `<div class="note" role="status">${icon('info')}<div>${esc(pageNotice.text)}</div></div>`);
+    }
+    pageNotice = null;
     if (r.section.id === 'tools') {
       await hydrateToolsCatalogCache();
       if (stale()) return;
@@ -267,14 +322,20 @@ async function route(opts = {}) {
     });
     if (stale()) return;
     if (r.view === 'account.company') { await hydrateCompany(viewEl); if (stale()) return; }
+    if (nothingCame()) sayOnce(viewEl);        // and once more for the parts that load by themselves
     ensureAddActions(viewEl, r.path);          // an add / make button on every page that has something to add (create.js ROUTE_ADDS)
     applyPendingCompose(viewEl);               // a "New post" button asked for the shared composer to open
+    const asked = showMarked(viewEl);          // the one row that was asked for (search, a calendar entry)
+    // a lead picked in the search opens, whether or not its row is among those drawn
+    const lead = asked?.startsWith('lead:') && searchLeads.get(asked.slice(5));
+    if (lead) openLead(lead);
   } catch (err) {
     if (stale()) return;
+    hold(false);
     // A view that throws shows plain client wording; technical reason is logged server-side only.
     viewEl.innerHTML = `<div class="card"><div class="empty">${icon('error')}
       <div class="empty__title">This screen couldn't load</div>
-      <div class="empty__note">Nothing is lost — try again in a minute.</div></div></div>`;
+      <div class="empty__note">Nothing is lost — try again in a minute.</div>${tryAgain()}</div></div>`;
     api.reportClientError?.({
       key: 'view.render',
       kind: 'render_error',
@@ -284,40 +345,25 @@ async function route(opts = {}) {
   }
   if (stale()) return;
   if (!opts.keepScroll) { document.querySelector('.main').scrollTo?.(0, 0); window.scrollTo(0, 0); }
+  else if (place) window.scrollTo(0, place);
   syncControls();
+  viewEl.querySelectorAll('.filterbar').forEach(bar => showChosen(bar, bar.querySelector('.is-active')));
   viewEl.dataset.ready = '1';
 }
 
 // Automatic redraws must leave unsent edits alone, even after the field has lost focus.
-function hasFormEdits() {
-  for (const field of viewEl.querySelectorAll('form input:not([type=hidden]), form textarea, form select')) {
-    if (field.type === 'file') {
-      if (field.files?.length) return true;
-    } else if (field.type === 'radio' || field.type === 'checkbox') {
-      if (field.checked !== field.defaultChecked) return true;
-    } else if (field.tagName === 'SELECT') {
-      const options = Array.from(field.options);
-      if (field.multiple) {
-        if (options.some(option => option.selected !== option.defaultSelected)) return true;
-      } else {
-        const index = options.findIndex(option => option.defaultSelected);
-        if (options.length && field.selectedIndex !== Math.max(0, index)) return true;
-      }
-    } else if (field.value !== field.defaultValue) return true;
-  }
-  return false;
-}
-
-/* Coming back to the tab: re-read the page from the server if it has been a while, unless the person is typing. */
+/* Coming back to the tab: re-read the page from the server if it has been a while, unless the person is typing.
+   A page that is still being read gets longer: begun anew every time, it would never be there on a slow line. */
 const REVALIDATE_AFTER_MS = 30000;
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState !== 'visible' || Date.now() - lastRouteAt < REVALIDATE_AFTER_MS) return;
+  const wait = viewEl?.dataset.ready === '1' ? REVALIDATE_AFTER_MS : 3 * REVALIDATE_AFTER_MS;
+  if (document.visibilityState !== 'visible' || Date.now() - lastRouteAt < wait) return;
   const ae = document.activeElement;
   if (ae && viewEl && viewEl.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return;
   if (viewEl && viewEl.querySelector('form:not([hidden]) textarea:not([hidden])')) return;
-  // A tab return must not replace a pending action or its uncertain result.
-  if (hasFormEdits() || hasPendingFeedWork() || viewEl.querySelector('[data-feed-blocked]')) return;
-  route({ keepScroll: true });
+  // A tab return must not replace typed text, a pending action or its uncertain result.
+  if (hasUnsaved(viewEl) || hasPendingFeedWork() || viewEl.querySelector('[data-feed-blocked]')) return;
+  route({ keepScroll: true, quiet: true });
 });
 
 /* lead outcome buttons (live only): Booked / Junk / No answer saved on the server; tapping the chosen one again clears
@@ -329,13 +375,37 @@ document.addEventListener('click', async e => {
   const wrap = b.closest('[data-lead]');
   if (!wrap || !api.isLive) return;
   const outcome = b.classList.contains('is-picked') ? null : b.dataset.outcome;
-  const btns = [...wrap.querySelectorAll('button')];
+  const id = Number(wrap.dataset.lead);
+  // The same lead can be on screen twice (its row and its open panel): both show the same answer.
+  const btns = [...document.querySelectorAll(`[data-lead="${id}"] button`)];
+  const focused = document.activeElement === b;          // a button that is switched off loses the focus
+  // read now: the panel or the row may be gone when the server answers
+  const who = (b.closest('[data-dsheet]')?.querySelector('.spop__title')
+    || b.closest('[data-record]')?.querySelector('[data-open-row]'))?.textContent.trim();
   btns.forEach(x => { x.disabled = true; });
   const r = await api.markLeadOutcome(Number(wrap.dataset.lead), outcome);
   btns.forEach(x => { x.disabled = false; });
+  if (focused && b.isConnected && (!document.activeElement || document.activeElement === document.body)) b.focus({ preventScroll: true });
   wrap.querySelector('.outcomemsg')?.remove();
-  if (!r.ok) { wrap.insertAdjacentHTML('beforeend', `<span class="outcomemsg" role="alert">Not saved: ${esc(r.error)}</span>`); return; }
+  if (!r.ok) {
+    // a lost answer is not a refusal: the server may hold the new answer
+    const lost = 'We could not tell if it was saved. Check the lead.';
+    if (wrap.isConnected) wrap.insertAdjacentHTML('beforeend', `<span class="outcomemsg" role="alert">${r.unknown ? lost : `Not saved: ${esc(r.error)}`}</span>`);
+    else {                     // the panel was closed meanwhile: said on the page, and it stays until closed
+      const word = `“${{ booked: 'Booked', junk: 'Junk', no_answer: 'No answer' }[b.dataset.outcome]}”`;
+      const what = `${outcome ? word : `taking back ${word}`}${who ? ` for ${who}` : ''}`;
+      const why = r.error.charAt(0).toUpperCase() + r.error.slice(1).replace(/\.?$/, '.');
+      toast(r.unknown ? `${what.charAt(0).toUpperCase()}${what.slice(1)}: ${lost}` : `Not saved: ${what}. ${why}`, 'bad');
+    }
+    return;
+  }
   btns.forEach(x => { const on = x.dataset.outcome === r.outcome; x.classList.toggle('is-picked', on); x.setAttribute('aria-pressed', String(on)); });
+  document.dispatchEvent(new CustomEvent('jd:lead-outcome', { detail: { id, outcome: r.outcome } }));
+});
+
+/* an answered lead no longer waits: the menu's number is read again */
+document.addEventListener('jd:lead-outcome', () => {
+  if (!ADMIN) api.badges().then(b => { badges = b; redrawMenu(); }).catch(() => {});
 });
 
 /* Spam folder "Not spam" (live only): the server moves a wrongly caught lead back to Leads; the row leaves the folder only after
@@ -380,7 +450,7 @@ document.addEventListener('click', async e => {
     if (msg) msg.textContent = 'Sending request to your assistant…';
     let r = await api.requestConnect(id);
     if (!r.ok && r.status === 404) {
-      r = await api.sendHubAsk(`Please help me connect ${title} in my JamBot Hub.`, 'account.platforms');
+      r = await api.sendHubAsk(`Please help me connect ${title} in my JamDash.`, 'account.platforms');
     }
     reqBtn.disabled = false;
     if (msg) msg.textContent = r.ok
@@ -423,13 +493,13 @@ document.addEventListener('click', async e => {
   btn.disabled = true;
   if (msg) msg.textContent = 'Sending request to your assistant…';
   const prompt = pack === 'ads'
-    ? 'Please turn on the Ads hub (pack:ads) for my business and confirm once it is ready.'
+    ? 'Please turn on the ads pages (pack:ads) for my business and confirm once they are ready.'
     : `Please turn on the ${pack} pack for my business and confirm once it is ready.`;
   const r = await api.sendHubAsk(prompt, view);
   btn.disabled = false;
   if (msg) msg.textContent = r.ok
     ? (r.delivered === true
-        ? 'Sent to your assistant — they will turn on the Ads hub and confirm here.'
+        ? 'Sent to your assistant — they will turn on the ads pages and confirm here.'
         : (r.message || 'Your request is saved; we could not confirm delivery to your assistant yet.'))
     : `Not sent: ${r.error}`;
 });
@@ -440,7 +510,7 @@ document.addEventListener('click', e => {
   if (!fillBtn) return;
   e.preventDefault();
   const ta = document.querySelector('[data-hub-ask-form] textarea[name="text"]');
-  if (ta) { ta.value = fillBtn.dataset.hubAskFill || ''; ta.focus(); }
+  if (ta) { ta.value = ta.dataset.suggested = fillBtn.dataset.hubAskFill || ''; ta.focus(); }
 });
 document.addEventListener('submit', async e => {
   const form = e.target.closest('[data-hub-ask-form]');
@@ -502,7 +572,7 @@ document.addEventListener('click', async e => {
     b.innerHTML = `${icon('check_circle')}${esc(doneLabel)}`;
     if (statusEl) {
       statusEl.className = 'course-confirm-status course-confirm-status--ok';
-      statusEl.textContent = r.item_status === 'done' ? 'Confirmed on server.' : 'Saved — verification queued.';
+      statusEl.textContent = r.item_status === 'done' ? 'Saved.' : 'Saved. We check it next.';
     }
     const row = b.closest('.course-item');
     if (row) {
@@ -522,9 +592,8 @@ document.addEventListener('click', async e => {
   b.setAttribute('aria-pressed', 'false');
   if (statusEl) {
     statusEl.className = 'course-confirm-status course-confirm-status--err';
-    statusEl.textContent = (r.status === 401 || r.status === 403 || r.authError)
-      ? 'sign in again'
-      : `Could not confirm: ${r.error}`;
+    statusEl.textContent = r.status === 401 ? `Not saved. ${signInFirst()}`
+      : r.status === 403 ? 'Not saved. Your sign-in may not change this plan.' : `Not saved: ${r.error}`;
   }
 });
 
@@ -536,23 +605,25 @@ document.addEventListener('click', async e => {
   const wrap = b.closest('.artifact-wrap') || b.parentElement;
   if (!wrap) return;
   const existing = wrap.querySelector('.artifact-viewer');
-  if (existing) { existing.remove(); return; }
+  if (existing) {
+    existing.remove();
+    if (!existing.classList.contains('artifact-viewer--err')) return;   // after a failure the next tap tries again
+  }
   const src = b.dataset.courseArtifact;
   const viewer = document.createElement('div');
   viewer.className = 'artifact-viewer';
   if (!api.isLive) {
-    viewer.textContent = `Artifact preview (${src}) is available on a live business hub.`;
+    viewer.textContent = 'Files open on your own dashboard. This is the demo.';
     wrap.appendChild(viewer);
     return;
   }
-  viewer.textContent = 'Loading artifact…';
+  viewer.textContent = 'Opening the file…';
   wrap.appendChild(viewer);
   const r = await api.getCourseArtifact(src);
   if (!r.ok) {
     viewer.className = 'artifact-viewer artifact-viewer--err';
-    viewer.textContent = (r.status === 401 || r.status === 403 || r.authError)
-      ? 'sign in again'
-      : `Could not load artifact: ${r.error}`;
+    viewer.textContent = r.status === 401 ? signInFirst()
+      : r.status === 403 ? 'Your sign-in may not open this file.' : `Could not open this file: ${r.error}`;
     return;
   }
   const a = r.artifact || {};
@@ -608,7 +679,7 @@ async function feedAction(b, verb, text) {
   if (submit) submit.disabled = !res.canComment;
   // Preserve edits to this item and all other visible or collapsed editors.
   setTimeout(() => {
-    if (page === navGuard.current() && !hasPendingFeedWork() && !hasFormEdits() && !viewEl.querySelector('[data-feed-blocked]')) route({ keepScroll: true });
+    if (page === navGuard.current() && !hasPendingFeedWork() && !hasUnsaved(viewEl) && !viewEl.querySelector('[data-feed-blocked]')) route({ keepScroll: true });
   }, 600);
 }
 document.addEventListener('click', e => {
@@ -618,7 +689,7 @@ document.addEventListener('click', e => {
     if (more.dataset.homeRefresh && hasPendingFeedWork()) {
       const tip = viewEl.querySelector('[data-home-notice]');
       if (tip) tip.textContent = 'Finish or copy your comments before refreshing this list.';
-    } else if (more.dataset.homeRefresh) route({ keepScroll: true });
+    } else if (more.dataset.homeRefresh) { if (guard.ok()) route({ keepScroll: true }); }
     else showMoreNeeds(more, api);
     return;
   }
@@ -658,13 +729,57 @@ document.addEventListener('click', e => {
   b.disabled = true;
 });
 
-window.addEventListener('hashchange', route);
+/* Nothing typed is left behind without being asked (unsaved.js). */
+const guard = leaveGuard({ win: window, root: viewEl, go: () => route(), left: () => closePostPopup(document) });
+window.addEventListener('hashchange', () => guard.onHashChange());
+window.addEventListener('beforeunload', e => guard.onBeforeUnload(e));
+guardWheel(document);
+wireFilters(document);
+wireCalendar(document, api);
+
+/* The bell and "Notifications" show what needs the owner; the initials open the account. */
+function goTo(hash) {
+  closeDrawer();
+  if (location.hash === hash) { if (guard.ok()) route(); }
+  else location.hash = hash;
+}
+const avatar = document.querySelector('.avatar');
+if (avatar) {
+  avatar.setAttribute('role', 'link');
+  avatar.setAttribute('tabindex', '0');
+  avatar.setAttribute('aria-label', 'Your account');
+}
+const openAccountOrNeeds = e => {
+  if (e.target.closest?.('.avatar')) { e.preventDefault(); goTo('#/account'); return; }
+  if (!e.target.closest?.('[data-needs-open], .topbar__notif')) return;
+  e.preventDefault();
+  markNext('needs:list');
+  goTo('#/home');
+};
+document.addEventListener('click', openAccountOrNeeds);
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.closest?.('.avatar')) openAccountOrNeeds(e); });
+
+/* an expired sign-in: loading the page again is what asks for it (typed text is still guarded by beforeunload) */
+document.addEventListener('click', e => {
+  if (!e.target.closest?.('[data-signin]')) return;
+  e.preventDefault();
+  location.reload();
+});
+
+/* "Try again" on anything that could not be read */
+document.addEventListener('click', e => {
+  if (!e.target.closest?.('[data-retry]')) return;
+  e.preventDefault();
+  if (!guard.ok()) return;
+  api.revalidate?.();
+  route({ keepScroll: true });
+});
 
 /* Get Found: multi-domain switcher (live only, strictly among THIS tenant's own domains; in-memory only) */
 document.addEventListener('change', e => {
   const sel = e.target.closest('[data-seo-domain-select]');
   if (!sel || !api.isLive) return;
-  if (api.setSelectedDomain(sel.value)) route();
+  if (guard.ok() && api.setSelectedDomain(sel.value)) route();
 });
 
 /* Get Found > Rankings: live client-side filterbar + search box (zero browser storage) */
@@ -757,32 +872,6 @@ function applyBrandVisionEvidenceFilter() {
     card.hidden = !(matchTag && matchText);
   }
 }
-
-/* Customers > Leads: pure in-DOM stage filter over the rows already drawn (zero browser storage). */
-document.addEventListener('click', e => {
-  const chip = e.target.closest && e.target.closest('[data-filter-group="leads"] .chip');
-  if (!chip) return;
-  const group = chip.closest('[data-filter-group="leads"]');
-  for (const b of group.querySelectorAll('.chip')) {
-    const on = b === chip;
-    b.classList.toggle('is-active', on);
-    b.setAttribute('aria-pressed', String(on));
-  }
-  const want = chip.dataset.filterVal || 'all';
-  const table = viewEl.querySelector('table');
-  if (!table) return;
-  let shown = 0;
-  for (const tr of table.querySelectorAll('tbody tr[data-lead-stage]')) {
-    tr.hidden = !(want === 'all' || tr.dataset.leadStage === want);
-    if (!tr.hidden) shown++;
-  }
-  let none = viewEl.querySelector('[data-lead-none]');
-  if (!shown) {
-    if (!none) { none = document.createElement('div'); none.dataset.leadNone = '1'; none.className = 'empty';
-      none.innerHTML = '<div class="empty__title">No leads at this stage</div>'; table.closest('.tablewrap').after(none); }
-    none.hidden = false;
-  } else if (none) none.hidden = true;
-});
 
 document.addEventListener('click', e => {
   const tabBtn = e.target.closest('[data-bv-tab]');
@@ -881,6 +970,7 @@ function applyArticlesFilter() {
 function applyMediaFilter(mode) {
   const gridEl = document.getElementById('mediaGrid');
   if (!gridEl) return;
+  uncap(gridEl);                                   // a filter looks through every file, not only the first ones
   for (const card of gridEl.querySelectorAll('.mediacard[data-media-cat]')) {
     const cat = card.dataset.mediaCat || '';
     card.hidden = !(mode === 'all' || cat === mode);
@@ -994,6 +1084,7 @@ document.addEventListener('click', async e => {
 
   if (e.target.closest('[data-takeoff-refresh]')) {
     e.preventDefault();
+    if (!guard.ok()) return;
     api.clearCache();
     route();
     return;
@@ -1011,6 +1102,7 @@ document.addEventListener('click', async e => {
     const saved = await api.saveTakeoffAnswer(ansBtn.dataset.takeoffJob, ansBtn.dataset.takeoffAnswerSave, input ? input.value : '', ansBtn.dataset.takeoffRevhash || null);
     ansBtn.disabled = false;
     if (statusEl) statusEl.textContent = saved.ok ? 'Saved. Your estimator will see this.' : `Not saved: ${saved.error || 'please try again'}`;
+    if (saved.ok && input) input.defaultValue = input.value;
     return;
   }
 
@@ -1089,7 +1181,7 @@ document.addEventListener('click', async e => {
       return;
     }
     api.clearCache();
-    route();
+    if (guard.ok()) route();
     return;
   }
 });
@@ -1097,6 +1189,8 @@ document.addEventListener('click', async e => {
 /* Takeoffs > New takeoff: client validation (N3 caps/extensions) + chunked submit (zero storage) */
 const TAKEOFF_ALLOWED_EXT = new Set(['pdf', 'png', 'jpg', 'jpeg']);
 const TAKEOFF_MAX_FILE_BYTES = 500 * 1024 * 1024;
+const keptUploads = new WeakMap();   // form -> the job its failed upload made
+registerDraft(root => Boolean(root.querySelector?.('[data-takeoff-new-form][data-sending]')), SENDING_QUESTION);
 
 function validateTakeoffFiles(fileList) {
   const valid = [];
@@ -1107,10 +1201,6 @@ function validateTakeoffFiles(fileList) {
     const ext = parts.length > 1 ? parts[parts.length - 1].toLowerCase() : '';
     if (ext === 'dwg' || ext === 'dxf') {
       errors.push(`${name}: We can't read DWG/DXF files directly yet — please export a PDF sheet set.`);
-      continue;
-    }
-    if (parts.length > 2) {
-      errors.push(`${name}: Double file extensions are not allowed. Rename to a single .pdf, .png, or .jpg extension.`);
       continue;
     }
     if (!TAKEOFF_ALLOWED_EXT.has(ext)) {
@@ -1176,7 +1266,6 @@ document.addEventListener('submit', async e => {
   }
 
   if (submitBtn) submitBtn.disabled = true;
-  if (statusEl) statusEl.textContent = 'Creating draft takeoff…';
   const page = navGuard.current();
   const sourceRef = form.dataset.sourceRefKind && form.dataset.sourceRefId ? {
     kind: form.dataset.sourceRefKind,
@@ -1184,39 +1273,18 @@ document.addEventListener('submit', async e => {
     ...(form.dataset.sourceRefTitle ? { title: form.dataset.sourceRefTitle } : {}),
     ...(form.dataset.sourceRefUrl ? { url: form.dataset.sourceRefUrl } : {})
   } : null;
-  const created = await api.createTakeoffDraft(title, notes, globalThis.fetch, sourceRef ? { sourceRef } : {});
-  if (!created.ok || !created.job) {
-    if (submitBtn) submitBtn.disabled = false;
-    if (statusEl) {
-      statusEl.textContent = created.status === 404
-        ? 'Plan upload is not active on this server yet — you can send your plans to your agent in Ask.'
-        : `Could not create takeoff: ${created.error}`;
-    }
-    return;
-  }
-  for (let i = 0; i < valid.length; i++) {
-    if (statusEl) statusEl.textContent = `Uploading ${valid[i].name} (${i + 1} of ${valid.length})…`;
-    const up = await api.uploadTakeoffFile(created.job, valid[i]);
-    if (!up.ok) {
-      if (submitBtn) submitBtn.disabled = false;
-      if (statusEl) statusEl.textContent = `Upload failed for ${valid[i].name}: ${up.error}`;
-      return;
-    }
-  }
-  if (statusEl) statusEl.textContent = 'Submitting takeoff…';
-  const started = await api.startTakeoffJob(created.job, notes);
+  const say = text => { if (statusEl) statusEl.textContent = text; };
+  form.dataset.sending = '1';
+  const sent = await sendPlans({ api, kept: keptUploads, form, title, notes, sourceRef, files: valid, say });
+  delete form.dataset.sending;
   if (submitBtn) submitBtn.disabled = false;
-  if (!started.ok) {
-    if (statusEl) statusEl.textContent = `Could not start takeoff: ${started.error}`;
-    return;
-  }
-  const msg = started.data && started.data.next_step_plain
-    ? started.data.next_step_plain
-    : "Received — we'll start as soon as we can.";
-  if (statusEl) statusEl.textContent = msg;
-  const targetJob = (started.data && started.data.job) || created.job;
-  if (page === navGuard.current() && api.validateTakeoffJobId(targetJob)) {
-    location.hash = `#/takeoffs/${encodeURIComponent(targetJob)}`;
+  if (!sent.ok) return;
+  say([sent.notice, sent.message].filter(Boolean).join(' '));
+  form.reset();   // it is on the server: nothing left to lose
+  if (page === navGuard.current() && api.validateTakeoffJobId(sent.job)) {
+    const path = `takeoffs/${encodeURIComponent(sent.job)}`;
+    if (sent.notice) pageNotice = { path, text: sent.notice };
+    location.hash = `#/${path}`;
   }
 });
 
@@ -1585,7 +1653,7 @@ document.addEventListener('click', async e => {
       return;
     }
     archConfirmBtn.disabled = true;
-    if (statusEl) statusEl.textContent = 'Archiving page (.html to .bak)…';
+    if (statusEl) statusEl.textContent = 'Archiving the page…';
     const r = await api.archiveTool(slug);
     if (page !== navGuard.current()) return;
     if (!r.ok) {
@@ -1601,11 +1669,11 @@ document.addEventListener('click', async e => {
     const drawer = document.getElementById('toolPreviewDrawer');
     if (drawer) {
       drawer.hidden = false;
-      drawer.innerHTML = `<div class="note">${icon('archive')}<span>${esc(r.message || 'Page archived — file moved to .bak on disk (not deleted).')}</span></div>`;
+      drawer.innerHTML = `<div class="note">${icon('archive')}<span>Page archived. It is kept, not deleted, and no longer shown in Your Tools.</span></div>`;
     }
     const standaloneRoot = document.querySelector('[data-tools-standalone="1"]');
     if (standaloneRoot) {
-      standaloneRoot.innerHTML = `<div class="card"><div class="empty">${icon('archive')}<div class="empty__title">Page archived</div><div class="empty__note">${esc(r.message || 'File moved from .html to .bak on disk and hidden from Your Tools.')}</div><a class="btn btn--ghost" href="#/tools" style="margin-top:12px">${icon('arrow_back')}Back to Your Tools</a></div></div>`;
+      standaloneRoot.innerHTML = `<div class="card"><div class="empty">${icon('archive')}<div class="empty__title">Page archived</div><div class="empty__note">It is kept, not deleted, and no longer shown in Your Tools.</div><a class="btn btn--ghost" href="#/tools" style="margin-top:12px">${icon('arrow_back')}Back to Your Tools</a></div></div>`;
     }
     updateToolsFilterCounts();
     applyToolsFilter();
@@ -1629,11 +1697,13 @@ function renderCmdkResults() {
   cmdkFiltered = filterSearchItems(cmdkAllItems, q, { limit: 28 });
   if (cmdkActiveIdx >= cmdkFiltered.length) cmdkActiveIdx = Math.max(0, cmdkFiltered.length - 1);
   if (!cmdkFiltered.length) {
-    cmdkResults.innerHTML = `<div class="cmdk__empty">${icon('search_off')}<span>No matching pages or items for this business.</span></div>`;
+    cmdkResults.innerHTML = `<div class="cmdk__empty">${icon('search_off')}<span>No matching pages or items for this business.${searchNote ? ` ${esc(searchNote)}` : ''}</span></div>`;
     return;
   }
   let lastCat = null;
-  cmdkResults.innerHTML = cmdkFiltered.map((it, idx) => {
+  // said above what was found too: the lead looked for may be one the search does not reach
+  const reach = searchNote ? `<p class="cmdk__note">${esc(searchNote)}</p>` : '';
+  cmdkResults.innerHTML = reach + cmdkFiltered.map((it, idx) => {
     const hdr = it.category !== lastCat
       ? `<div class="cmdk__cat">${esc(it.category)}</div>`
       : '';
@@ -1650,10 +1720,19 @@ function renderCmdkResults() {
   }).join('');
 }
 
+const searchLeads = new Map();          // id -> lead, as the search listed it (memory only)
+let searchNote = '';                    // says how far the search reaches, when the business has more leads
+let cmdkData = null;                    // what the search read, kept to add leads the page loads later
+function indexSearch() {
+  const { data, added } = withLoadedLeads(cmdkData.leads, loadedLeads());
+  searchNote = leadSearchNote(data, added);
+  for (const l of data?.leads || []) searchLeads.set(String(l.id ?? l.name), l);
+  cmdkAllItems = buildSearchIndex({ nav: NAV, data: data ? { ...cmdkData, leads: data } : cmdkData });
+}
 async function hydrateCmdkData() {
   if (cmdkHydrated || cmdkHydrating) return cmdkHydrating;
   cmdkHydrating = (async () => {
-    if (cmdkStatus) cmdkStatus.textContent = ADMIN ? 'Indexing fleet clients in memory…' : 'Indexing your workspace in memory…';
+    if (cmdkStatus) cmdkStatus.textContent = ADMIN ? 'Getting the list of clients ready…' : 'Getting your pages ready…';
     if (ADMIN) {
       // Admin host (jamdash.jam-bot.com): NEVER fetch demo fixtures; index only real admin-data/clients.json + NAV.
       const d = await loadAdminFeed().catch(() => null);
@@ -1674,7 +1753,7 @@ async function hydrateCmdkData() {
       safeGet('seo.keywords'),
       safeGet('seo.reports'),
       safeGet('brand.kit'),
-      safeGet('leads.list'),
+      safeGet('leads.page'),
       safeGet('crm.pipeline'),
       api.isLive ? safeGet('website.sites') : Promise.resolve(null),
       api.isLive ? safeGet('biz.packs') : Promise.resolve(null),
@@ -1699,7 +1778,8 @@ async function hydrateCmdkData() {
     }
     if (followUps.length) await Promise.all(followUps);
 
-    cmdkAllItems = buildSearchIndex({ nav: NAV, data });
+    cmdkData = data;
+    indexSearch();
     cmdkHydrated = true;
     cmdkHydrating = null;
     if (cmdkStatus) cmdkStatus.textContent = `${cmdkAllItems.length} items ready`;
@@ -1711,7 +1791,8 @@ async function hydrateCmdkData() {
 function openSearchPalette() {
   if (!cmdkEl) return;
   closeDrawer();
-  if (!cmdkAllItems.length) cmdkAllItems = buildSearchIndex({ nav: NAV, data: {} });
+  if (cmdkData) indexSearch();
+  else if (!cmdkAllItems.length) cmdkAllItems = buildSearchIndex({ nav: NAV, data: {} });
   cmdkEl.hidden = false;
   cmdkActiveIdx = 0;
   if (cmdkInput) {
@@ -1732,11 +1813,12 @@ function selectCmdkItem(idx) {
   const it = cmdkFiltered[idx];
   if (!it) return;
   closeSearchPalette();
+  markNext(it.mark);
   if (it.external || /^https?:\/\//i.test(it.href)) {
     location.assign(it.href);
     return;
   }
-  if (location.hash === it.href) route();
+  if (location.hash === it.href) { if (guard.ok()) route(); }
   else location.hash = it.href;
 }
 
@@ -1790,18 +1872,37 @@ document.addEventListener('keydown', e => {
   }
 });
 
-/* live shell: the business's own name (company record) in the rail, workspace chip and avatar.
-   Unknown name -> the address label, never the demo business. */
-async function liveShell() {
-  const prof = await api.get('business.profile');
-  const name = prof.ok && prof.data.name ? prof.data.name : null;
-  const label = name || api.tenant();
+/* The name in the frame (menu, chip, initials, window title). Empty until it is known: an owner never reads a name
+   that is not theirs. */
+function sayBusiness(label, initials = '') {
   $('#railTenant').textContent = label;
   const sel = $('#tenantSel');
   if (sel) { sel.innerHTML = `<option>${esc(label)}</option>`; sel.disabled = true; }
+  const chip = document.querySelector('.tenantchip');
+  if (chip) chip.hidden = !label;
   const av = document.querySelector('.avatar');
-  if (av) av.textContent = (prof.ok && prof.data.initials) || label.slice(0, 2).toUpperCase();
-  document.title = `${label} — JamBot Hub`;
+  if (av) av.textContent = initials;
+}
+
+/* live shell: the business's own name (company record). Unknown name -> the address label, never the demo business. */
+async function liveShell() {
+  const prof = await api.get('business.profile');
+  const label = prof.ok && prof.data.name ? prof.data.name : api.tenant();
+  sayBusiness(label, (prof.ok && prof.data.initials) || label.slice(0, 2).toUpperCase());
+  document.title = `${label} — JamDash`;
+}
+
+/* the menu again, once something it shows has arrived; before the first page there is no menu to redraw */
+function redrawMenu() {
+  if (!viewEl.dataset.route) return;
+  const now = resolve(location.hash);
+  renderRail(now.section, now.path);
+}
+/* The first Home render shares the shell's in-flight company profile. Revisits still revalidate. Nothing is drawn again
+   when the page for this address already stands. */
+async function firstPage() {
+  if (navGuard.current() && viewEl.dataset.route === resolve(location.hash).path) return;
+  await route({ keepCache: api.isLive && !lastRouteAt && location.hash === '#/home' });
 }
 
 (async function boot() {
@@ -1817,11 +1918,9 @@ async function liveShell() {
   }
   if (api.isLive) {
     document.documentElement.dataset.mode = 'live';
-    $('#railTenant').textContent = api.tenant();
-    const sel = $('#tenantSel'); if (sel) { sel.innerHTML = `<option>${esc(api.tenant())}</option>`; sel.disabled = true; }
-    const av = document.querySelector('.avatar'); if (av) av.textContent = '';
     const dot = document.querySelector('.iconbtn__dot'); if (dot) dot.remove();   // no unread feed behind it yet
   } else {
+    sayBusiness('Demo Insulation Co.', 'AD');      // the design demo only: nobody's own dashboard runs in this mode
     $('#railTenant').textContent = 'demo workspace';
   }
   if (!location.hash && api.isLive) history.replaceState(null, '', '#/home');
@@ -1832,19 +1931,16 @@ async function liveShell() {
     const bvPromise = shouldProbeBrandVision(api.tenant())
       ? api.get('brand.vision')
       : Promise.resolve({ ok: false, status: 403, code: 'brand_vision_not_enabled' });
-    const [, bv] = await Promise.all([
-      hydrateToolsCatalogCache(),
-      bvPromise,
-      hydrateNavState()
-    ]);
-    setBrandVisionVisible(isBrandVisionEnabledResponse(bv));
+    setBrandVisionVisible(false);                   // its page joins the menu when the server says it is switched on
+    const brandPage = bvPromise.then(bv => { setBrandVisionVisible(isBrandVisionEnabledResponse(bv)); redrawMenu(); });
+    const tools = hydrateToolsCatalogCache().then(redrawMenu);
+    const menuState = hydrateNavState().then(redrawMenu).catch(() => {});
+    await beforeFirstDraw(resolve(location.hash).path, [tools, brandPage.catch(() => {})], menuState);
   }
-  await loadHubExtensions();   // optional extension views from /hub/ext/manifest.json; fail-open, no-op when none
-  // The first Home render shares the shell's in-flight company profile. Revisits still revalidate.
-  // The hash may have changed and already rendered while startup was waiting.
-  if (!navGuard.current() || viewEl.dataset.route !== resolve(location.hash).path) {
-    await route({ keepCache: api.isLive && !lastRouteAt && location.hash === '#/home' });
-  }
+  const views = loadHubExtensions().then(redrawMenu);   // optional views from /hub/ext/manifest.json; fail-open, no-op when none
+  if (location.hash === '#/home') await firstPage(); else await views;
+  await views;
+  await firstPage();           // a page opened while startup was waiting is already there; an address only an extension knows is not
 })();
 
 document.addEventListener('submit', e => {

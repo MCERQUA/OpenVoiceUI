@@ -1,5 +1,6 @@
 """The Home refresh writes the verified updates that GET /hub/home reads, and nothing else."""
 import json
+import os
 import sqlite3
 
 import pytest
@@ -38,8 +39,34 @@ def _envelopes(env):
         return dict(conn.execute("SELECT key, value FROM meta WHERE key LIKE 'hub.snapshot.v1.%'").fetchall())
 
 
+def _step(ident, status, at, owner='jambot', title='Step', **more):
+    return {'id': ident, 'owner': owner, 'title': title, 'state': {'status': status, 'updated_at': at}, **more}
+
+
+STATE = {'tenant': 'tenant-a', 'tpl_vars': {'CITY': 'Sampleton'}, 'modules': [{'id': 'm2', 'items': [
+    _step('m2.old', 'done', '2026-07-01T10:00:00Z', title='Older finished step'),
+    _step('m2.mine', 'done', '2026-07-09T10:00:00Z', owner='client', title='The owner did this alone'),
+    _step('m2.open', 'awaiting_client', '2026-07-09T10:00:00Z', title='Still waiting'),
+    _step('m2.blank', 'done', '2026-07-09T10:00:00Z', title=''),
+    _step('m2.gap', 'done', '2026-07-09T10:00:00Z', title='Page for {{UNKNOWN}}'),
+    _step('m2.city', 'done', '2026-07-03T10:00:00Z', title='Listing in {{CITY}}', client_title=None)]}],
+    'sprints': [{'items': [_step('dyn.a', 'done', '2026-07-05T10:00:00Z', owner='together', title='x',
+                                 client_title='New flyer')]}]}
+
+
+def _marked(item, source='agent', before='in_progress'):
+    return {'item': item, 'from': before, 'to': 'done', 'source': source, 'at': STAMP}
+
+
+# the step log: what our agent marked done
+HISTORY = {'tenant': 'tenant-a', 'events': [_marked(i) for i in
+                                            ('m2.old', 'm2.mine', 'm2.blank', 'm2.gap', 'm2.city', 'dyn.a')]}
+
+
 @pytest.fixture()
 def sources(platform):
+    platform.extra['/api/course/item-history'] = HISTORY
+    platform.extra['/api/course/state'] = STATE
     platform.extra.update({'/api/course/next': COURSE, '/api/websites/available': SITES})
     platform.ads.update(_ads_live())
     return platform
@@ -181,3 +208,118 @@ def test_plan_free_text_is_capped_like_the_events(client, owner, env, sources):
     assert saved['title'] == 'T' * 240 and saved['why'] == 'W' * 240 and saved['module']['title'] == 'M' * 240
     shown = client.get(HOME).get_json()['sections']['course']['next']['client_actions'][0]
     assert len(shown['title']) == 240
+
+
+def test_home_keeps_only_finished_work_by_name(client, owner, env, sources):
+    client.get(HOME)
+    assert _refresh()[1]['course'] == 'written'
+    events = client.get(HOME).get_json()['sections']['course']['next']['recent_events']
+    assert [e['title'] for e in events] == ['New flyer', 'Listing in Sampleton', 'Older finished step']
+    assert all(e['to'] == 'done' and e['at'] for e in events)
+    assert set(events[0]) == {'title', 'item', 'to', 'type', 'at'}
+
+
+@pytest.mark.parametrize('state', [dict(STATE, tenant='tenant-b'), 'not a course',
+                                   dict(STATE, modules=[{'items': [{'tenant': 'tenant-b'}]}])])
+def test_steps_that_cannot_be_trusted_keep_the_last_list(client, owner, env, sources, state):
+    client.get(HOME)
+    assert _refresh()[1]['course'] == 'written'
+    good = _finished(env)
+    sources.extra['/api/course/state'] = state
+    assert _refresh()[1]['course'] == 'written'
+    assert good and _finished(env) == good
+
+
+def _finished(env):
+    return json.loads(_envelopes(env)['hub.snapshot.v1.course'])['payload']['next']['recent_events']
+
+
+@pytest.mark.parametrize('broken', ['/api/course/state', '/api/course/item-history'])
+def test_a_failed_step_read_does_not_stop_the_plan_update(client, owner, env, sources, broken):
+    from services.biz import home_refresh
+    client.get(HOME)
+    assert _refresh()[1]['course'] == 'written'
+    before = _finished(env)
+    getattr(home_refresh, '_OURS', {}).clear()
+    changed = json.loads(json.dumps(COURSE))
+    changed['progress']['overall_pct'] = 55.5
+    sources.extra['/api/course/next'] = changed
+    sources.extra[broken] = {'tenant': 'tenant-b'}                  # not an answer we may use
+    assert _refresh()[1]['course'] == 'written'
+    course = json.loads(_envelopes(env)['hub.snapshot.v1.course'])['payload']
+    assert course['next']['progress']['overall_pct'] == 55.5       # the plan itself moved on
+    assert before and course['next']['recent_events'] == before
+
+
+def test_a_step_found_already_done_is_not_called_our_work(client, owner, env, sources):
+    sources.extra['/api/course/item-history'] = {'tenant': 'tenant-a', 'events': [
+        _marked('m2.old', source='sync', before='queued'),          # found on their own website
+        _marked('m2.city', before='done'),                          # noted again after it was found
+        _marked('dyn.a')]}
+    client.get(HOME)
+    assert _refresh()[1]['course'] == 'written'
+    assert [e['title'] for e in _finished(env)] == ['New flyer']
+
+
+# ── a brand-new business ─────────────────────────────────────────────────────
+NOT_SEEDED = (404, {'error': 'not seeded'})       # the course service's answer (course-routes.js, GET /next)
+
+
+def test_a_brand_new_business_is_caught_up(client, owner, env, platform):
+    """Every part answers "nothing yet". The Home page (MCERQUA/jamdash) tests its new-business screen with exactly
+    these two answers: NEW_BUSINESS_OUT=<file> writes them for its scripts/fixtures/new-business.json."""
+    platform.extra.update({
+        '/api/course/next': NOT_SEEDED, '/api/course/state': NOT_SEEDED,
+        '/api/leads/stats': {'stats': {'total': 0, 'new_count': 0, 'contacted': 0, 'quoted': 0, 'won': 0, 'lost': 0,
+                                       'spam': 0}},
+        '/api/leads': {'leads': []}, '/api/seo/projects': {'projects': []}, '/api/seo/reports': {'reports': []},
+        '/api/websites/available': {'tenant': 'tenant-a', 'websites': []}})
+    client.get(HOME)
+    report = _refresh()[1]
+    assert report['course'] == 'written', report
+    home = client.get(HOME).get_json()
+    course = home['sections']['course']
+    assert course['state'] == 'empty' and course['counts'] == {} and 'next' not in course
+    needs = client.get(NEEDS).get_json()
+    assert needs['sources']['course']['status'] == 'empty', needs['sources']
+    assert needs['counts']['needs'] == 0 and needs['cards'] == []
+    assert not {n: s for n, s in needs['sources'].items() if s['status'] not in ('live', 'empty')}
+    out = os.getenv('NEW_BUSINESS_OUT')
+    if out:
+        with open(out, 'w', encoding='utf-8') as f:
+            json.dump({'home': home, 'feed': needs}, f, indent=1, sort_keys=True)
+
+
+@pytest.mark.parametrize('answer', [(404, {'error': 'Not Found'}), (404, []), (500, {'error': 'not seeded'})])
+def test_another_failure_is_not_taken_for_no_course(client, owner, env, sources, answer):
+    client.get(HOME)
+    assert _refresh()[1]['course'] == 'written'
+    good = _envelopes(env)['hub.snapshot.v1.course']
+    sources.extra['/api/course/next'] = answer
+    assert _refresh()[1]['course'].startswith('kept:')
+    assert _envelopes(env)['hub.snapshot.v1.course'] == good
+
+
+def test_only_the_newest_finish_says_who_did_it(client, owner, env, sources):
+    sources.extra['/api/course/item-history'] = {'tenant': 'tenant-a', 'events': [          # newest first
+        _marked('m2.old', source='sync', before='queued'),           # found done again after ours was taken back
+        {'item': 'm2.old', 'from': 'done', 'to': 'queued', 'source': 'host-correction', 'at': STAMP},
+        _marked('m2.old'),
+        {'item': 'm2.city', 'from': 'in_progress', 'to': 'done', 'at': STAMP},        # nobody named
+        _marked('dyn.a'),
+        _marked('dyn.a', source='sync', before='queued')]}
+    client.get(HOME)
+    assert _refresh()[1]['course'] == 'written'
+    assert [e['title'] for e in _finished(env)] == ['New flyer']
+
+
+@pytest.mark.parametrize('when', ['0001-01-01T00:00:00+05:00', '0001-01-01', '9999-12-31T23:00:00-05:00'])
+def test_a_date_that_makes_no_sense_is_unknown_not_a_crash(client, owner, env, sources, when):
+    from services.biz import feed, hub
+    assert hub._parse_ts(when) is None and feed._parse(when) is None
+    state = json.loads(json.dumps(STATE))
+    state['modules'][0]['items'][0]['state']['updated_at'] = when
+    sources.extra['/api/course/state'] = state
+    client.get(HOME)
+    assert _refresh()[1]['course'] == 'written'
+    assert [e['title'] for e in _finished(env)] == ['New flyer', 'Listing in Sampleton']

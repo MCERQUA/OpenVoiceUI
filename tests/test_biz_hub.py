@@ -62,6 +62,8 @@ class _Platform:
                 if path.startswith('/api/ads/v1/'):
                     body = plat.ads.get(path, _ADS_EMPTY.get(path))
                 body = plat.extra.get(path, body)
+                if isinstance(body, tuple):            # (status, body): an answer that is not a 200
+                    return self._send(*body)
                 if body is None:
                     return self._send(404, {'error': 'nope'})
                 self._send(200, body)

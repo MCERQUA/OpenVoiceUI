@@ -87,7 +87,7 @@ export async function history() {
       { when: 'Today, 8:12am', how: 'Text', about: 'Approved the autumn promo graphics' },
       { when: 'Yesterday', how: 'Chat', about: 'Asked for post ideas for September' },
       { when: '22 Aug', how: 'Email', about: 'Monthly report — August' },
-      { when: '20 Aug', how: 'Text', about: 'New enquiry from the quote form: R. Mendez' },
+      { when: '20 Aug', how: 'Text', about: 'New inquiry from the quote form: R. Mendez' },
       { when: '18 Aug', how: 'Chat', about: 'Reviewed the crawl space page draft' }
     ]
   }) })}`;

@@ -162,7 +162,9 @@ def test_listing_gated_at_the_route_even_without_require_auth(env, monkeypatch):
 
 def test_upload_post_stays_public(client):
     # '/api/upload' is public as an EXACT path (the POST); only the prefix match was removed.
-    r = client.post("/api/upload", data={})
+    # What it asks for is the handler's business (tests/test_upload_post_auth.py): from this site, in
+    # the default log mode, the request is not turned away as unsigned.
+    r = client.post("/api/upload", data={}, headers={"Origin": "http://localhost"})
     assert r.status_code != 401
 
 

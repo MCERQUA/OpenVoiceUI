@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="page-icon" content="camera">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Job Albums</title>
 <style>
@@ -13,9 +14,9 @@
     --surface: #141414;
     --surface2: #1e1e1e;
     --border: #2a2a2a;
-    --accent: #f59e0b;
+    --accent: #3b82f6;
     --text: #f1f1f1;
-    --muted: #777;
+    --muted: #9a9a9a;
     --green: #22c55e;
     --red: #ef4444;
     --radius: 12px;
@@ -62,7 +63,7 @@
     font-weight: 600;
     padding: 6px 10px;
     background: var(--accent);
-    color: #000;
+    color: #fff;
     border-radius: 8px;
   }
 
@@ -91,7 +92,7 @@
     display: inline-block;
     margin-top: 20px;
     background: var(--accent);
-    color: #000;
+    color: #fff;
     border-radius: var(--radius);
     padding: 12px 24px;
     font-weight: 700;
@@ -370,7 +371,7 @@
     justify-content: center;
     gap: 5px;
   }
-  .lb-btn.accent { background: var(--accent); color: #000; border-color: transparent; font-weight: 700; }
+  .lb-btn.accent { background: var(--accent); color: #fff; border-color: transparent; font-weight: 700; }
 
   /* ---- Photo picker sheet (for B/A selection) ---- */
   #photo-picker-overlay {
@@ -453,7 +454,7 @@
     font-size: 15px; cursor: pointer; font-family: inherit;
   }
   .btn-primary {
-    flex: 2; background: var(--accent); border: none; color: #000;
+    flex: 2; background: var(--accent); border: none; color: #fff;
     border-radius: var(--radius); padding: 13px; font-size: 15px;
     font-weight: 700; cursor: pointer; font-family: inherit;
   }
@@ -474,24 +475,62 @@
   ::-webkit-scrollbar { width: 4px; }
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+
+  /* ---- Line icons, touch sizes ---- */
+  svg.ic { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .btn-header { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
+  .btn-header svg.ic { width: 22px; height: 22px; }
+  .btn-header.text-btn { display: inline-flex; gap: 6px; }
+  .btn-header.text-btn svg.ic { width: 18px; height: 18px; }
+  header { padding: 8px 10px; }
+  header h1 { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #header-icon { display: inline-flex; color: var(--muted); }
+  .empty-state .icon svg.ic, .album-cover-placeholder svg.ic { width: 44px; height: 44px; stroke-width: 1.3; color: var(--muted); }
+  .empty-state .cta, .add-btn, .lb-btn, .btn-cancel, .btn-primary, .detail-tab, .modal-sheet input[type=text], .err-line button { min-height: 44px; }
+  .modal-sheet input[type=text] { font-size: 16px; }
+  #albums-view { padding: 0; }
+  @media (max-width: 480px) { .btn-label { display: none; } }
+  .albums-grid { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
+  .album-name { font-size: 14px; }
+  .album-meta, .ba-slot-label { font-size: 12px; }
+  #lightbox-btn-close { width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; }
+  .ba-slot { flex-direction: column; }
+  #ba-handle { width: 44px; height: 44px; }
+  .add-bar { padding: 10px 12px 2px; }
+  .add-btn { width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px; background: var(--accent); color: #fff; border: 0; border-radius: var(--radius); font-size: 15px; font-weight: 700; font-family: inherit; cursor: pointer; }
+  .add-btn:disabled { opacity: .6; cursor: progress; }
+  .err-line { display: none; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 12px; padding: 10px 12px; background: rgba(239,68,68,.1); border: 1px solid rgba(239,68,68,.4); border-radius: var(--radius); font-size: 14px; }
+  .err-line.on { display: flex; }
+  #add-error { margin: 8px 0 0; }
+  .err-line button { background: var(--surface2); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 0 14px; font-family: inherit; cursor: pointer; white-space: nowrap; }
 </style>
 </head>
 <body>
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+  <symbol id="ja-albums" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="ja-camera" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></symbol>
+  <symbol id="ja-back" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></symbol>
+  <symbol id="ja-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="ja-x" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></symbol>
+  <symbol id="ja-down" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></symbol>
+  <symbol id="ja-compare" viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></symbol>
+</svg>
 <div id="app">
   <!-- ---- Header ---- -->
   <header>
-    <button class="btn-header" id="btn-back" onclick="goBack()" style="display:none">←</button>
-    <span style="font-size:20px" id="header-icon">🗂</span>
+    <button class="btn-header" id="btn-back" onclick="goBack()" style="display:none" aria-label="Back to albums"><svg class="ic" aria-hidden="true"><use href="#ja-back"/></svg></button>
+    <span id="header-icon"><svg class="ic" aria-hidden="true"><use href="#ja-albums"/></svg></span>
     <h1 id="header-title">Job Albums</h1>
-    <button class="btn-header text-btn" onclick="goCaptureMode()">📸 Capture</button>
-    <button class="btn-header" onclick="openNewAlbumModal()" title="New album">＋</button>
+    <button class="btn-header text-btn" onclick="goCaptureMode()" title="Open the camera page" aria-label="Open the camera page"><svg class="ic" aria-hidden="true"><use href="#ja-camera"/></svg> <span class="btn-label">Camera</span></button>
+    <button class="btn-header" onclick="openNewAlbumModal()" title="New album" aria-label="New album"><svg class="ic" aria-hidden="true"><use href="#ja-plus"/></svg></button>
   </header>
 
   <!-- ---- Albums list view ---- -->
   <div class="view active" id="albums-view">
     <div style="padding:16px">
+      <div class="err-line" id="albums-error" role="alert"><span id="albums-error-msg"></span><button onclick="loadAlbums()">Try again</button></div>
       <div id="albums-empty" class="empty-state" style="display:none">
-        <div class="icon">📂</div>
+        <div class="icon"><svg class="ic" aria-hidden="true"><use href="#ja-albums"/></svg></div>
         <p>No albums yet.<br>Create an album to start organizing job photos.</p>
         <button class="cta" onclick="openNewAlbumModal()">Create First Album</button>
       </div>
@@ -512,6 +551,11 @@
 
     <!-- Photos tab -->
     <div class="tab-content active" id="tab-photos">
+      <div class="add-bar">
+        <button class="add-btn" id="add-btn" onclick="document.getElementById('add-input').click()"><svg class="ic" aria-hidden="true"><use href="#ja-plus"/></svg> <span id="add-label">Add photos</span></button>
+        <input type="file" id="add-input" accept="image/*" multiple hidden onchange="addPhotos(this)">
+        <div class="err-line" id="add-error" role="alert"><span id="add-error-msg"></span><button id="add-retry" onclick="retryAdd()">Retry</button></div>
+      </div>
       <div class="photos-grid" id="photos-grid"></div>
     </div>
 
@@ -520,11 +564,11 @@
       <div id="ba-tab">
         <div class="ba-selector">
           <div class="ba-slot" id="ba-slot-before" onclick="openPhotoPicker('before')">
-            <span style="font-size:28px">📷</span>
+            <svg class="ic" aria-hidden="true"><use href="#ja-camera"/></svg>
             <span>Before</span>
           </div>
           <div class="ba-slot" id="ba-slot-after" onclick="openPhotoPicker('after')">
-            <span style="font-size:28px">📷</span>
+            <svg class="ic" aria-hidden="true"><use href="#ja-camera"/></svg>
             <span>After</span>
           </div>
         </div>
@@ -534,7 +578,7 @@
             <img id="ba-after-img" src="" alt="After">
           </div>
           <div id="ba-divider" style="left:50%">
-            <div id="ba-handle">⇔</div>
+            <div id="ba-handle"><svg class="ic" aria-hidden="true"><use href="#ja-compare"/></svg></div>
           </div>
         </div>
         <p class="ba-hint" id="ba-hint">Select a before and after photo to compare them.</p>
@@ -547,7 +591,7 @@
 <div id="lightbox">
   <div id="lightbox-header">
     <h3 id="lightbox-title"></h3>
-    <button id="lightbox-btn-close" onclick="closeLightbox()">✕</button>
+    <button id="lightbox-btn-close" onclick="closeLightbox()" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#ja-x"/></svg></button>
   </div>
   <div id="lightbox-img-wrap">
     <img id="lightbox-img" src="" alt="">
@@ -556,8 +600,8 @@
     <div id="lightbox-note"></div>
     <div id="lightbox-meta"></div>
     <div class="lightbox-actions">
-      <a class="lb-btn" id="lightbox-download" href="#" download>⬇ Download</a>
-      <button class="lb-btn accent" id="lightbox-ba-btn" onclick="useForBA()">Compare ⇔</button>
+      <a class="lb-btn" id="lightbox-download" href="#" download><svg class="ic" aria-hidden="true"><use href="#ja-down"/></svg> Download</a>
+      <button class="lb-btn accent" id="lightbox-ba-btn" onclick="useForBA()"><svg class="ic" aria-hidden="true"><use href="#ja-compare"/></svg> Compare</button>
     </div>
   </div>
 </div>
@@ -601,7 +645,7 @@ let activeTab = 'photos';
 function goBack() {
   showView('albums');
   document.getElementById('btn-back').style.display = 'none';
-  document.getElementById('header-icon').textContent = '🗂';
+  document.getElementById('header-icon').innerHTML = '<svg class="ic" aria-hidden="true"><use href="#ja-albums"/></svg>';
   document.getElementById('header-title').textContent = 'Job Albums';
   loadAlbums();
 }
@@ -622,14 +666,21 @@ function showView(name) {
 }
 
 // ---- Albums list ----
+async function getJson(url, opts) {
+  const resp = await fetch(url, opts);
+  if (!resp.ok) { const e = new Error('error ' + resp.status); e.status = resp.status; throw e; }
+  return resp.json();
+}
 async function loadAlbums() {
+  const err = document.getElementById('albums-error');
   try {
-    const resp = await fetch('/api/albums');
-    const data = await resp.json();
-    const albums = data.albums || [];
-    renderAlbums(albums);
+    const data = await getJson('/api/albums');
+    err.classList.remove('on');
+    renderAlbums(data.albums || []);
   } catch (e) {
     console.error(e);
+    document.getElementById('albums-error-msg').textContent = e.status === 401 ? 'You are signed out. Sign in again to see your albums.' : 'Your albums could not be loaded.';
+    err.classList.add('on');
   }
 }
 
@@ -648,7 +699,7 @@ function renderAlbums(albums) {
     card.onclick = () => openAlbum(album.id);
     const coverHTML = album.cover_url
       ? `<img class="album-cover" src="${esc(album.cover_url)}" alt="" loading="lazy">`
-      : `<div class="album-cover-placeholder">📂</div>`;
+      : `<div class="album-cover-placeholder"><svg class="ic" aria-hidden="true"><use href="#ja-albums"/></svg></div>`;
     card.innerHTML = `
       ${coverHTML}
       <div class="album-info">
@@ -662,13 +713,12 @@ function renderAlbums(albums) {
 // ---- Album detail ----
 async function openAlbum(albumId) {
   try {
-    const resp = await fetch(`/api/albums/${albumId}`);
-    currentAlbum = await resp.json();
+    currentAlbum = await getJson(`/api/albums/${albumId}`);
     currentAlbumPhotos = currentAlbum.photos || [];
     renderAlbumDetail();
     showView('album');
-    document.getElementById('btn-back').style.display = 'inline';
-    document.getElementById('header-icon').textContent = '📁';
+    document.getElementById('btn-back').style.display = 'inline-flex';
+    document.getElementById('header-icon').innerHTML = '<svg class="ic" aria-hidden="true"><use href="#ja-albums"/></svg>';
     document.getElementById('header-title').textContent = currentAlbum.name;
   } catch (e) {
     showToast('Could not load album', 'error');
@@ -676,6 +726,7 @@ async function openAlbum(albumId) {
 }
 
 function renderAlbumDetail() {
+  showAddError();
   document.getElementById('detail-album-name').textContent = currentAlbum.name;
   document.getElementById('detail-album-meta').textContent =
     `${currentAlbumPhotos.length} photo${currentAlbumPhotos.length !== 1 ? 's' : ''} · Created ${fmtDate(currentAlbum.created_at)}`;
@@ -683,9 +734,10 @@ function renderAlbumDetail() {
   const grid = document.getElementById('photos-grid');
   grid.innerHTML = '';
   if (!currentAlbumPhotos.length) {
-    grid.innerHTML = `<div style="grid-column:1/-1;padding:40px 16px;text-align:center;color:var(--muted);font-size:14px">
-      No photos yet.<br><button onclick="goCaptureMode()" style="margin-top:12px;background:var(--accent);color:#000;border:none;border-radius:8px;padding:10px 20px;font-weight:700;font-size:14px;cursor:pointer;font-family:inherit">Capture Photos</button>
+    grid.innerHTML = `<div style="grid-column:1/-1;padding:32px 16px;text-align:center;color:var(--muted);font-size:14px">
+      No photos in this album yet. Tap Add photos to take or choose some.
     </div>`;
+    renderPickerGrid();
     return;
   }
   currentAlbumPhotos.forEach((photo, i) => {
@@ -700,6 +752,61 @@ function renderAlbumDetail() {
 
   // Also build picker grid
   renderPickerGrid();
+}
+
+// Photos that did not arrive stay here until they do, so that Retry can send them again.
+const waitingPhotos = new Map();   // album id -> { files, reasons }
+
+function whyNotAdded(e) {
+  if (e.status === 401) return 'Your sign-in ran out. Sign in again, then tap Retry.';
+  if (e.status === 413) return 'The file is too large (100 MB at most).';
+  if (e.status === 400) return 'This kind of file is not accepted. Use JPG, PNG, HEIC, WEBP or GIF.';
+  if (e.status) return `The server answered with error ${e.status}.`;
+  if (e instanceof SyntaxError) return 'The server gave an answer that could not be read.';
+  return 'No connection. Check it, then tap Retry.';
+}
+
+function showAddError() {
+  const waiting = currentAlbum && waitingPhotos.get(currentAlbum.id);
+  document.getElementById('add-error').classList.toggle('on', !!waiting);
+  if (!waiting) return;
+  const n = waiting.files.length;
+  document.getElementById('add-error-msg').textContent = `${n} photo${n === 1 ? ' was' : 's were'} not added. ${waiting.reasons.join(' ')}`;
+}
+
+async function addPhotos(input) {
+  const files = Array.from(input.files || []);
+  input.value = '';
+  if (files.length && currentAlbum) await sendPhotos(currentAlbum.id, files);
+}
+
+async function retryAdd() {
+  const waiting = currentAlbum && waitingPhotos.get(currentAlbum.id);
+  if (waiting) await sendPhotos(currentAlbum.id, waiting.files);
+}
+
+async function sendPhotos(albumId, files) {
+  const btn = document.getElementById('add-btn'), label = document.getElementById('add-label');
+  const retry = document.getElementById('add-retry');
+  btn.disabled = retry.disabled = true;
+  const failed = [], reasons = new Set();
+  for (let i = 0; i < files.length; i++) {
+    label.textContent = `Adding ${i + 1} of ${files.length}...`;
+    const fd = new FormData();
+    fd.append('file', files[i], files[i].name || 'photo.jpg');
+    try { await getJson(`/api/albums/${albumId}/photos`, { method: 'POST', body: fd }); }
+    catch (e) { failed.push(files[i]); reasons.add(whyNotAdded(e)); }
+  }
+  btn.disabled = retry.disabled = false;
+  label.textContent = 'Add photos';
+  const before = waitingPhotos.get(albumId);
+  const older = before ? before.files.filter(f => !files.includes(f)) : [];
+  if (failed.length || older.length) {
+    waitingPhotos.set(albumId, { files: older.concat(failed), reasons: reasons.size ? [...reasons] : before.reasons });
+  } else waitingPhotos.delete(albumId);
+  if (currentAlbum && currentAlbum.id === albumId) await openAlbum(albumId);
+  showAddError();
+  if (!failed.length) showToast(`${files.length} photo${files.length === 1 ? '' : 's'} added`, 'success');
 }
 
 function switchTab(name) {
@@ -847,18 +954,17 @@ async function createAlbum() {
   if (!name) { document.getElementById('new-album-name').focus(); return; }
   const desc = document.getElementById('new-album-desc').value.trim();
   try {
-    const resp = await fetch('/api/albums', {
+    const album = await getJson('/api/albums', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, description: desc })
     });
-    const album = await resp.json();
     closeNewAlbumModal();
     showToast(`Album "${name}" created`, 'success');
     await loadAlbums();
     openAlbum(album.id);
   } catch (e) {
-    showToast('Failed to create album', 'error');
+    showToast('The album was not created. Try again.', 'error');
   }
 }
 document.getElementById('new-album-name').addEventListener('keydown', e => {
@@ -867,7 +973,7 @@ document.getElementById('new-album-name').addEventListener('keydown', e => {
 
 // ---- Helpers ----
 function esc(str) {
-  return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 function fmtDate(iso) {
   if (!iso) return '';
@@ -883,7 +989,7 @@ function showToast(msg, type = '') {
   el.textContent = msg;
   el.className = 'show' + (type ? ' ' + type : '');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.className = ''; }, 2200);
+  toastTimer = setTimeout(() => { el.className = ''; }, type === 'error' ? 5000 : 2500);
 }
 
 // ---- Init ----

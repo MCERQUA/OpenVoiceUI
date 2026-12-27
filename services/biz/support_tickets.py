@@ -34,12 +34,14 @@ def read_support_tickets(store) -> tuple[str, dict[str, Any] | None, str | None]
         raw_text = anc.read_text(encoding='utf-8')
     except FileNotFoundError:
         return 'missing', None, 'Support tickets have not been published for this business yet'
+    except UnicodeDecodeError:
+        return 'refused', None, 'Support tickets slice is not readable text'
     except (UnsafePath, OSError) as exc:
         return 'refused', None, f'Support tickets slice refused: {exc}'
 
     try:
         raw = json.loads(raw_text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return 'refused', None, 'Support tickets slice is not valid JSON'
     if not isinstance(raw, dict):
         return 'refused', None, 'Support tickets slice must be a JSON object'

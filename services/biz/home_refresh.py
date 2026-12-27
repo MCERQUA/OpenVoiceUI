@@ -26,13 +26,17 @@ written; 1 = at least one was kept as it was; 2 = refused (no store, no platform
 from __future__ import annotations
 
 import json
+import logging
 import os
 import random
 import re
 import sys
 from datetime import datetime, timezone
+from urllib.parse import quote
 
 from services.biz import hub, home
+
+logger = logging.getLogger(__name__)
 
 # crm has no source in this backend yet; its card keeps saying it is waiting.
 # home.STALE_AFTER is one hour: even a +10% late pass at the cap lands inside it.
@@ -43,7 +47,6 @@ _SITE = ('sites', 'workspace_sites', 'domains', 'published_domains', 'with_ai', 
 _ADS_COUNTS = ('campaigns', 'campaigns_enabled', 'spend', 'clicks', 'impressions', 'conversions_google',
                'window_from', 'window_to', 'last_run_status')
 _GUARD = ('limits', 'spend_watch', 'budget_guard')
-_EVENT = ('title', 'item', 'to', 'type', 'at')
 _MODULE_RE = re.compile(r'm[0-9]{1,3}')
 _TEXT_MAX = 240           # same cap home._plan puts on recent events
 
@@ -114,8 +117,9 @@ def ads_payload(sec, meta):
 
 
 def course_payload(status, body, tenant):
-    if status == 404:
-        raise Skip('this business has no course set up')
+    # the course service's own words for "no course yet"; any other 404 (a missing route) is a failed read
+    if status == 404 and isinstance(body, dict) and body.get('error') == 'not seeded':
+        return {'counts': {}, 'next': None}
     if status != 200 or not isinstance(body, dict):
         raise Skip('the course service could not be read')
     try:
@@ -142,11 +146,67 @@ def course_payload(status, body, tenant):
         actions.append({'id': a.get('id'), 'title': _text(a.get('title')), 'why': _text(a.get('why')) or '',
                         'module': {'id': a['module'].get('id'), 'title': _text(a['module'].get('title'))},
                         'updated_at': a.get('updated_at') or ''})
-    events = [{k: e[k][:_TEXT_MAX] for k in _EVENT if isinstance(e.get(k), str)}
-              for e in (body.get('recent_events') or [])[:20] if isinstance(e, dict)]
     return {'counts': {'awaiting_client': waiting},
             'next': {'progress': {'modules': modules, 'overall_pct': progress.get('overall_pct')},
-                     'client_actions': actions[:min(waiting, 2)], 'recent_events': events}}
+                     'client_actions': actions[:min(waiting, 2)], 'recent_events': []}}   # read_payloads fills it
+
+
+_TPL_RE = re.compile(r'\{\{\s*([A-Z_]+)\s*\}\}')
+
+
+_OURS = {}                # (platform, tenant, step, finished at) -> did our agent mark it done; settled once
+_PROOF_ASKS = 40          # at most this many step logs are read in one pass
+_PROOF_MEMORY = 4000
+
+
+def done_by_us(status, body, tenant, item):
+    """Was this step finished through us? Only the step log can say, and only its NEWEST change into "done" (the log is
+    newest first): our agent marked it then. An older mark of ours that was taken back and then found done by a check is
+    not ours, and an entry that names no source is unknown. An answer that cannot be read is Skip, never a yes or a no."""
+    if status != 200 or not isinstance(body, dict) or body.get('tenant') != tenant \
+            or not isinstance(body.get('events'), list):
+        raise Skip('the step history could not be read')
+    newest = next((e for e in body['events'] if isinstance(e, dict) and e.get('item') == item
+                   and e.get('to') == 'done' and e.get('from') != 'done'), None)
+    return bool(newest) and newest.get('source') == 'agent'
+
+
+def finished_work(status, body, tenant, ours):
+    """The work JamBot finished for this business, by name, newest first. The course's event log is not that: it holds
+    unlocks, waits and notes between machines, and its finished events have no names. Steps the owner does alone are
+    left out, and so is anything whose name or day cannot be read, or that ``ours(item, at)`` cannot claim."""
+    if status != 200 or not isinstance(body, dict):
+        raise Skip('the course steps could not be read')
+    try:
+        home._check_nested_owner(body, tenant)
+    except ValueError:
+        raise Skip('the course service answered for a different business') from None
+    if body.get('tenant') != tenant:
+        raise Skip('the course service answered for a different business')
+    values = body.get('tpl_vars') if isinstance(body.get('tpl_vars'), dict) else {}
+    done = []
+    for group in [*(body.get('modules') or []), *(body.get('sprints') or [])]:
+        for it in (group.get('items') or []) if isinstance(group, dict) else []:
+            if not isinstance(it, dict) or it.get('owner') == 'client':
+                continue
+            state = it.get('state') if isinstance(it.get('state'), dict) else {}
+            at, name = state.get('updated_at'), it.get('client_title') or it.get('title')
+            when = hub._parse_ts(at) if isinstance(at, str) else None
+            if state.get('status') != 'done' or not when or not isinstance(name, str):
+                continue
+            name = _TPL_RE.sub(lambda m: str(values.get(m.group(1)) or m.group(0)), name).strip()
+            if not name or '{{' in name:
+                continue
+            done.append((when, {'title': name[:_TEXT_MAX], 'item': str(it.get('id') or '')[:_TEXT_MAX],
+                                'to': 'done', 'type': 'finished', 'at': at[:_TEXT_MAX]}))
+    done.sort(key=lambda pair: pair[0], reverse=True)
+    proven = []
+    for _, event in done[:_PROOF_ASKS]:
+        if len(proven) == 20:
+            break
+        if ours(event['item'], event['at']):
+            proven.append(event)
+    return proven
 
 
 def read_payloads(base, tenant, now):
@@ -180,9 +240,44 @@ def read_payloads(base, tenant, now):
         return ads_payload(sec, meta)
 
     attempt('ads', ads)
-    attempt('course', lambda: course_payload(
-        *feed._platform('GET', base, f'/api/course/next?tenant={tenant}', tenant), tenant))
+    def ours(item, at):
+        key = (base, tenant, item, at)
+        if key not in _OURS:
+            answer = feed._platform(
+                'GET', base, f'/api/course/item-history?tenant={tenant}&id={quote(item, safe="")}', tenant)
+            verdict = done_by_us(*answer, tenant, item)
+            if len(_OURS) >= _PROOF_MEMORY:
+                _OURS.clear()
+            _OURS[key] = verdict
+        return _OURS[key]
+
+    def course():
+        payload = course_payload(*feed._platform('GET', base, f'/api/course/next?tenant={tenant}', tenant), tenant)
+        if payload['next'] is None:
+            return payload
+        # the finished list is its own read: if it fails, the waiting count and the plan cards still go on
+        try:
+            payload['next']['recent_events'] = finished_work(
+                *feed._platform('GET', base, f'/api/course/state?tenant={tenant}', tenant), tenant, ours)
+        except (Skip, hub.Unreachable, KeyError, TypeError, ValueError, AttributeError) as exc:
+            logger.warning('biz home refresh: finished steps kept as they were (%s)', type(exc).__name__)
+            payload['next']['recent_events'] = None          # write() keeps the last list
+        return payload
+
+    attempt('course', course)
     return out
+
+
+def _last_finished(conn, tenant):
+    """The finished list already saved for this business, or [] when there is none that can be read."""
+    row = conn.execute('SELECT value FROM meta WHERE key=?', ('hub.snapshot.v1.course',)).fetchone()
+    try:
+        data = json.loads(row[0]) if row else None
+        if not data or data.get('tenant') != tenant:
+            return []
+        return [e for e in data['payload']['next']['recent_events'] if e.get('type') == 'finished']
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return []
 
 
 def write(store, payloads, now):
@@ -195,11 +290,13 @@ def write(store, payloads, now):
         if isinstance(payload, Skip) or payload is None:
             report[name] = 'kept: ' + (str(payload) if payload else 'not read')
             continue
-        envelope = json.dumps({'tenant': store.tenant, 'section': name, 'as_of': stamp, 'payload': payload},
-                              separators=(',', ':'), sort_keys=True)
         try:
             with store._tx() as conn:
                 home.require_owner(conn, store.tenant)
+                if name == 'course' and payload['next'] and payload['next']['recent_events'] is None:
+                    payload = dict(payload, next=dict(payload['next'], recent_events=_last_finished(conn, store.tenant)))
+                envelope = json.dumps({'tenant': store.tenant, 'section': name, 'as_of': stamp, 'payload': payload},
+                                      separators=(',', ':'), sort_keys=True)
                 conn.execute('INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)',
                              ('hub.snapshot.v1.' + name, envelope))
                 seen = home.snapshot(conn, store.tenant, name, at)

@@ -1,16 +1,20 @@
 /* ==========================================================================
    company.js — "Your company": the company-level facts a quote or takeoff needs, entered by the owner.
 
-   Company facts ONLY (foam you spray, standard assemblies, services, crews and rigs, licences, insurance, warranty,
+   Company facts ONLY (foam you spray, standard assemblies, services, crews and rigs, licenses, insurance, warranty,
    minimum charge, terms). Building facts (wall heights, areas, spray thickness) belong to the plans and the job,
    never here: thickness is worked out per job from the plan's required R-value and the product's spec sheet.
 
    One store: the tenant's single `company` record on the common backend (api.loadCompany / api.saveCompany).
-   The page holds what is being typed in memory only while it is open; the server is the database.
+   The page holds what is being typed in memory only while it is open; the server is the database. The page says
+   whether what is shown is saved, and unsaved.js asks before a change is left behind.
    Product fields take free text now; each row also carries `product_id` (empty until the shared spec-sheet
    library exists, kept untouched when present) so the pick list can be added without a data migration.
    ========================================================================== */
-import { esc, icon } from './ui.js';
+import { clockTime } from './clock.js';
+import { dayLabel } from './dates.js';
+import { esc, icon, couldNotLoad, signInFirst } from './ui.js';
+import { registerDraft } from './unsaved.js';
 import * as api from './api.js';
 
 const KIND = [['', 'Type'], ['open-cell', 'Open-cell'], ['closed-cell', 'Closed-cell'], ['roofing', 'Roofing'], ['other', 'Other']];
@@ -26,7 +30,7 @@ const LISTS = {
     cells: [{ k: 'name', label: 'Name (e.g. Attic floor, 2x6 wall)' }, { k: 'applies_to', label: 'Where', kind: 'select', options: WHERE },
       { k: 'product', label: 'Product' }, { k: 'target_r_value', label: 'Target R-value', kind: 'number' },
       { k: 'notes', label: 'Notes', wide: true }] },
-  licenses: { add: 'Add a licence', empty: 'No other licences or certifications added.',
+  licenses: { add: 'Add a license', empty: 'No other licenses or certifications added.',
     cells: [{ k: 'kind', label: 'What it is' }, { k: 'number', label: 'Number' }, { k: 'state', label: 'State' },
       { k: 'expires', label: 'Expires', kind: 'date' }] },
   insurance: { add: 'Add a policy', empty: 'No insurance added yet.',
@@ -40,6 +44,35 @@ const INT = new Set(['crew_count', 'rig_count', 'quote_valid_days']);
 export const COMPANY_FIELDS = [...TEXT, ...NUM, ...Object.keys(LISTS), ...Object.keys(CHIPS)];
 
 let S = null;   // { record, draft, saving, msg, demo } — in memory only, rebuilt on every open of the page
+
+/* "changed" is measured on what would be sent, so a number typed and typed back is not a change */
+const asSent = (draft, record) => JSON.stringify(buildPayload(draft, record).data);
+export const isDirty = () => Boolean(S) && asSent(S.draft, S.record) !== asSent(toDraft(S.record), S.record);
+const chipTyped = root => [...(root.querySelectorAll?.('[data-co-chipin]') || [])].some(i => i.value.trim());
+registerDraft(root => Boolean(root.querySelector?.('[data-co-root]')) && (isDirty() || chipTyped(root)));
+
+/* field by field: what was not changed since `base` takes the newer value, what was changed keeps the owner's */
+export const keepTyped = (base, mine, newer) => Object.fromEntries(Object.keys(newer)
+  .map(k => [k, JSON.stringify(mine[k]) === JSON.stringify(base[k]) ? newer[k] : mine[k]]));
+/* the fields both sides changed, each in its own way: there the screen keeps the owner's and the other change is not shown */
+export const bothChanged = (base, mine, newer) => Object.keys(newer).filter(k => {
+  const was = JSON.stringify(base[k]), his = JSON.stringify(mine[k]), theirs = JSON.stringify(newer[k]);
+  return his !== was && theirs !== was && theirs !== his;
+});
+const FIELD_WORDS = { name: 'business name', license_no: 'license number', preferred_products: 'products',
+  standard_assemblies: 'assemblies', licenses: 'licenses', services: 'services', min_job_charge: 'minimum job charge' };
+const conflictText = fields => fields.length
+  ? `Not saved: this was changed somewhere else a moment ago, and you both changed ${fields.map(k => FIELD_WORDS[k] || k.replace(/_/g, ' ')).join(', ')}. What you typed is on screen; the other change there is not. Saving again replaces it. To see it first, note yours down and reload the page.`
+  : 'Not saved: this was changed somewhere else a moment ago. That change is now shown and what you typed is kept. Check it, then tap Save again.';
+
+export function saveStatus() {
+  if (S.saving) return { kind: '', text: 'Saving…' };
+  if (S.msg && S.msg.kind !== 'ok') return S.msg;
+  if (isDirty()) return { kind: 'warn', text: 'Not saved yet.' };
+  if (S.msg) return S.msg;
+  const day = dayLabel(S.record?.updated_at);
+  return day === '—' ? { kind: '', text: '' } : { kind: 'ok', text: `Saved. Last change ${day}.` };
+}
 
 const val = v => (v === undefined || v === null ? '' : String(v));
 const clone = o => JSON.parse(JSON.stringify(o));
@@ -92,14 +125,14 @@ const sect = (title, ic, sub, body) => `<section class="card block co-sect">
 function formHtml() {
   return `
   ${S.demo ? `<div class="co-note">This is the demo. On your own hub, what you enter here is saved to your business.</div>` : ''}
-  ${sect('The basics', 'storefront', '', `<div class="co-grid">${scalar('name', 'Business name')}${scalar('license_no', 'Main licence number', { hint: 'For example your contractor licence.' })}</div>`)}
+  ${sect('The basics', 'storefront', '', `<div class="co-grid">${scalar('name', 'Business name')}${scalar('license_no', 'Main license number', { hint: 'For example your contractor license.' })}</div>`)}
   ${sect('Foam you spray', 'science', 'The manufacturers and products you use. Type them in; a pick list comes later.', listBlock('preferred_products'))}
   ${sect('Standard assemblies', 'layers', 'The setups you spray again and again. Spray thickness is worked out for each job from the plan\'s R-value and the product\'s spec sheet, so you do not enter it here.', listBlock('standard_assemblies'))}
   ${sect('What you offer', 'handyman', '', `<div class="cform__label">Services</div>${chipBlock('services')}
     <div class="cform__label co-gap">Where you work</div>${chipBlock('service_area')}
     <div class="co-grid co-gap">${scalar('service_radius_miles', 'How far you travel (miles)', { type: 'number' })}</div>`)}
   ${sect('Crews and equipment', 'local_shipping', '', `<div class="co-grid">${scalar('crew_count', 'Crews', { type: 'number' })}${scalar('rig_count', 'Spray rigs', { type: 'number' })}</div>`)}
-  ${sect('Licences and insurance', 'verified_user', 'Kept on file so quotes and paperwork can carry them.', `<div class="cform__label">Other licences and certifications</div>${listBlock('licenses')}
+  ${sect('Licenses and insurance', 'verified_user', 'Kept on file so quotes and paperwork can carry them.', `<div class="cform__label">Other licenses and certifications</div>${listBlock('licenses')}
     <div class="cform__label co-gap">Insurance</div>${listBlock('insurance')}`)}
   ${sect('Pricing and terms', 'request_quote', 'Used as the starting point on every quote.', `<div class="co-grid">
     ${scalar('min_job_charge', 'Minimum job charge', { type: 'number', prefix: '$' })}
@@ -108,7 +141,7 @@ function formHtml() {
     ${scalar('travel_terms', 'Travel and mobilization charges', { area: true })}
     ${scalar('payment_terms', 'Payment terms', { area: true })}
     ${scalar('warranty_terms', 'Warranty', { area: true })}`)}
-  <div class="co-savebar"><div class="co-savebar__msg" data-co-msg role="status" aria-live="polite">${S.msg ? esc(S.msg.text) : ''}</div>
+  <div class="co-savebar"><div class="co-savebar__msg${saveStatus().kind ? ` co-savebar__msg--${saveStatus().kind}` : ''}" data-co-msg role="status" aria-live="polite">${esc(saveStatus().text)}</div>
     <button type="button" class="btn btn--primary co-savebar__btn" data-co-save${S.saving ? ' disabled' : ''}>${icon('check')}${S.saving ? 'Saving…' : 'Save'}</button></div>`;
 }
 
@@ -116,9 +149,31 @@ function formHtml() {
 export const companyShell = () => `<div data-co-root><div class="co-note">Loading your company details…</div></div>`;
 
 function paint(root) {
+  // a service or city typed but not yet added survives a redraw of the form
+  const typed = [...(root.querySelectorAll?.('[data-co-chipin]') || [])].map(i => [i.dataset.coChipin, i.value]);
   root.innerHTML = formHtml();
-  const m = root.querySelector('[data-co-msg]');
-  if (m && S.msg) m.className = `co-savebar__msg co-savebar__msg--${S.msg.kind}`;
+  for (const [f, v] of typed) {
+    const i = v && root.querySelector(`[data-co-chipin="${f}"]`);
+    if (i) i.value = v;
+  }
+}
+
+function showStatus(root) {
+  const el = root.querySelector('[data-co-msg]');
+  if (!el) return;
+  const { kind, text } = saveStatus();
+  el.className = `co-savebar__msg${kind ? ` co-savebar__msg--${kind}` : ''}`;
+  if (el.textContent !== text) el.textContent = text;
+}
+
+/* move what is typed in an "add" box into the list; true when something was there */
+function takeChips(root, f) {
+  const inp = root.querySelector(`[data-co-chipin="${f}"]`), t = inp && inp.value.trim();
+  if (!t) return false;
+  // split a pasted list ("85001, 85002") into separate chips
+  for (const p of t.split(/\s*,\s*/).filter(Boolean)) if (!S.draft[f].includes(p)) S.draft[f].push(p);
+  inp.value = '';
+  return true;
 }
 
 /** Build the PATCH/POST payload from the draft: drop empty rows, send empty scalars as `clear` (never as junk values). */
@@ -153,15 +208,34 @@ export function buildPayload(draft, record) {
 }
 
 async function save(root) {
-  if (S.saving) return;
-  if (S.demo) { S.msg = { kind: 'warn', text: 'Saving works on your own business hub; this is the demo.' }; return paint(root); }
-  const { data, clear } = buildPayload(S.draft, S.record);
-  if (!S.record && !data.name) { S.msg = { kind: 'bad', text: 'Add your business name first.' }; return paint(root); }
-  S.saving = true; S.msg = null; paint(root);
-  const res = await api.saveCompany(S.record, data, clear);
-  S.saving = false;
-  if (!res.ok) { S.msg = { kind: 'bad', text: `Not saved. ${res.error}` }; return paint(root); }
-  S.record = res.record; S.draft = toDraft(res.record); S.msg = { kind: 'ok', text: 'Saved.' };
+  const page = S;
+  if (page.saving) return;
+  for (const f of Object.keys(CHIPS)) takeChips(root, f);   // typed but not added goes with the save
+  if (page.demo) { page.msg = { kind: 'warn', text: 'Saving works on your own business hub; this is the demo.' }; return paint(root); }
+  const { data, clear } = buildPayload(page.draft, page.record);
+  if (!page.record && !data.name) { page.msg = { kind: 'bad', text: 'Not saved. Add your business name first.' }; return paint(root); }
+  const going = clone(page.draft);
+  page.saving = true; page.msg = null; paint(root);
+  const res = await api.saveCompany(page.record, data, clear);
+  page.saving = false;
+  if (S !== page) return;   // the page was left and opened again while this was on its way
+  if (!res.ok) {
+    if (res.status === 409) {
+      const latest = await api.loadCompany();
+      if (latest.ok && latest.record) {
+        const base = toDraft(page.record), newer = toDraft(latest.record);
+        const clash = bothChanged(base, page.draft, newer);
+        page.draft = keepTyped(base, page.draft, newer);
+        page.record = latest.record;
+        page.msg = { kind: 'bad', text: conflictText(clash) };
+      } else page.msg = { kind: 'bad', text: 'Not saved: this was changed somewhere else a moment ago. What you typed is still here. Try Save again in a minute.' };
+    } else page.msg = { kind: 'bad', text: res.status === 401 ? `Not saved. ${signInFirst('what you typed is still here')}`
+      : `Not saved. What you typed is still here. ${res.error}` };
+    return paint(root);
+  }
+  page.record = res.record;
+  page.draft = keepTyped(going, page.draft, toDraft(res.record));   // typing during the save is not overwritten
+  page.msg = { kind: 'ok', text: `Saved at ${clockTime(new Date())}.` };
   paint(root);
 }
 
@@ -176,10 +250,7 @@ function toDraft(record) {
 function wire(root) {
   if (root.__coWired) return; root.__coWired = true;
   const chipAdd = f => {
-    const inp = root.querySelector(`[data-co-chipin="${f}"]`), t = inp && inp.value.trim();
-    if (!t) return;
-    // split a pasted list ("85001, 85002") into separate chips
-    for (const p of t.split(/\s*,\s*/).filter(Boolean)) if (!S.draft[f].includes(p)) S.draft[f].push(p);
+    if (!takeChips(root, f)) return;
     S.msg = null; paint(root); root.querySelector(`[data-co-chipin="${f}"]`)?.focus();
   };
   root.addEventListener('input', e => {
@@ -193,6 +264,8 @@ function wire(root) {
         if (t.dataset.k === 'product' && row.product_id) row.product_id = '';
       }
     }
+    if (S.msg?.kind === 'ok') S.msg = null;
+    showStatus(root);
   });
   root.addEventListener('keydown', e => {
     const f = e.target.dataset && e.target.dataset.coChipin;
@@ -213,10 +286,11 @@ function wire(root) {
 export async function hydrateCompany(scope = document) {
   const root = scope.querySelector && scope.querySelector('[data-co-root]');
   if (!root) return;
+  S = null;
   const res = await api.loadCompany();
   if (res.demo) S = { record: null, draft: toDraft(null), saving: false, msg: null, demo: true };
   else if (!res.ok) {
-    root.innerHTML = `<div class="co-note co-note--bad">We could not load your company details right now (${esc(res.error)}). Nothing is lost. Try again in a minute.</div>`;
+    root.innerHTML = couldNotLoad('your company details', { icon: 'storefront', from: res });
     return;
   } else S = { record: res.record, draft: toDraft(res.record), saving: false, msg: null, demo: false };
   wire(root);

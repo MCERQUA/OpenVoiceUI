@@ -10,6 +10,9 @@
    posts it shows are handed to it by the view that drew the list (in memory only, gone on reload), and an
    unsaved edit lives only while the pop-up is open.
    ========================================================================== */
+import { clockTime } from './clock.js';
+import { shortDay } from './dates.js';
+import { registerDraft, LEAVE_QUESTION } from './unsaved.js';
 import { esc } from './ui.js';
 
 /* states in which the server accepts new words (services/biz/packs/social.py EDITABLE) */
@@ -87,7 +90,7 @@ export function wordsFor(post, platform) {
 
 /** One honest sentence: was it posted, and what happens next. */
 export function postedLine(post) {
-  const day = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); };
+  const day = shortDay;
   switch (post.state) {
     case 'published': return { kind: 'ok', text: 'Posted. This post is live.' };
     case 'scheduled': case 'in_postiz': return { kind: 'info', text: post.scheduled_at ? `Not posted yet. It is scheduled to go out ${day(post.scheduled_at)}.` : 'Not posted yet. It is scheduled.' };
@@ -126,7 +129,7 @@ export function dateHtml(post, now = new Date(), draft = null) {
   const has = Boolean(post.scheduled_at || post.post_by);
   const validDay = post.scheduled_at && Number.isFinite(Date.parse(post.scheduled_at));
   const flag = passed
-    ? `<p class="spop__line spop__line--bad" data-spop-passed>The day on this post has passed${validDay ? ` (${esc(new Date(post.scheduled_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))})` : ''}. Pick a new day, or clear it.</p>`
+    ? `<p class="spop__line spop__line--bad" data-spop-passed>The day on this post has passed${validDay ? ` (${esc(shortDay(post.scheduled_at))})` : ''}. Pick a new day, or clear it.</p>`
     : '';
   return `<div class="spop__date" data-spop-date>
       <h3 class="spop__sub">${post.scheduled_at ? 'Day it goes out' : 'No day set'}</h3>
@@ -179,7 +182,7 @@ export function againHtml(post, note = null, draft = null) {
 /** Compare a retained draft with the version just read after a conflict. */
 function comparisonHtml(post, drafts, dateDraft) {
   const saved = localParts(post.scheduled_at);
-  const day = parts => parts.date ? esc(`${parts.date} ${parts.time}`) : 'No day set';
+  const day = parts => parts.date ? esc(`${parts.date} ${clockTime(parts.time)}`) : 'No day set';
   const words = Object.entries(drafts).map(([platform, text]) => {
     const current = wordsFor(post, platform).text;
     if (current === text) return '';
@@ -332,7 +335,12 @@ export function openPostPopup(id, doc = globalThis.document, save = saveToServer
     moved = false;
     doc.defaultView.dispatchEvent(new doc.defaultView.HashChangeEvent('hashchange'));
   };
-  const done = () => { closePostPopup(doc); if (!busy) refreshList(); };
+  const typed = () => !busy && (hasWordDraft() || !!dateDraft);
+  registerDraft(() => Boolean(host.isConnected) && typed());   // closing the window asks too
+  const done = () => {
+    if (typed() && doc.defaultView?.confirm && !doc.defaultView.confirm(LEAVE_QUESTION)) return;
+    closePostPopup(doc); if (!busy) refreshList();
+  };
   const show = (text, where) => { note = { kind: 'bad', text, where }; draw(false); };
 
   // Refresh only. The user must choose again after a conflict.

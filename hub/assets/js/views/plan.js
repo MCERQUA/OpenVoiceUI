@@ -4,10 +4,13 @@
 
 import {
   pageHead, tiles, block, rows, pill, progress, stepper, table,
-  note, icon, esc, grid, liveBody, empty,
+  note, icon, esc, grid, liveBody, empty, couldNotLoad, failed,
   safeGauge, safeDonut, safeHbar, safeLineChart, openFirst
 } from '../ui.js';
 import { isAllowedCourseEvidenceUrl } from '../adapters.js';
+import { capped } from '../show-more.js';
+import { sayWhen } from '../say.js';
+import { shortDay } from '../dates.js';
 
 const isNum = v => typeof v === 'number' && Number.isFinite(v);
 
@@ -35,30 +38,49 @@ function statusPill(status) {
     case 'in_progress': return pill('In progress', 'info');
     case 'awaiting_verify': return pill('Checking', 'info');
     case 'awaiting_client': return pill('Waiting on you', 'warn');
-    case 'not_applicable': return pill('N/A', 'unknown');
+    case 'not_applicable': return pill('Not needed', 'unknown');
     case 'locked': return pill('Locked', 'unknown');
     default: return pill('Up next', 'unknown');
   }
 }
+
+/* A proof value is often a machine's note (true, 33, a file name). Only words and days are shown. */
+export function proofWords(value) {
+  const t = String(value ?? '').trim();
+  if (/^\d{4}-\d{2}-\d{2}([T ][\d:.+Z-]+)?$/.test(t)) return shortDay(t);
+  if (/^\[[\s\S]*\]$/.test(t)) {
+    try { return JSON.parse(t).filter(x => typeof x !== 'object').map(proofWords).filter(Boolean).join(' · '); } catch (_) { /* not a list after all */ }
+  }
+  return /^(true|false|yes|no|null|undefined|[\d.,%]+)$/i.test(t) || /\.(json|md|html|txt|py|csv)\b/i.test(t)
+    || /^\S*_\S*$/.test(t) ? '' : t.replace(/\bthe client['’]s\b/gi, 'your').replace(/\bfor the client\b/gi, 'for you');
+}
+
+const notStarted = () => block({ body: empty({ icon: 'route', title: 'Your plan has not started yet',
+  note: 'The twelve steps appear here once it does.' }) });
 
 function proofControl(url, value, label = 'View proof', allowedDomains = null, tenantSlug = '') {
   const u = String(url || '').trim();
   if (/^https?:\/\//i.test(u)) {
     // Defense-in-depth B13 guard: never render an external URL whose host is not allowed for this tenant.
     if (allowedDomains !== null && !isAllowedCourseEvidenceUrl(u, allowedDomains, tenantSlug)) {
-      return value && String(value).trim()
-        ? `<span class="muted">${esc(String(value).trim())}</span>`
-        : '<span class="muted">—</span>';
+      return `<span class="muted">${esc(proofWords(value) || '—')}</span>`;
     }
     return `<a class="block__action" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(label)} ↗</a>`;
   }
   if (u && (u.startsWith('/pages/') || u.startsWith('/uploads/') || u.startsWith('file:'))) {
-    return `<span class="artifact-wrap"><button type="button" class="btn btn--ghost btn--sm" data-course-artifact="${esc(u)}">${icon('description')}View artifact</button></span>`;
+    return `<span class="artifact-wrap"><button type="button" class="btn btn--ghost btn--sm" data-course-artifact="${esc(u)}">${icon('description')}View file</button></span>`;
   }
-  if (value && String(value).trim()) {
-    return `<span class="muted">${esc(String(value).trim())}</span>`;
-  }
-  return '<span class="muted">—</span>';
+  return `<span class="muted">${esc(proofWords(value) || '—')}</span>`;
+}
+
+function itemFoot(it, isLive) {
+  const proof = proofControl(it.proof_url, it.proof_value);
+  const none = proof === '<span class="muted">—</span>';
+  if (none && !it.confirmable) return '';
+  return `<div class="course-item__foot">
+          ${none ? '' : `<div class="course-item__proof">${proof}</div>`}
+          ${it.confirmable ? confirmControl(it.id, isLive) : ''}
+        </div>`;
 }
 
 function confirmControl(itemId, isLive) {
@@ -88,7 +110,7 @@ export async function overview({ api }) {
 
   const donutParts = connected && totalCount && totalCount > 0 ? [
     { label: 'Completed', value: doneCount || 0 },
-    { label: 'In flight', value: inFlightCount },
+    { label: 'In progress', value: inFlightCount },
     { label: 'Waiting on you', value: awaitingCount || 0 },
     { label: 'Remaining', value: remainingCount || 0 }
   ].filter(p => p.value > 0) : [];
@@ -115,8 +137,7 @@ export async function overview({ api }) {
       }))
     : [];
 
-  return `
-  ${pageHead({
+  const head = pageHead({
     eyebrow: 'Your plan',
     title: 'Getting your business found',
     sub: 'Twelve steps from "nobody can find us" to a complete online presence. We do most of it. You confirm the few things only an owner can.',
@@ -124,7 +145,10 @@ export async function overview({ api }) {
       { label: 'What needs me', kind: 'primary', icon: 'pan_tool_alt', href: '#/plan/your-turn' },
       { label: 'All 12 steps', icon: 'route', href: '#/plan/modules' }
     ]
-  })}
+  });
+  if (connected && !totalCount && !modBars.length) return `${head}${notStarted()}`;     // no steps: no score of 0 either
+  return `
+  ${head}
   ${tiles(connected ? [
     progressPct !== null
       ? api.metric({ value: progressPct, display: `${progressPct}%`, state: 'ok', icon: 'donut_large', label: 'Overall progress' })
@@ -146,12 +170,13 @@ export async function overview({ api }) {
   ])}
 
   ${block({
-    title: 'Progress & health gauges',
+    title: 'How far along you are',
     icon: 'speed',
     body: `<div class="gaugegrid">
       ${safeGauge({
+        from: res, what: 'your plan progress',
         connected: connected && progressPct !== null,
-        label: 'Course progress',
+        label: 'Plan progress',
         value: progressPct,
         display: progressPct !== null ? `${progressPct}%` : null,
         max: 100,
@@ -159,16 +184,18 @@ export async function overview({ api }) {
         note: connected && doneCount !== null && totalCount !== null ? `${doneCount} of ${totalCount} tasks done` : 'No progress recorded yet'
       })}
       ${safeGauge({
+        from: res, what: 'your brand health score',
         connected: connected && brandScore !== null,
         label: 'Brand health score',
         value: brandScore,
         display: brandScore !== null ? `${brandScore}/100` : null,
         max: 100,
         direction: 'above',
-        note: brandScore !== null ? 'Measured from live brand checks' : 'Not measured yet'
+        note: brandScore !== null ? 'From our latest checks' : 'Not measured yet'
       })}
       <div class="plan-donut-cell">
         ${safeDonut({
+          from: res, what: 'your tasks',
           connected: connected && donutParts.length > 0,
           label: 'Task status breakdown',
           parts: donutParts,
@@ -182,32 +209,35 @@ export async function overview({ api }) {
 
   ${grid(`
     ${block({
-      title: 'Module progress (12 steps)',
+      title: 'Your 12 steps',
       icon: 'bar_chart',
-      action: { label: 'Open drill-down', href: '#/plan/modules' },
+      action: { label: 'See each step', href: '#/plan/modules' },
       body: safeHbar({
+        from: res, what: 'your steps',
         connected: connected && modBars.length > 0,
-        label: 'Module progress',
+        label: 'Progress by step',
         rows: modBars,
-        note: 'No module progress recorded yet'
+        note: 'No step progress recorded yet'
       })
     })}
     ${block({
-      title: 'Era-2 progress & sprints',
+      title: 'Growth since set-up',
       icon: 'show_chart',
       body: `<div class="plan-era2">
         ${safeLineChart({
+          from: res, what: 'your growth history',
           connected: connected && era2Series.length > 0,
           label: 'Growth history',
           series: era2Series,
-          note: 'Needs 2+ measured snapshots to plot'
+          note: 'Shows after two checks'
         })}
         <div style="margin-top:16px">
           ${safeHbar({
+            from: res, what: 'the work under way',
             connected: connected && sprintRows.length > 0,
-            label: 'Active sprints',
+            label: 'Work under way',
             rows: sprintRows,
-            note: 'No active sprints recorded yet'
+            note: 'Nothing under way recorded yet'
           })}
         </div>
       </div>`
@@ -240,7 +270,7 @@ export async function overview({ api }) {
       action: { label: 'All wins', href: '#/plan/wins' },
       body: (d?.recent_done || []).length
         ? rows(d.recent_done.map(i => ({
-            icon: 'check_circle', title: i.title, meta: i.when, side: pill('Done', 'ok')
+            icon: 'check_circle', title: i.title, meta: sayWhen(i.when), side: pill('Done', 'ok')
           })))
         : empty({ icon: 'task_alt', title: 'No completed steps yet', note: 'Finished steps will appear here as your plan moves forward.' })
     })}
@@ -255,7 +285,7 @@ export async function yourTurn({ api }) {
     title: 'Only you can do these',
     sub: 'Small things, big effect. Each one takes a few minutes and unlocks work we can then do for you.'
   })}
-  ${note('Confirming an item writes directly to your live plan on the server once verified.')}
+  ${note('Tap “I did this” when a step is done. We check it.')}
   ${liveBody(res, data => {
     const items = data?.client_actions || [];
     return items.length ? items.map(a => block({
@@ -293,10 +323,7 @@ function renderItemGroup(heading, groupItems, isLive) {
         </div>
         ${it.why ? `<div class="course-item__why">${esc(it.why)}</div>` : ''}
         ${it.how ? `<details class="course-item__how"><summary>Read guide</summary>${paragraphs(it.how)}</details>` : ''}
-        <div class="course-item__foot">
-          <div class="course-item__proof">${proofControl(it.proof_url, it.proof_value)}</div>
-          ${it.confirmable ? confirmControl(it.id, isLive) : ''}
-        </div>
+        ${itemFoot(it, isLive)}
       </div>`).join('')}
     </div>
   </div>`;
@@ -308,7 +335,7 @@ export async function modules({ api }) {
   ${pageHead({
     eyebrow: 'Your plan',
     title: 'The twelve steps',
-    sub: 'Full lessons, checklists, ownership, proof artifacts, and live confirmation for every step.'
+    sub: 'What each step is, who does it, and what is done.'
   })}
   ${liveBody(res, data => {
     const all = data?.modules || [];
@@ -316,6 +343,7 @@ export async function modules({ api }) {
     const activeMod = all[activeIdx];
     // open-first: unfinished steps lead, completed steps sit at the bottom
     const mods = openFirst(all, m => m.pct === 100);
+    if (!mods.length) return notStarted();
     return mods.map(m => {
       const items = Array.isArray(m.items) ? m.items : [];
       const awaiting = items.filter(it => it.status === 'awaiting_client');
@@ -360,7 +388,7 @@ export async function wins({ api }) {
   ${pageHead({
     eyebrow: 'Your plan',
     title: 'Wins',
-    sub: 'Everything we have finished for you, newest first. Open any proof link or artifact directly.'
+    sub: 'Everything finished for you, newest first. Open the proof for any of them.'
   })}
   ${liveBody(res, data => block({
     flush: true,
@@ -368,7 +396,7 @@ export async function wins({ api }) {
       cols: [
         { label: 'What we did', key: 'title', strong: true },
         { label: 'Area', key: 'area' },
-        { label: 'When', key: 'when', mute: true },
+        { label: 'When', mute: true, get: r => sayWhen(r.when) || '—' },
         {
           label: 'Proof',
           html: true,
@@ -422,18 +450,19 @@ export async function spam({ api }) {
       if (!s) secs.push(s = { key, id: i.section, title: i.section_title, items: [] });
       s.items.push(i);
     }
-    return secs.map(s => {
+    const lists = secs.map(s => {
       const n = s.items.filter(done).length;
       return block({
         title: `${s.title} (${n} of ${s.items.length} done)`, icon: spamIcon(s),
         flush: true,
-        body: rows(openFirst(s.items, done).map(i => ({
+        body: capped(rows(openFirst(s.items, done).map(i => ({
           icon: done(i) ? 'check_circle' : 'radio_button_unchecked', done: done(i),
           wrap: true,
           title: ownerWords(i.title) || ownerWords(i.why) || 'A step to keep spam out', meta: [ownerWords(i.why), ownerWords(i.note), OWNER_WHO].filter(Boolean).join(' '),
           side: pill(label(i), kindOf(i))
-        })))
+        }))), s.items.length, 2)
       });
-    }).join('');
+    });
+    return capped(lists.join(''), lists.length, 1, '', '', 'lists');
   }, { what: 'your spam checklist', icon: 'shield' })}`;
 }

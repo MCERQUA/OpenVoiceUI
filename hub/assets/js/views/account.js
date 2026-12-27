@@ -8,6 +8,8 @@ import { pageHead, block, rows, pill, btn, table, note, empty, liveBody,
 import { getTheme } from '../theme.js';
 import { connectorCards, ALL_CONNECTOR_IDS } from '../connector-card.js';
 import { companyShell } from '../company.js';
+import { showPhone } from '../detail-sheet.js';
+import { dayText, zoneWords } from '../dates.js';
 
 const field = (label, value, hint) => `<div style="margin-bottom:16px">
   <label style="display:block;font-size:12.5px;font-weight:650;color:var(--on-surface-variant);
@@ -57,15 +59,37 @@ export async function business() {
     </div>` })}`;
 }
 
-export async function company() {
-  return `${pageHead({ eyebrow: 'Account', title: 'Your company',
-    sub: 'The facts about your company that every quote and takeoff starts from. Add as much as you like; you can change it any time.' })}
-  ${companyShell()}`;
+/* The one "Your business" page: the facts an owner can edit (company.js), then what else is on file. */
+export async function company({ api } = {}) {
+  const head = pageHead({ eyebrow: 'Account', title: 'Your business',
+    sub: 'The facts every quote and takeoff starts from. Add as much as you like; you can change it any time.' });
+  return `${head}
+  ${companyShell()}
+  ${api ? onFile(await api.get('business.profile')) : ''}
+  ${block({ title: 'Appearance', icon: 'contrast', body: `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
+      <div style="font-size:13.5px;color:var(--on-surface-variant)">Light, dark, or the same as your phone.</div>
+      ${themePicker(getTheme())}
+    </div>` })}`;
+}
+
+/* Contact details as they are on file; the agent changes these. Nothing typed on this page is repeated here
+   (services, area and license are in the form above), so no copy can go out of date after a save. */
+function onFile(res) {
+  const contact = block({ title: 'Contact details', icon: 'storefront', flush: true, body: liveBody(res, d => {
+    const have = [['call', 'Phone', d.phone], ['mail', 'Email', d.email], ['home_pin', 'Address', d.address],
+      ['language', 'Website', d.website], ['public', 'Google listing', d.gbp_url]]
+      .filter(x => x[2]);
+    return have.length ? rows(have.map(([ic, title, value]) => ({ icon: ic, title, meta: value, wrap: true })))
+      : empty({ icon: 'storefront', title: 'No contact details yet', note: 'Ask your agent to add them.' });
+  }, { what: 'your contact details' }) });
+  return `${contact}${block({ flush: true, body: rows([{ icon: 'add', title: 'Add a service',
+    meta: 'Tell us and we build the page for it', side: btn({ label: 'Add', small: true, create: 'service' }) }]) })}`;
 }
 
 export async function platforms({ api } = {}) {
   const head = pageHead({ eyebrow: 'Account', title: 'Connected apps',
-    sub: 'Connect the accounts and tools you want synced with your JamBot Hub.' });
+    sub: 'Connect the accounts you want JamBot to work with.' });
   const disclaimer = note('We never publish anywhere without your approval, and you can unlink any channel at any time.');
 
   if (api && api.isLive) {
@@ -75,7 +99,7 @@ export async function platforms({ api } = {}) {
       api.get('course.state').catch(() => ({ ok: false }))
     ]);
 
-    const cardsHtml = `<div class="cc-grid">${connectorCards(ALL_CONNECTOR_IDS, connRes, false)}</div>`;
+    const cardsHtml = `<div class="cc-grid">${connectorCards(ALL_CONNECTOR_IDS, connRes, false, socRes)}</div>`;
 
     const socData = socRes && socRes.ok && socRes.data ? socRes.data : null;
     const socChannels = socData && Array.isArray(socData.accounts) ? socData.accounts : [];
@@ -89,7 +113,7 @@ export async function platforms({ api } = {}) {
             icon: 'share',
             title: ch.name || ch.platform || 'Social channel',
             meta: [ch.platform, ch.handle && ch.handle !== '—' ? ch.handle : null].filter(Boolean).join(' · ') || 'Social channel',
-            side: pill(ch.connected ? 'Active' : 'Linked', ch.connected ? 'ok' : 'info')
+            side: pill(ch.connected ? 'Connected' : ch.status || 'Linked', ch.connected ? 'ok' : 'warn')
           })))
         })
       : '';
@@ -102,13 +126,13 @@ export async function platforms({ api } = {}) {
       : [];
     const m7Block = m7Items.length
       ? block({
-          title: 'Brand Course social profiles (M7)',
+          title: 'Social profiles we set up',
           icon: 'verified',
           flush: true,
           body: rows(m7Items.slice(0, 10).map(it => ({
             icon: 'public',
             title: it.title || it.id,
-            meta: it.proof_url ? it.proof_url : (it.proof_value || 'Tracked in Brand Course'),
+            meta: it.proof_url || (it.status === 'done' ? 'Done' : 'Being set up'),
             side: pill(it.status === 'done' ? 'Verified' : 'In progress', it.status === 'done' ? 'ok' : 'info')
           })))
         })
@@ -175,13 +199,13 @@ export async function team({ api } = {}) {
     const res = await api.get('team.roster');
     return `
     ${pageHead({ eyebrow: 'Account', title: 'Team',
-      sub: 'Everyone on your team in JamDash.' })}
+      sub: 'Everyone on your team.' })}
     ${block({ flush: true, body: liveBody(res, d => d.roster.length
       ? table({
           cols: [
             { label: 'Person', key: 'name', strong: true },
             { label: 'Role', key: 'role' },
-            { label: 'Phone', key: 'phone', mute: true },
+            { label: 'Phone', mute: true, get: r => showPhone(r.phone) },
             { label: 'Status', html: true, get: r => pill(r.status, r.status === 'Active' ? 'ok' : 'neutral') }
           ],
           rows: d.roster
@@ -210,13 +234,13 @@ export async function team({ api } = {}) {
 
 export async function schedule({ api }) {
   const head = pageHead({ eyebrow: 'Account', title: 'Staff scheduling',
-    sub: 'Logged crew hours, active shifts, and time entries across your jobs.' });
+    sub: 'Who worked, on which job, and for how long.' });
   if (!api || !api.isLive) {
     return `
     ${head}
     ${tiles([
       api.unknownMetric('On shift today', { note: 'No shifts scheduled yet' }, { icon: 'badge' }),
-      api.unknownMetric('Hours logged (last 7d)', { note: 'No shifts scheduled yet' }, { icon: 'schedule' }),
+      api.unknownMetric('Hours logged (last 7 days)', { note: 'No shifts scheduled yet' }, { icon: 'schedule' }),
       api.unknownMetric('Payroll this period', { note: 'No payroll rates configured yet' }, { icon: 'payments' })
     ])}
     ${block({ title: 'Crew time entries', icon: 'calendar_view_week', body:
@@ -232,13 +256,13 @@ export async function schedule({ api }) {
   <div data-account-staff-schedule="live">
     ${tiles(d && d.has_data ? [
       api.metric({ value: s.on_today, display: String(s.on_today), state: s.on_today > 0 ? 'ok' : 'info',
-        icon: 'badge', label: 'Logged today', note: d.today }),
+        icon: 'badge', label: 'Logged today', note: dayText(d.today) }),
       api.metric({ value: s.hours_7d, display: `${s.hours_7d}h`, state: 'ok',
-        icon: 'schedule', label: 'Hours logged (last 7d)', note: `${s.hours_total}h across ${s.total_entries} entries` }),
+        icon: 'schedule', label: 'Hours logged (last 7 days)', note: `${s.hours_total}h across ${s.total_entries} entries` }),
       api.unknownMetric('Payroll this period', { note: 'No payroll rates configured yet' }, { icon: 'payments' })
     ] : [
-      api.unknownMetric('On shift today', res.ok ? { note: 'No shifts logged yet' } : res, { icon: 'badge' }),
-      api.unknownMetric('Hours logged (last 7d)', res.ok ? { note: 'No time entries logged yet' } : res, { icon: 'schedule' }),
+      api.unknownMetric('Logged today', res.ok ? { note: 'No shifts logged yet' } : res, { icon: 'badge' }),
+      api.unknownMetric('Hours logged (last 7 days)', res.ok ? { note: 'No time entries logged yet' } : res, { icon: 'schedule' }),
       api.unknownMetric('Payroll this period', { note: 'No payroll rates configured yet' }, { icon: 'payments' })
     ])}
     ${block({ title: 'Crew time entries', icon: 'calendar_view_week', flush: Boolean(d && d.entries.length),
@@ -275,7 +299,7 @@ export async function locations({ api } = {}) {
           }
           const detailRows = [
             { icon: 'storefront', title: d.name || 'Primary business location',
-              meta: [d.address, d.timezone ? `Time zone: ${d.timezone}` : null, d.phone].filter(Boolean).join(' · ') || 'Primary business location',
+              meta: [d.address, d.timezone ? zoneWords(d.timezone) : null, showPhone(d.phone)].filter(Boolean).join(' · ') || 'Primary business location',
               side: pill('Primary', 'ok') }
           ];
           if (d.gbp_url) {
@@ -333,9 +357,9 @@ export async function help() {
         ${btn({ label: 'Send a message', icon: 'sms', href: '#/ask' })}` })}
   `)}
   ${block({ title: 'Common questions', icon: 'help', flush: true, body: rows([
-    { icon: 'help', title: 'How do I approve something?', meta: 'Anything waiting shows on Home under "Your turn"' },
+    { icon: 'help', title: 'How do I approve something?', meta: 'Anything waiting shows on Home under "Needs you"' },
     { icon: 'help', title: 'How do I ask for a new page or campaign?', meta: 'Ask › Requests, or just tell your agent' },
-    { icon: 'help', title: 'Where are my videos and photos?', meta: 'Content › Media library' },
+    { icon: 'help', title: 'Where are my videos and photos?', meta: 'Content › Media' },
     { icon: 'help', title: 'Can I change how often you contact me?', meta: 'Account › How much we do' }
   ]) })}`;
 }

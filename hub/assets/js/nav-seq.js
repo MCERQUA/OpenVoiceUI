@@ -8,3 +8,8 @@ export function makeNavGuard() {
     current: () => seq
   };
 }
+
+/* What the first drawing waits for. On Home: nothing. The tools list, the brand page's switch and the saved menu state
+   are filled into the menu when they come. Other pages (a tool, a takeoff's active job) need them first; each read has
+   a time limit. */
+export const beforeFirstDraw = (path, reads, menuState) => Promise.all(path === 'home' ? [] : [...reads, menuState]);

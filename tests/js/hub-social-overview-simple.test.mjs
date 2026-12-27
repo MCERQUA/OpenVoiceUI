@@ -31,12 +31,12 @@ const full = await social.overview({ api: mkApi({ paused: false }) });
 const simple = await social.overview({ api: mkApi({ paused: false, overview_simple: true }) });
 const off = await social.overview({ api: mkApi({ paused: false, overview_simple: false }) });
 
-for (const w of ['Approval readiness', 'Schedule coverage', 'Publishing cadence', 'Pipeline breakdown'])
+for (const w of ['Posts approved', 'Posts with a date', 'How often you post', 'Posts by stage'])
   rec(`positive: simple view hides "${w}"`, !has(simple, w));
-for (const w of ['Approval readiness', 'Schedule coverage', 'Publishing cadence', 'Pipeline breakdown'])
+for (const w of ['Posts approved', 'Posts with a date', 'How often you post', 'Posts by stage'])
   rec(`negative: default (setting absent) still shows "${w}"`, has(full, w));
-rec('negative: setting explicitly false still shows all four', ['Approval readiness', 'Schedule coverage', 'Publishing cadence', 'Pipeline breakdown'].every(w => has(off, w)));
-for (const w of ['Waiting for approval', 'Scheduled in queue', 'Published posts', 'Connected accounts', 'Posts by platform', 'Recent social activity', 'Calendar &amp; Queue', 'Approvals'])
+rec('negative: setting explicitly false still shows all four', ['Posts approved', 'Posts with a date', 'How often you post', 'Posts by stage'].every(w => has(off, w)));
+for (const w of ['Waiting for approval', 'Scheduled in queue', 'Published posts', 'Connected accounts', 'Posts by platform', 'Recent social activity', 'Post queue', 'Approvals'])
   rec(`simple view keeps "${w}"`, has(simple, w) || has(simple, w.replace('&amp;', '&')));
 
 // adapter: only a real boolean true turns it on

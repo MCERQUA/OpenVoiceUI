@@ -172,8 +172,11 @@ def test_openclaw_still_receives_full_static_prompt(app_client, monkeypatch):
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
-def test_app_js_openrouter_gateway_error_frees_mic_while_openclaw_reconnects():
-    """Verify the real if (data.type === 'error') block in src/app.js via Node."""
+def test_app_js_stream_error_ends_the_turn_and_frees_the_mic_on_every_gateway():
+    """Verify the real if (data.type === 'error') block in src/app.js via Node.
+
+    The server closes the stream right after an error event, whatever the code. The words on the screen stay as they
+    were; the microphone opens on every gateway, unless a piece of the voice still sounds (its end opens it)."""
     src = (ROOT / "src" / "app.js").read_text(encoding="utf-8")
     anchor = "if (data.type === 'error') {"
     start = src.index(anchor)
@@ -193,8 +196,8 @@ def test_app_js_openrouter_gateway_error_frees_mic_while_openclaw_reconnects():
 
     harness = """
 const block = %s;
-function runCase(gatewayId, data) {
-    const calls = { console: [], sys: [], thinkingRemoved: 0, mood: null, status: null, resumed: 0, onListening: 0 };
+function runCase(gatewayId, data, sounds = 0) {      // sounds: how long the voice still sounds (ms)
+    const calls = { console: [], sys: [], thinkingRemoved: 0, mood: null, status: null, resumed: 0, onListening: 0, over: false };
     const window = { _gatewayState: { gateway_id: gatewayId } };
     const ActionConsole = { addEntry: (k, m) => calls.console.push([k, m]) };
     const TranscriptPanel = { removeThinking: () => { calls.thinkingRemoved++; } };
@@ -202,12 +205,15 @@ function runCase(gatewayId, data) {
     const StatusModule = { update: (s, t) => { calls.status = [s, t]; } };
     const ctx = {
         _voiceActive: true,
+        _soundsFor: () => sounds,
         stt: { resume: () => { calls.resumed++; } },
         callbacks: { onListening: () => { calls.onListening++; } },
         addSystemMessage: (m) => calls.sys.push(m),
     };
-    const fn = new Function('data', 'window', 'ActionConsole', 'TranscriptPanel', 'FaceModule', 'StatusModule', block);
-    fn.call(ctx, data, window, ActionConsole, TranscriptPanel, FaceModule, StatusModule);
+    const turn = { over: false };
+    const fn = new Function('data', 'window', 'ActionConsole', 'TranscriptPanel', 'FaceModule', 'StatusModule', 'turn', block);
+    fn.call(ctx, data, window, ActionConsole, TranscriptPanel, FaceModule, StatusModule, turn);
+    calls.over = turn.over;
     return calls;
 }
 const out = {
@@ -215,6 +221,7 @@ const out = {
     openrouter_busy: runCase('openrouter', { type: 'error', code: 'busy' }),
     openclaw_gateway: runCase('openclaw', { type: 'error', code: 'gateway' }),
     openclaw_budget: runCase('openclaw', { type: 'error', code: 'budget' }),
+    voice_still_sounds: runCase('openclaw', { type: 'error', code: 'gateway' }, 1200),
 };
 process.stdout.write(JSON.stringify(out));
 """ % json.dumps(block)
@@ -231,12 +238,14 @@ process.stdout.write(JSON.stringify(out));
     assert og["resumed"] == 1
     assert og["onListening"] == 1
 
-    # Negative control: persistent openclaw + gateway error -> reconnect behavior unchanged
+    # Persistent openclaw + gateway error -> the same words as before, and the microphone opens
     cg = res["openclaw_gateway"]
     assert cg["sys"] == ["One moment — reconnecting…"]
     assert cg["status"] == ["thinking", "RECONNECTING..."]
     assert cg["thinkingRemoved"] == 0
-    assert cg["resumed"] == 0
+    assert (cg["resumed"], cg["onListening"], cg["over"]) == (1, 1, True)
+    assert all(r["over"] for r in res.values())
+    assert res["voice_still_sounds"]["resumed"] == 0
 
     # Existing busy/budget behavior preserved
     assert res["openrouter_busy"]["sys"] == ["That model is busy right now — please try again."]

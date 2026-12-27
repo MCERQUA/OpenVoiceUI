@@ -1,8 +1,10 @@
 <!DOCTYPE html>
+<!-- openvoiceui-version: 2026-12-24-phone-pass -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="page-icon" content="grid">
 <title>Design Template Gallery</title>
 <style>
   :root {
@@ -537,6 +539,7 @@
   }
   .toast.show { transform: translateX(-50%) translateY(0); }
   .toast.error { background: var(--danger); }
+  .toast:not(.show) { visibility: hidden; }
 
   .empty {
     text-align: center;
@@ -552,6 +555,29 @@
     color: var(--muted);
   }
   .count { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+
+  /* touch and phone */
+  #btnAdd, .cat-btn, .vote-btn, .btn, .field select, .field input[type=text] { min-height: 44px; }
+  .modal-close { width: 44px; height: 44px; }
+  .field input[type=text], .field select, .field textarea, .field input[type=file] { font-size: 16px; }
+  .field input[type=file] { min-height: 44px; max-width: 100%; color: var(--muted); }
+  .score-badge { top: auto; bottom: 10px; }
+  .thumb-badge, .thumb-new, .score-badge { font-size: 12px; }
+  .card-title, .card-desc { overflow-wrap: anywhere; }
+  .empty .btn { margin-top: 12px; }
+  .ask { position: fixed; inset: 0; z-index: 180; display: none; align-items: center; justify-content: center; padding: 16px; background: rgba(0,0,0,0.8); }
+  .ask.open { display: flex; }
+  .ask .upload-card { max-width: 420px; margin: 0; }
+  .ask p { margin: 0; }
+  @media (max-width: 600px) {
+    .app { padding: 0; }
+    .hdr { padding: 14px; }
+    .hdr-top { flex-wrap: wrap; }
+    .hdr-top h1 { font-size: 20px; }
+    .modal-tools { padding: 8px; }
+    .modal-tools .btn { flex: 1 1 auto; justify-content: center; }
+    .modal-tools > span { display: none; }
+  }
 </style>
 </head>
 <body>
@@ -559,18 +585,16 @@
   <header class="hdr">
     <div class="hdr-top">
       <h1>Design Template Gallery</h1>
-      <button id="btnAdd" type="button">+ Upload Template</button>
+      <button id="btnAdd" type="button">Upload template</button>
     </div>
     <p>
-      Shared global library of professional <code>DESIGN.md</code> templates for Claude Code &amp; Stitch.
-      Drop one into any project to generate pixel-perfect UI matching that brand's design system.
-      Tap any card to preview, view raw markdown, or copy.
+      Looks you can start a website from. Tap one to see it, then choose Build as Website.
     </p>
   </header>
 
   <div class="controls">
     <div class="search">
-      <input id="search" type="search" placeholder="Search brands..." autocomplete="off" />
+      <input id="search" type="search" placeholder="Search styles" aria-label="Search styles" autocomplete="off" />
     </div>
     <div class="cats" id="cats"></div>
   </div>
@@ -589,16 +613,16 @@
         <h2 id="mTitle">—</h2>
         <p id="mDesc">—</p>
       </div>
-      <button class="modal-close" id="mClose" aria-label="Close">×</button>
+      <button class="modal-close" id="mClose" aria-label="Close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
     </div>
     <div class="modal-tools">
       <button class="btn active" id="mViewLight" data-view="light">Light preview</button>
       <button class="btn" id="mViewDark" data-view="dark">Dark preview</button>
-      <button class="btn" id="mViewMd" data-view="md">DESIGN.md</button>
+      <button class="btn" id="mViewMd" data-view="md">Design notes</button>
       <span style="flex:1"></span>
-      <button class="btn danger" id="mDelete" style="display:none">Delete</button>
-      <button class="btn primary" id="mCopy">Copy DESIGN.md</button>
-      <button class="btn primary" id="mBuild" style="background:#2563eb;border-color:#1d4ed8">▶ Build as Website</button>
+      <button class="btn danger" id="mDelete" style="display:none">Remove</button>
+      <button class="btn" id="mCopy">Copy notes</button>
+      <button class="btn primary" id="mBuild">Build as Website</button>
     </div>
     <div class="modal-body" id="mBody">
       <iframe id="mFrame" sandbox="allow-same-origin" title="Design preview"></iframe>
@@ -611,11 +635,11 @@
 <div class="upload-modal" id="uploadModal">
   <div class="upload-card">
     <h2>Upload new template</h2>
-    <p class="sub">Add a new DESIGN.md to the shared global library. Visible to all clients immediately.</p>
+    <p class="sub">Adds a template to the shared library. Everyone who uses the library sees it at once.</p>
 
     <div class="upload-grid">
       <div class="field">
-        <label>Slug (URL-safe, lowercase)</label>
+        <label>Short name for the web address</label>
         <input type="text" id="fSlug" placeholder="e.g. acme-corp" maxlength="60" />
         <div class="hint">Letters, numbers, . _ - only</div>
       </div>
@@ -666,7 +690,18 @@
   </div>
 </div>
 
-<div class="toast" id="toast">Copied</div>
+<div class="ask" id="ask" role="dialog" aria-modal="true" aria-labelledby="askTitle">
+  <div class="upload-card">
+    <h2 id="askTitle">Remove this template?</h2>
+    <p class="sub" id="askText"></p>
+    <div class="upload-actions">
+      <button class="btn" type="button" id="askNo">Keep it</button>
+      <button class="btn danger" type="button" id="askYes">Remove</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status">Copied</div>
 
 <script>
 (() => {
@@ -716,11 +751,25 @@
   let previewLightText = '';
   let previewDarkText = '';
 
+  let toastTimer = null;
   function showToast(msg, error) {
     toast.textContent = msg;
     toast.classList.toggle('error', !!error);
     toast.classList.add('show');
-    setTimeout(() => toast.classList.remove('show'), 2200);
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.remove('show'), error ? 5000 : 2500);
+  }
+  function esc(v) { return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+  function ask(text) {
+    const box = document.getElementById('ask');
+    document.getElementById('askText').textContent = text;
+    box.classList.add('open');
+    return new Promise(resolve => {
+      const done = v => { box.classList.remove('open'); resolve(v); };
+      document.getElementById('askYes').onclick = () => done(true);
+      document.getElementById('askNo').onclick = () => done(false);
+      box.onclick = e => { if (e.target === box) done(false); };
+    });
   }
 
   function authHeaders() {
@@ -745,7 +794,10 @@
       renderCats();
       render();
     } catch (err) {
-      gridEl.innerHTML = `<div class="empty">Failed to load templates: ${err.message}</div>`;
+      console.warn('templates:', err.message);
+      countEl.textContent = '';
+      gridEl.innerHTML = '<div class="empty">The templates could not be loaded.<br><button class="btn" type="button" id="btnRetry">Try again</button></div>';
+      document.getElementById('btnRetry').onclick = () => { gridEl.innerHTML = '<div class="loading">Loading templates...</div>'; refreshTemplates(); };
     }
   }
 
@@ -765,7 +817,7 @@
     countEl.textContent = `${filtered.length} of ${allTemplates.length} templates`;
 
     if (filtered.length === 0) {
-      gridEl.innerHTML = '<div class="empty">No templates match your filters.</div>';
+      gridEl.innerHTML = '<div class="empty">' + (allTemplates.length ? 'Nothing matches. Clear the search or choose All.' : 'There are no templates in the library yet.') + '</div>';
       return;
     }
 
@@ -776,7 +828,7 @@
       card.dataset.slug = tpl.slug;
       const catLabel = categories[tpl.category] || tpl.category;
       const previewHtml = tpl.has_light
-        ? `<iframe loading="lazy" src="${API}/${encodeURIComponent(tpl.slug)}/preview.htm" sandbox="allow-same-origin" title="${tpl.display_name} preview"></iframe>`
+        ? `<iframe loading="lazy" src="${API}/${encodeURIComponent(tpl.slug)}/preview.htm" sandbox="allow-same-origin" title="${esc(tpl.display_name)} preview"></iframe>`
         : `<div class="thumb-empty">No preview</div>`;
       const newBadge = tpl.uploaded_at ? '<div class="thumb-new">New</div>' : '';
       const v = tpl.votes || {up: 0, down: 0, score: 0, mine: 0};
@@ -787,14 +839,14 @@
         <div class="thumb">
           ${previewHtml}
           <div class="thumb-shade"></div>
-          <div class="thumb-badge">${catLabel}</div>
+          <div class="thumb-badge">${esc(catLabel)}</div>
           ${scoreBadge}
           ${newBadge}
         </div>
         <div class="card-body">
-          <h3 class="card-title">${tpl.display_name}</h3>
-          <p class="card-desc">${tpl.description || '—'}</p>
-          <div class="vote-row" data-slug="${tpl.slug}">
+          <h3 class="card-title">${esc(tpl.display_name)}</h3>
+          <p class="card-desc">${esc(tpl.description)}</p>
+          <div class="vote-row" data-slug="${esc(tpl.slug)}">
             <button class="vote-btn ${v.mine === 1 ? 'active-up' : ''}" data-value="1" aria-label="Thumbs up">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10v12M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H7a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11l3.45-6.89a1 1 0 0 1 1 0Z"/></svg>
               <span class="up-count">${v.up}</span>
@@ -959,9 +1011,9 @@
     if (!currentMd) return;
     try {
       await navigator.clipboard.writeText(currentMd);
-      showToast('DESIGN.md copied to clipboard');
+      showToast('Design notes copied');
     } catch (e) {
-      showToast('Copy failed', true);
+      showToast('The notes could not be copied. Open Design notes and select the text.', true);
     }
   });
 
@@ -1019,18 +1071,19 @@
 
   mDelete.addEventListener('click', async () => {
     if (!currentTpl || !isAdmin) return;
-    if (!confirm(`Delete template "${currentTpl.display_name}"? It will be archived server-side.`)) return;
+    const tpl = currentTpl;
+    if (!(await ask(`"${tpl.display_name}" leaves the shared library. The server keeps an archived copy.`))) return;
     try {
-      const r = await fetch(`${API}/${encodeURIComponent(currentTpl.slug)}`, {
+      const r = await fetch(`${API}/${encodeURIComponent(tpl.slug)}`, {
         method: 'DELETE',
         headers: authHeaders(),
       });
       if (!r.ok) throw new Error('HTTP ' + r.status);
-      showToast('Template deleted');
+      showToast('Template removed');
       closeModal();
       refreshTemplates();
     } catch (err) {
-      showToast('Delete failed: ' + err.message, true);
+      showToast('It was not removed. Try again.', true);
     }
   });
 
@@ -1072,11 +1125,11 @@
   btnSave.addEventListener('click', async () => {
     const slug = fSlug.value.trim().toLowerCase();
     if (!/^[a-z0-9][a-z0-9._-]{0,60}$/.test(slug)) {
-      showToast('Slug must be lowercase alphanumeric, . _ -', true);
+      showToast('The short name can use small letters, numbers, dots and dashes.', true);
       return;
     }
     if (!fName.value.trim()) { showToast('Display name required', true); return; }
-    if (!fDesignMd.value.trim()) { showToast('DESIGN.md content required', true); return; }
+    if (!fDesignMd.value.trim()) { showToast('Add the design notes first.', true); return; }
 
     btnSave.disabled = true;
     btnSave.textContent = 'Uploading...';

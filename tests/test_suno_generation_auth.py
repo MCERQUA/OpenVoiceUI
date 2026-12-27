@@ -1,6 +1,6 @@
 """Paid Suno work must sit behind the login gate (2026-10-16).
 
-`/api/suno` is on the app's public-READ prefix list so the UI can poll `status` and load
+`/api/suno` is on the app's public-READ prefix list so the UI can load
 song lists before Clerk initialises. But the endpoint selects its operation with
 `?action=` on GET as well as POST, and the gate only looked at the method, so with login
 REQUIRED an anonymous `GET /api/suno?action=generate&prompt=...` ran a paid generation.
@@ -21,6 +21,8 @@ AGENT_KEY = 'agent-key-suno-auth'
 
 # Every action that submits paid work to the provider (or is otherwise not a plain read).
 PAID_GET_QUERIES = [
+    'action=status',
+    'action=status&job_id=nope',
     'action=generate&prompt=a+song',
     'action=jingle&brand=Acme',
     'action=sfx&prompt=coin+pickup',
@@ -129,7 +131,7 @@ def test_anonymous_post_generation_is_still_refused(app_client, provider, anonym
 
 
 @pytest.mark.parametrize('query', ['', 'action=list', 'action=list_jingles',
-                                   'action=jingle_styles', 'action=status&job_id=nope'])
+                                   'action=jingle_styles'])
 def test_public_reads_still_work_without_login(app_client, provider, anonymous, query):
     r = app_client.get(f'/api/suno?{query}')
     assert r.status_code == 200, (query, r.status_code)

@@ -42,13 +42,28 @@ def test_no_elbow_and_no_hand_jumps_between_two_words(sung):
     assert max(v[1] for v in sung.values()) < 13, {k: round(v[1], 1) for k, v in sung.items() if v[1] >= 13}
 
 
-# [beats a minute, seconds from landing to landing]: a song he counts by every other beat, he stacks by every other beat
-@pytest.mark.parametrize("bpm,every", [(84, 60 / 84), (100, 0.6), (128, 60 / 128), (170, 120 / 170)])
-def test_the_stack_lands_on_the_beat(bpm, every):
-    cues = {**CUES, "bpm": bpm, "beats": [i * 60 / bpm for i in range(1500)]}
-    F = _hands("g:stack", bpm=bpm, cues=cues, fps=60, seconds=16)["fingers"]
+# a movement every 57 frames; the last change, from "listen" to "horns", takes the wrist past the shoulder with the arm folded right up
+TOUR = """pray snap heartOne cap:dance_lock_1 clap horns stop cap:dance_hiphop_1 stack heart shot:proud clap meThumb groove pray horns airHorn listen snap stop hush snap
+airHorn pray meThumb shot:proud stack heartOne hush horns groove clap heart cap:dance_hiphop_2 talk stop listen horns""".split()
+
+
+def test_a_folded_arm_is_not_thrown_about():
+    """straight past the shoulder the line from shoulder to wrist is a few centimetres long and turns right round in a frame or two, and the elbow with it: the
+    wrist goes round in front instead (limbs.js NEAR)"""
+    events = [{"at": 60 + 57 * i, "shot": n[5:]} if n.startswith("shot:") else {"at": 60 + 57 * i, "shot": None, "force": n if n == "groove" or n == "airHorn" or n.startswith("cap:") else "g:" + n}
+              for i, n in enumerate(TOUR)]
+    r = _play(force="groove", bpm=100, contact=True, guard=True, lead=0, seconds=38, start=10, fps=60, energy=0.7, duration=400, events=events)
+    far = {j: max(math.dist(a, b) * 100 for s in SIDES for a, b in zip(r["pos"][s + j][events[-1]["at"]:], r["pos"][s + j][events[-1]["at"] + 1:])) for j in ("ForeArm", "Hand")}
+    assert far["ForeArm"] < 16 and far["Hand"] < 9, far
+
+
+def _landings(bpm, every, shift=0.0):
+    """when a hand that was out beside the pile is on it again (s), with a cue sheet whose beats lie `shift` seconds late. The sheet is as long as the song,
+    or it would be taken for another recording's and dropped"""
+    cues = {**CUES, "bpm": bpm, "duration": 400, "beats": [i * 60 / bpm + shift for i in range(1500)]}
+    F = _hands("g:stack", bpm=bpm, cues=cues, duration=400, fps=60, seconds=16)["fingers"]
     side = [math.hypot(*(_j(f, SIDES[0], "Middle", 1)[i] - _j(f, SIDES[1], "Middle", 1)[i] for i in (0, 2))) for f in F]      # how far beside each other the two are (cm)
-    land = []      # a hand that was out beside the pile is on it again
+    land = []
     out = False
     for f, d in zip(F, side):
         u = (f["t"] - 0.6) % 2.2
@@ -57,7 +72,27 @@ def test_the_stack_lands_on_the_beat(bpm, every):
         elif out and d < 3.5:
             out = False
             if every * 0.5 < u < 1.7:      # (the first landing is the word's own)
-                land.append(f["t"] / every)
+                land.append(f["t"])
     assert len(land) >= 5, land
-    off = [(x - round(x)) * every for x in land]
+    return land
+
+
+def _off(land, every, shift=0.0):
+    """s between each landing and the nearest beat of a grid that lies `shift` late"""
+    return [(t - shift) - round((t - shift) / every) * every for t in land]
+
+
+# [beats a minute, seconds from landing to landing]: a song he counts by every other beat, he stacks by every other beat
+@pytest.mark.parametrize("bpm,every", [(84, 60 / 84), (100, 0.6), (128, 60 / 128), (170, 120 / 170)])
+def test_the_stack_lands_on_the_beat(bpm, every):
+    off = _off(_landings(bpm, every), every)
     assert max(abs(o) for o in off) < 0.09, [round(o, 3) for o in off]
+
+
+@pytest.mark.parametrize("bpm,every", [(84, 60 / 84), (128, 60 / 128)])
+def test_the_stack_counts_by_the_sheet(bpm, every):
+    """the same song with the sheet's beats a third of a beat late: the pile is built that much later"""
+    shift = every / 3
+    land = _landings(bpm, every, shift)
+    assert max(abs(o) for o in _off(land, every, shift)) < 0.09, [round(o, 3) for o in _off(land, every, shift)]
+    assert max(abs(o) for o in _off(land, every)) > 0.09, "control: it did not move with the sheet"

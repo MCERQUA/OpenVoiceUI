@@ -46,7 +46,7 @@ export const NAV = [
       { id: 'rankings',  label: 'Rankings',            view: 'found.rankings' },
       { id: 'local',     label: 'Google Business',     view: 'found.local' },
       { id: 'ai',        label: 'AI visibility',       view: 'found.ai' },
-      { id: 'backlinks', label: 'Backlinks',           view: 'found.backlinks' },
+      { id: 'backlinks', label: 'Links to your site',  view: 'found.backlinks' },
       { id: 'reports',   label: 'Reports',             view: 'found.reports' }
     ]
   },
@@ -56,7 +56,7 @@ export const NAV = [
       { id: '',         label: 'Overview',        view: 'customers.overview' },
       { id: 'leads',    label: 'Leads',           view: 'customers.leads' },
       { id: 'contacts', label: 'Contacts',        view: 'customers.contacts' },
-      { id: 'pipeline', label: 'Pipeline',        view: 'customers.pipeline' },
+      { id: 'pipeline', label: 'Job stages',      view: 'customers.pipeline' },
       { id: 'jobs',     label: 'Jobs & quotes',   view: 'customers.jobs' }
     ]
   },
@@ -74,23 +74,23 @@ export const NAV = [
     ]
   },
   {
-    id: 'content', label: 'Content', icon: 'auto_awesome', badge: 'approvals', tab: true, group: 'growth',
+    id: 'content', label: 'Content', icon: 'auto_awesome', tab: true, group: 'growth',
     pages: [
       { id: '',          label: 'Feed',       view: 'content.feed' },
       { id: 'overview',  label: 'Overview',   view: 'content.overview' },
-      { id: 'calendar',  label: 'Calendar',   view: 'content.calendar' },
-      { id: 'approvals', label: 'Approvals',  view: 'content.approvals' },
-      { id: 'social',    label: 'Social',     view: 'content.social' },
+      { id: 'calendar',  label: 'Publishing dates', view: 'content.calendar' },
+      { id: 'approvals', label: 'Approvals',        view: 'content.approvals', moved: true },
+      { id: 'social',    label: 'Social',           view: 'content.social', moved: true },
       { id: 'articles',  label: 'Articles',   view: 'content.articles' },
       { id: 'media',     label: 'Media',      view: 'content.media' }
     ]
   },
   {
-    id: 'social', label: 'Social Media', icon: 'share', group: 'growth',
+    id: 'social', label: 'Social Media', icon: 'share', badge: 'approvals', group: 'growth',
     pages: [
       { id: '',          label: 'Overview',         view: 'social.overview' },
       { id: 'accounts',  label: 'Accounts',         view: 'social.accounts' },
-      { id: 'calendar',  label: 'Calendar & Queue', view: 'social.calendar' },
+      { id: 'calendar',  label: 'Post queue',       view: 'social.calendar' },
       { id: 'approvals', label: 'Approvals',        view: 'social.approvals' },
       { id: 'repeating', label: 'Repeating',        view: 'social.repeating' }
     ]
@@ -109,7 +109,7 @@ export const NAV = [
       { id: 'tracking',   label: 'Tracking',      view: 'ads.tracking' },
       { id: 'requests',   label: 'Requests',      view: 'ads.requests' },
       { id: 'updates',    label: 'Updates',       view: 'ads.updates' },
-      { id: 'tests',      label: 'Test board',    view: 'ads.tests' },
+      { id: 'tests',      label: 'Ideas we try',    view: 'ads.tests' },
       { id: 'golive',     label: 'Go live',       view: 'ads.golive' },
       { id: 'facebook',   label: 'Facebook',      view: 'ads.facebook' },
       { id: 'instagram',  label: 'Instagram',  view: 'ads.instagram' }
@@ -119,8 +119,8 @@ export const NAV = [
     id: 'finances', label: 'Finances', icon: 'account_balance', group: 'ops',
     pages: [
       { id: '',          label: 'Overview',          view: 'finances.overview' },
-      { id: 'pnl',       label: 'Revenue & P&L',     view: 'finances.pnl' },
-      { id: 'invoices',  label: 'Invoices',          view: 'finances.invoices' },
+      { id: 'pnl',       label: 'Profit by month',   view: 'finances.pnl' },
+      { id: 'invoices',  label: 'Invoices',          view: 'finances.invoices', moved: true },
       { id: 'expenses',  label: 'Expenses',          view: 'finances.expenses' },
       { id: 'vendors',   label: 'Vendors',           view: 'finances.vendors' },
       { id: 'tax',       label: 'Tax & compliance',  view: 'finances.tax' }
@@ -146,8 +146,8 @@ export const NAV = [
   {
     id: 'schedule', label: 'Calendar', icon: 'calendar_month', group: 'ops',
     pages: [
-      { id: '',             label: 'Schedule',      view: 'schedule.overview' },
-      { id: 'appointments', label: 'Appointments',  view: 'schedule.appointments' }
+      { id: '',             label: 'Jobs and visits', view: 'schedule.overview' },
+      { id: 'appointments', label: 'Online booking', view: 'schedule.appointments' }
     ]
   },
   {
@@ -163,7 +163,7 @@ export const NAV = [
     pages: [
       { id: '',        label: 'Overview',      view: 'website.overview' },
       { id: 'pages',   label: 'Pages',         view: 'website.pages' },
-      { id: 'blog',    label: 'Blog engine',   view: 'website.blog' },
+      { id: 'blog',    label: 'Blog',          view: 'website.blog' },
       { id: 'map',     label: 'Topic map',     view: 'website.map' },
       { id: 'forms',   label: 'Forms',         view: 'website.forms' }
     ]
@@ -172,8 +172,8 @@ export const NAV = [
     id: 'brand', label: 'Brand', icon: 'palette', group: 'growth',
     pages: [
       { id: '',       label: 'Overview',        view: 'brand.overview' },
-      { id: 'logos',  label: 'Logos & assets',  view: 'brand.logos' },
-      { id: 'colors', label: 'Colours & type',  view: 'brand.colors' },
+      { id: 'logos',  label: 'Logos and files',  view: 'brand.logos' },
+      { id: 'colors', label: 'Colors and lettering',  view: 'brand.colors' },
       { id: 'voice',  label: 'Voice',           view: 'brand.voice' },
       { id: 'photos', label: 'Photography',     view: 'brand.photos' },
       { id: 'vision', label: 'Story & direction', view: 'brand.vision' }
@@ -205,8 +205,8 @@ export const NAV = [
   {
     id: 'account', label: 'Account', icon: 'settings', group: 'tools',
     pages: [
-      { id: '',          label: 'Business profile', view: 'account.business' },
-      { id: 'company',   label: 'Your company',     view: 'account.company' },
+      { id: '',          label: 'Your business',    view: 'account.company' },
+      { id: 'company',   label: 'Your business',    view: 'account.company', moved: true },
       { id: 'platforms', label: 'Connected apps',   view: 'account.platforms' },
       { id: 'autonomy',  label: 'How much we do',   view: 'account.autonomy' },
       { id: 'team',      label: 'Staff logins',     view: 'account.team' },
@@ -236,8 +236,17 @@ export function routes() {
    and never dumps hundreds of canvas pages into the left rail. Zero browser storage. */
 const toolLookup = new Map();
 
+/* One thing, one place. A page marked `moved` is not in the menu; its address opens where the thing lives now. */
+export const FORWARD = {
+  'account/company': 'account',              // one "Your business" page
+  'finances/invoices': 'payments/invoices',  // invoices are where you get paid
+  'content/approvals': 'social/approvals',   // the same approval list was in two places
+  'content/social': 'social'                 // social posts live under Social Media
+};
+
 export function resolve(path) {
-  const clean = String(path || '').replace(/^#?\/?/, '').split('?')[0].replace(/\/$/, '');
+  const asked = String(path || '').replace(/^#?\/?/, '').split('?')[0].replace(/\/$/, '');
+  const clean = FORWARD[asked] || asked;
   const all = routes();
   const exact = all.find(r => r.path === clean);
   if (exact) return exact;
@@ -372,4 +381,123 @@ export function registerExtSections(views, { admin = false } = {}) {
     added.push(v);
   }
   return { added, skipped };
+}
+
+/* ---------- what stands in front ----------
+   A page with nothing behind it for THIS business moves to one closed group at the end of the menu and comes back
+   by itself when there is something. Decided only from the company summary the menu already reads. A page is moved
+   only when every count it rests on is a known zero: unknown, unreadable or an older server leaves it in place. */
+/* A page moves only on a zero that is known now: an unread or out-of-date part is unknown, and it stays. */
+const num = (S, name, key) => {
+  const sec = S[name];
+  const v = sec && !sec.stale && (sec.state === 'live' || sec.state === 'empty') ? sec.counts?.[key] : null;
+  return Number.isInteger(v) && v >= 0 ? v : null;
+};
+const nothing = (...v) => v.every(x => x === 0);
+const suppliers = S => num(S, 'customers', 'suppliers') ?? (num(S, 'customers', 'customers') === null ? null : 0);
+/* "empty" for advertising is the server's "no account connected": no rows and never a run. Work that could not be
+   counted, or ads already set up for this business, keeps the page where it is. */
+const noAds = S => S.ads?.state === 'empty' && !S.ads.stale && !S.ads.work?.unknown && !S.ads.work?.settings
+  && !['owner_requests', 'updates_open', 'go_live_steps', 'tests'].some(k => S.ads.work?.[k] > 0);
+const noSite = S => nothing(num(S, 'site', 'sites'), num(S, 'site', 'domains'));
+const stockless = S => nothing(num(S, 'inventory', 'products'), num(S, 'inventory', 'stock_moves'));
+
+/* path -> [name, what it does, how to start, nothing-behind-it test] */
+const LATER = {
+  'customers/contacts': ['Contacts', 'Your customer list.', 'Starts with your first customer.',
+    S => nothing(num(S, 'customers', 'customers'), suppliers(S))],
+  'customers/pipeline': ['Job stages', 'Each job from first call to paid.', 'Starts with your first job.',
+    S => nothing(num(S, 'jobs', 'jobs'))],
+  'customers/jobs': ['Jobs', 'Your jobs and their prices.', 'To start: ask your agent to add a job.',
+    S => nothing(num(S, 'jobs', 'jobs'), num(S, 'money', 'estimates'))],
+  'quotes': ['Quotes', 'Prices you send to customers.', 'To start: ask your agent to write one.',
+    S => nothing(num(S, 'money', 'estimates'))],
+  'finances': ['Money in and out', 'What you earned and spent.', 'Starts with your first payment or expense.',
+    S => nothing(num(S, 'money', 'payments'), num(S, 'money', 'invoices'), num(S, 'money', 'cost_entries'))],
+  'finances/pnl': ['Profit by month', 'What was left after costs.', 'Starts with your first payment or expense.',
+    S => nothing(num(S, 'money', 'payments'), num(S, 'money', 'cost_entries'))],
+  'finances/expenses': ['Expenses', 'What you spent.', 'To start: ask your agent to record a receipt.',
+    S => nothing(num(S, 'money', 'cost_entries'))],
+  'finances/vendors': ['Suppliers', 'Who you buy from.', 'To start: ask your agent to add one.',
+    S => nothing(suppliers(S))],
+  'finances/tax': ['Tax dates', 'What is due and when.', 'To start: ask your agent to add your tax dates.',
+    S => nothing(num(S, 'money', 'tax_filings'), num(S, 'money', 'invoices'), num(S, 'money', 'cost_entries'))],
+  'payments': ['Getting paid', 'What came in and what is still owed.', 'Starts with your first invoice.',
+    S => nothing(num(S, 'money', 'invoices'), num(S, 'money', 'payments'))],
+  'payments/invoices': ['Invoices', 'The bills you send.', 'To start: ask your agent to make one.',
+    S => nothing(num(S, 'money', 'invoices'))],
+  'inventory': ['Materials and stock', 'What you keep on hand.', 'To start: ask your agent to add your materials.', stockless],
+  'inventory/products': ['Materials', 'Your products and materials.', 'To start: ask your agent to add them.', stockless],
+  'inventory/stock': ['Low stock', 'Warns you before you run out.', 'Starts once materials are added.', stockless],
+  'schedule': ['Calendar', 'Jobs and visits by day.', 'Starts with your first booked job.',
+    S => nothing(num(S, 'jobs', 'jobs'), num(S, 'jobs', 'events'))],
+  'team': ['Your team', 'Who works for you.', 'To start: ask your agent to add your crew.',
+    S => nothing(num(S, 'team', 'people'))],
+  'team/chat': ['Team chat', 'Messages from your crew.', 'Starts with the first message.',
+    S => nothing(num(S, 'team', 'messages'))],
+  'account/schedule': ['Staff hours', 'Who worked when.', 'To start: ask your agent to record hours.',
+    S => nothing(num(S, 'team', 'time_entries'))]
+};
+/* Whole sections that rest on one thing. [name, what it does, how to start, test, pages] */
+const LATER_SECTION = {
+  social: ['Social posts', 'Posts for your pages. Nothing goes out without your OK.', 'To start: ask your agent.',
+    // no posts is not nothing: accounts may be connected, and today's summary does not say
+    S => nothing(num(S, 'social', 'posts'), num(S, 'social', 'accounts'))],
+  ads: ['Advertising', 'Google ads and the calls they bring.', 'To start: ask your agent about ads.', noAds],
+  website: ['Website', 'Your pages and contact forms.', 'To start: ask your agent about a website.', noSite]
+};
+/* No system behind these yet: named in the group, never offered as a page to open. */
+export const NOT_YET = {
+  'payments/links': ['Payment links', 'A link a customer can pay from.'],
+  'payments/payouts': ['Payouts', 'Money moved to your bank.'],
+  'schedule/appointments': ['Online booking', 'Customers pick a time themselves.'],
+  'ads/facebook': ['Facebook ads', 'Ads on Facebook.'],
+  'ads/instagram': ['Instagram ads', 'Ads on Instagram.'],
+  'account/billing': ['Your JamBot bill', 'What you pay for JamBot.']
+};
+const pathOf = (s, p) => (p.id ? `${s.id}/${p.id}` : s.id);
+
+/** Set p.later on every page from the company summary (or null: only the not-yet pages move). */
+export function arrange(summary) {
+  const S = summary?.sections || null;
+  for (const s of NAV) {
+    const whole = S && LATER_SECTION[s.id] ? LATER_SECTION[s.id][3](S) : false;
+    for (const p of s.pages) {
+      const path = pathOf(s, p);
+      p.later = Boolean(NOT_YET[path]) || whole || Boolean(S && LATER[path] && LATER[path][3](S));
+    }
+  }
+}
+arrange(null);
+
+/** The pages of a section that stand in the menu. The page being looked at is always shown. */
+export const frontPages = (s, activePath) => s.pages.filter(p => !p.hidden && !p.moved
+  && (!p.later || pathOf(s, p) === activePath));
+
+/** What waits in "More you can use": [{path, name, what, how}] then the not-yet ones ({name, what, soon:true}). */
+export function moreItems() {
+  const out = [];
+  for (const s of NAV) {
+    const whole = LATER_SECTION[s.id];
+    if (whole && s.pages.every(p => p.later || p.moved)) {
+      out.push({ path: s.id, name: whole[0], what: whole[1], how: whole[2] });
+      continue;
+    }
+    for (const p of s.pages) {
+      const path = pathOf(s, p), e = LATER[path];
+      if (p.later && !p.hidden && e && !NOT_YET[path]) out.push({ path, name: e[0], what: e[1], how: e[2] });
+    }
+  }
+  for (const [name, what] of Object.values(NOT_YET)) out.push({ name, what, soon: true });
+  return out;
+}
+
+/** The closed group at the end of the menu. Its words are all fixed above: nothing from a server or a user. */
+export function moreHtml(activePath, open) {
+  const items = moreItems();
+  if (!items.length) return '';
+  const row = it => (it.soon
+    ? `<div class="rail__later"><b>${it.name}</b><span>Not available yet. ${it.what}</span></div>`
+    : `<a class="rail__later" href="#/${it.path}"${it.path === activePath ? ' aria-current="page"' : ''}><b>${it.name}</b><span>${it.what} ${it.how}</span></a>`);
+  return `<details class="rail__more"${open ? ' open' : ''}><summary>More you can use</summary>${items.map(row).join('')}</details>`;
 }

@@ -28,6 +28,24 @@ const checks = {
     assert.match($.html(), /<p data-a="b">hi<\/p>/);
   },
 
+  'domutils, through every package that asks for an older one': () => {
+    const $ = require('cheerio').load('<ul><li class="a">one<b>x</b></li><li>two</li></ul><p></p>');
+    assert.strictEqual($('li').first().children().length, 1); // isTag, through cheerio-select
+    assert.strictEqual($('li:has(b)').text(), 'onex');
+    assert.strictEqual($('li:contains("two")').prev().attr('class'), 'a');
+    assert.strictEqual($('p:empty').length, 1);
+    assert.strictEqual($('li:last-child').index(), 1);
+
+    // css-select 4 and htmlparser2 6: the error page of html-webpack-plugin.
+    const PrettyError = require(require.resolve('pretty-error', {paths: [require.resolve('html-webpack-plugin')]}));
+    const page = new PrettyError().withoutColors().render(new Error('broken page'));
+    assert.match(page, /broken page/);
+
+    const deep = require('domutils');
+    assert.strictEqual(typeof deep.isTag, 'function');
+    assert.strictEqual(typeof deep.hasChildren, 'function');
+  },
+
   'serialize-javascript, through css-minimizer-webpack-plugin': () => {
     const from = path.dirname(require.resolve('css-minimizer-webpack-plugin'));
     const serialize = require(require.resolve('serialize-javascript', {paths: [from]}));

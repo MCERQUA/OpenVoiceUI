@@ -10,7 +10,7 @@ import json
 import re
 from datetime import datetime, timedelta, timezone
 
-from services.biz import hub
+from services.biz import hub, support_tickets
 
 SNAPSHOTS = ('leads', 'seo', 'site', 'ads', 'crm', 'course')
 # Two missed half-hour updates. Keep the figure visible and date it.
@@ -79,6 +79,10 @@ def _section(name, reason, counts, verdict='ok', **extra):
 
 
 def _plan(payload):
+    if payload['next'] is None:          # the course answered that this business has none yet
+        _require(payload['counts'] == {})
+        return hub.section('course', state='empty', verdict='unknown', reason='No course is set up for this business',
+                           counts={}, source='snapshot')
     counts = _counts(payload, 'awaiting_client')
     plan = payload['next']
     _require(isinstance(plan, dict) and set(plan) == {'progress', 'client_actions', 'recent_events'})
@@ -221,42 +225,39 @@ def _by_state(conn, name, collection, field, waiting, label):
     total, last = hub._live(conn, collection)
     where, args = hub._in(field, waiting)
     pending = hub._count_where(conn, collection, where, args)
-    counts = {'posts': total, 'awaiting_approval': pending}
-    if name == 'support':
-        closed = hub._count_where(conn, collection, "json_extract(data, '$.status') IN ('closed','resolved','done')")
-        urgent = hub._count_where(conn, collection, f"({where}) AND json_extract(data,'$.priority') IN "
-                                  "('urgent','critical','high')", args)
-        counts = {'total': total, 'open': pending, 'closed': closed, 'urgent': urgent}
-    why = f'{pending} {label}'
-    verdict = 'warn' if pending else 'ok'
-    if name == 'support' and counts['closed'] + pending != total:
-        why = f'{pending} open, other tickets need a status check'
-        verdict = 'warn'
-    return hub.section(name, state='live' if total else 'empty', verdict=verdict if total else 'unknown',
-                       source='business', counts=counts, last_activity=last, reason=why if total else 'No records yet')
+    return hub.section(name, state='live' if total else 'empty',
+                       verdict=('warn' if pending else 'ok') if total else 'unknown',
+                       source='business', counts={'posts': total, 'awaiting_approval': pending},
+                       last_activity=last, reason=f'{pending} {label}' if total else 'No records yet')
 
 
-def _money_review(conn, section):
-    # There is no authoritative balance field in a partial invoice. A recorded
-    # payment linked to a still-open invoice also makes its face value unsafe.
-    review = conn.execute("""
-        SELECT COUNT(*) FROM records AS i
-        WHERE i.collection='invoice' AND i.archived_at IS NULL AND (
-            COALESCE(json_extract(i.data, '$.status'), '') NOT IN ('draft','sent','overdue','paid','void')
-            OR (json_extract(i.data, '$.status') IN ('sent','overdue') AND (
-                COALESCE(json_type(i.data, '$.amount'), '') NOT IN ('integer','real')
-                OR json_extract(i.data, '$.amount') < 0
-                OR (i.tenant, i.id) IN (
-                    SELECT p.tenant, json_extract(p.data, '$.invoice_id')
-                    FROM records AS p WHERE p.collection='payment' AND p.archived_at IS NULL
-                )
-            )))
-    """).fetchone()[0]
-    section['counts']['invoices_review'] = review
-    if review:
-        section['counts'].update(invoices_unpaid_value=None, invoices_overdue_value=None)
-        section.update(verdict='bad' if section['verdict'] == 'bad' else 'warn',
-                       reason=f'Check the balance on {review} invoice{"s" if review != 1 else ""}')
+def _support(store):
+    """Home counts the same tickets the Support page lists: the same file, read by the same reader. A file that
+    is missing or cannot be read is "not known", never zero."""
+    status, payload, _ = support_tickets.read_support_tickets(store)
+    if status == 'missing':
+        return hub.section('support', state='not_built', verdict='unknown', source='business',
+                           reason='No support ticket list has been published yet')
+    if status != 'ok':
+        return hub.section('support', state='unreachable', verdict='unknown', source='business',
+                           reason='Support tickets could not be checked')
+    counts = payload['counts']
+    total, pending = counts['total'], counts['open']
+    return hub.section('support', state='live' if total else 'empty',
+                       verdict=('warn' if pending else 'ok') if total else 'unknown', source='business',
+                       counts=dict(counts), last_activity=_clock_or_none(payload.get('as_of')),
+                       reason=f'{pending} open tickets' if total else 'No support tickets yet')
+
+
+def _clock_or_none(value):
+    dt = hub._parse_ts(value) if value else None
+    return dt.astimezone(timezone.utc).strftime(CLOCK) if dt else None
+
+
+# Counts the menu needs: a page backed by one of these stands in front only when it holds something.
+_MENU_COUNTS = (('money', 'cost_entries', 'cost_entry'), ('money', 'tax_filings', 'tax_filing'),
+                ('jobs', 'events', 'event'), ('team', 'messages', 'team_message'),
+                ('team', 'time_entries', 'time_entry'))
 
 
 def populate(conn, store, sections, now, *, sandbox=None):
@@ -266,10 +267,10 @@ def populate(conn, store, sections, now, *, sandbox=None):
         count = customers['counts']['customers'] - suppliers
         customers['counts'].update(customers=count, suppliers=suppliers)
         customers['reason'] = f'{count} customer records, excluding {suppliers} supplier or vendor records'
-    _money_review(conn, sections['money'])
+    for name, field, collection in _MENU_COUNTS:
+        sections[name]['counts'][field] = hub._live(conn, collection)[0]
     sections['social'] = _by_state(conn, 'social', 'soc_post', 'state', ('awaiting_approval',), 'awaiting approval')
-    sections['support'] = _by_state(conn, 'support', 'c_support_ticket', 'status',
-                                    ('open', 'in_progress', 'pending', 'waiting'), 'open tickets')
+    sections['support'] = _support(store)
     for s in sections.values():
         s.update(as_of=s['last_activity'], stale=False)
     for name in SNAPSHOTS:
@@ -281,6 +282,8 @@ def plan_source(store, now, *, sandbox=None):
     from services.biz import feed
     with store._read() as conn:
         plan = snapshot(conn, store.tenant, 'course', now, sandbox=sandbox)
+    if plan['state'] == 'empty':
+        return feed._source('empty', plan['reason'], as_of=plan['as_of'], stale=plan['stale'])
     if not plan.get('next'):
         return feed._source('sandbox' if sandbox else 'unreachable', plan['reason'])
     cards = []

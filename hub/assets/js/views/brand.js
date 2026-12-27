@@ -22,8 +22,7 @@ function emptyKitCard(b) {
     body: empty({
       icon: 'folder_open',
       title: 'Nothing uploaded yet',
-      note: (b && b.empty_message) ||
-        'Add logos, brand colours, or guidelines to your uploads folder to build your brand kit.'
+      note: 'Send your agent your logo and colors and they show here.'
     })
   });
 }
@@ -47,8 +46,8 @@ export async function overview({ api }) {
   const res = await api.get('brand.kit');
   return `
   ${pageHead({ eyebrow: 'Brand', title: 'Your brand',
-    sub: 'Everything that makes you look and sound like you — in one place, so every post, page and advert matches.',
-    actions: [{ label: 'Upload an asset', kind: 'primary', icon: 'upload', href: '#/ask' }] })}
+    sub: 'Everything that makes you look and sound like you — in one place, so every post, page and ad matches.',
+    actions: [{ label: 'Send a file', kind: 'primary', icon: 'upload', href: '#/ask' }] })}
   ${liveBody(res, b => {
     if (b && b.empty) return emptyKitCard(b);
     const colorsList = b.colors || b.palette || [];
@@ -59,7 +58,7 @@ export async function overview({ api }) {
     const progressLabel = pct >= 100 ? 'Your brand kit is complete'
       : pct > 0 ? 'Your kit is taking shape' : 'Nothing uploaded yet';
     return `
-    ${block({ title: 'Brand completeness', icon: 'health_and_safety', body: `
+    ${block({ title: 'What we have so far', icon: 'health_and_safety', body: `
       ${progress(pct, progressLabel, `${pct}% complete`)}
       <div class="grid grid--3" style="margin-top:18px">
         ${(b.checklist || []).map(c => `<div class="row" style="padding:12px;border:0;
@@ -70,10 +69,10 @@ export async function overview({ api }) {
           <div class="row__meta">${esc(c.note)}</div></div></div>`).join('')}
       </div>` })}
     ${grid(`
-      ${block({ title: 'Your colours', icon: 'palette', action: { label: 'All', href: '#/brand/colors' },
+      ${block({ title: 'Your colors', icon: 'palette', action: { label: 'All', href: '#/brand/colors' },
         body: colorsList.length
           ? `<div class="swatches">${colorsList.slice(0, 6).map(swatch).join('')}</div>`
-          : empty({ icon: 'palette', title: 'No colours defined yet', note: 'Add colors to brand-kit.json or palette.json in uploads/.' }) })}
+          : empty({ icon: 'palette', title: 'No colors defined yet', note: 'Send your agent your colors and they show here.' }) })}
       ${block({ title: 'Your logos', icon: 'diamond', action: { label: 'All', href: '#/brand/logos' },
         flush: true, body: logosList.length
           ? rows(logosList.slice(0, 4).map(l => ({
@@ -94,7 +93,7 @@ export async function overview({ api }) {
               side: safeDownloadBtn(d.url, 'Open', 'open_in_new')
             })))
           : empty({ icon: 'folder', title: 'No brand documents yet' }) })}
-      ${block({ title: 'Other assets', icon: 'perm_media', action: { label: 'All', href: '#/brand/logos' },
+      ${block({ title: 'Other files', icon: 'perm_media', action: { label: 'All', href: '#/brand/logos' },
         flush: true, body: otherList.length
           ? rows(otherList.slice(0, 4).map(o => ({
               icon: o.kind === 'image' ? 'image' : o.kind === 'video' ? 'movie' : 'draft',
@@ -102,7 +101,7 @@ export async function overview({ api }) {
               meta: [o.kind, o.size_label].filter(Boolean).join(' · '),
               side: safeDownloadBtn(o.url, 'Open', 'open_in_new')
             })))
-          : empty({ icon: 'perm_media', title: 'No other assets yet' }) })}
+          : empty({ icon: 'perm_media', title: 'No other files yet' }) })}
     `)}`;
   }, { what: 'your brand kit', icon: 'palette' })}`;
 }
@@ -110,7 +109,7 @@ export async function overview({ api }) {
 export async function logos({ api }) {
   const res = await api.get('brand.kit');
   return `
-  ${pageHead({ eyebrow: 'Brand', title: 'Logos & assets',
+  ${pageHead({ eyebrow: 'Brand', title: 'Logos and files',
     sub: 'Download-ready in every format you will be asked for.',
     actions: [{ label: 'Upload', kind: 'primary', icon: 'upload', href: '#/ask' }] })}
   ${filterbar([
@@ -143,14 +142,14 @@ export async function logos({ api }) {
         : empty({ icon: 'folder', title: 'No documents uploaded yet' }) })}
     </div>
     <div data-brand-asset-sec="other">
-      ${block({ title: 'Other assets', icon: 'perm_media', flush: true, body: (data?.other || []).length
+      ${block({ title: 'Other files', icon: 'perm_media', flush: true, body: (data?.other || []).length
         ? rows((data.other || []).map(o => ({
             icon: o.kind === 'image' ? 'image' : o.kind === 'video' ? 'movie' : 'draft',
             title: o.name,
             meta: [o.kind, o.size_label].filter(Boolean).join(' · '),
             side: safeDownloadBtn(o.url, 'Open', 'open_in_new')
           })))
-        : empty({ icon: 'perm_media', title: 'No other assets yet' }) })}
+        : empty({ icon: 'perm_media', title: 'No other files yet' }) })}
     </div>`;
   }, { what: 'your logos and documents', icon: 'diamond' })}`;
 }
@@ -158,8 +157,8 @@ export async function logos({ api }) {
 export async function colors({ api }) {
   const res = await api.get('brand.kit');
   return `
-  ${pageHead({ eyebrow: 'Brand', title: 'Colours & type',
-    sub: 'Tap any colour to copy it. Hand these to anyone printing or building something for you.' })}
+  ${pageHead({ eyebrow: 'Brand', title: 'Colors and lettering',
+    sub: 'Tap any color to copy it. Hand these to anyone printing or building something for you.' })}
   ${liveBody(res, b => {
     if (b && b.empty) return emptyKitCard(b);
     const palette = b.colors || b.palette || [];
@@ -168,18 +167,18 @@ export async function colors({ api }) {
     ${block({ title: 'Your palette', icon: 'palette',
       body: palette.length
         ? `<div class="swatches">${palette.map(copySwatch).join('')}</div>`
-        : empty({ icon: 'palette', title: 'No colours defined yet', note: 'Add colors to brand-kit.json or palette.json in uploads/.' }) })}
-    ${block({ title: 'Your typefaces', icon: 'match_case', body: fonts.length
+        : empty({ icon: 'palette', title: 'No colors defined yet', note: 'Send your agent your colors and they show here.' }) })}
+    ${block({ title: 'Your lettering', icon: 'match_case', body: fonts.length
       ? fonts.map(f => `<div style="margin-bottom:22px">
           <div style="font-size:12px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;
             color:var(--outline);margin-bottom:7px">${esc(f.role)}</div>
           <div style="font-family:${esc(f.stack)};font-size:30px;font-weight:${f.weight};
-            color:var(--primary);line-height:1.25">${esc(f.specimen)}</div>
+            color:var(--primary);line-height:1.25">${esc(f.specimen || f.name)}</div>
           <div style="font-family:${esc(f.stack)};font-size:14px;color:var(--on-surface-variant);
-            margin-top:6px">${esc(f.name)} · ${esc(f.note)}</div>
+            margin-top:6px">${esc([f.specimen && f.name, f.note].filter(Boolean).join(' · '))}</div>
         </div>`).join('')
-      : empty({ icon: 'match_case', title: 'No typefaces defined yet' }) })}`;
-  }, { what: 'your colours and typefaces', icon: 'palette' })}`;
+      : empty({ icon: 'match_case', title: 'No lettering chosen yet' }) })}`;
+  }, { what: 'your colors and lettering', icon: 'palette' })}`;
 }
 
 export async function voice({ api }) {
@@ -192,7 +191,7 @@ export async function voice({ api }) {
     const hasVoice = (v.traits && v.traits.length) || v.like || v.avoid || (v.messaging && v.messaging.length);
     if (!hasVoice) {
       return empty({ icon: 'record_voice_over', title: 'Nothing uploaded yet',
-        note: 'Add a voice section to brand-kit.json in uploads/ to define your brand tone.' });
+        note: 'Tell your agent how you want to sound and it shows here.' });
     }
     return `
     ${block({ title: 'How you sound', icon: 'record_voice_over', body: `
@@ -238,7 +237,7 @@ export async function photos({ api }) {
     if (!list.length) {
       return block({ title: 'Your photos', icon: 'photo_library',
         body: empty({ icon: 'photo_library', title: 'Nothing uploaded yet',
-          note: 'Upload job photos to see them organised here.' }) });
+          note: 'Upload job photos to see them organized here.' }) });
     }
     return block({ title: 'Your photos', icon: 'photo_library', body:
       `<div class="media">${list.map(mediaCard).join('')}</div>` });

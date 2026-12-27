@@ -768,7 +768,8 @@ class TestLogin:
         app, _ = create_app(config_override={"TESTING": True})
         app.register_blueprint(music_mod.music_bp)
         client = app.test_client()
-        assert client.get("/api/music?action=status").status_code == 200
+        assert client.get("/api/music?action=list").status_code == 200    # the shared songs stay open
+        assert client.get("/api/music?action=status").status_code == 401
         assert client.get("/api/music/manage").status_code == 401
         assert client.get("/api/music/manage/").status_code in (401, 404)
 

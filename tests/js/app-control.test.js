@@ -23,7 +23,7 @@ const { runAppControl } = load('src/core/appControl.js', ['runAppControl']);
 const { PushChannel } = load('src/core/pushChannel.js', ['PushChannel']);
 
 function world({ pages = {}, syncAdds = {}, opens = true, song = { ok: true, title: 'A Song' } } = {}) {
-    const w = { log: [], src: '' };
+    const w = { log: [], src: '', touched: true };
     w.d = {
         canvas: {
             isVisible: false,
@@ -31,6 +31,8 @@ function world({ pages = {}, syncAdds = {}, opens = true, song = { ok: true, tit
             hide() { this.isVisible = false; },
         },
         canvasSrc: () => w.src,
+        openUrl: (url) => { w.log.push(`url ${url}`); w.src = url; w.d.canvas.isVisible = opens; },
+        touched: () => w.touched,
         menu: {
             loadManifest: async () => { w.log.push('load'); },
             manifest: { pages },
@@ -45,6 +47,8 @@ function world({ pages = {}, syncAdds = {}, opens = true, song = { ok: true, tit
             expandPanel() { this.panelState = 'full'; },
         },
         syncPages: async () => { w.log.push('sync'); Object.assign(pages, syncAdds); },
+        inCall: () => !!w.call,
+        reload: () => { w.log.push('reload'); },
     };
     return w;
 }
@@ -118,6 +122,43 @@ test('nothing outside the list runs', async () => {
     assert.deepStrictEqual(w.log, []);
 });
 
+const V = 'https://www.youtube.com/embed/aB3_-xYz012';
+
+test('a YouTube video opens, and is said to be open only when it is', async () => {
+    for (const tail of ['', '?autoplay=1', '?autoplay=1&mute=1']) {
+        const w = world();
+        assert.deepStrictEqual(plain(await runAppControl(`[CANVAS_URL:${V}${tail}]`, w.d)), { ok: true, note: 'the video is open', why: '' });
+        assert.deepStrictEqual(w.log, [`url ${V}${tail}`]);
+    }
+    assert.strictEqual((await runAppControl(`[CANVAS_URL:${V}]`, world({ opens: false }).d)).why, 'the video did not open');
+    const w = world();
+    w.d.openUrl = () => { w.d.canvas.isVisible = true; };                             // the app refused the address
+    assert.strictEqual((await runAppControl(`[CANVAS_URL:${V}]`, w.d)).ok, false);
+});
+
+test('on a screen nobody has touched, a video with sound is told as one that may wait', async () => {
+    const w = world();
+    w.touched = false;
+    assert.match((await runAppControl(`[CANVAS_URL:${V}?autoplay=1]`, w.d)).note, /may wait for a tap/);
+    for (const tail of ['', '?autoplay=1&mute=1']) assert.strictEqual((await runAppControl(`[CANVAS_URL:${V}${tail}]`, w.d)).note, 'the video is open');
+});
+
+test('no other address, no other form, nothing beside it', async () => {
+    const bad = [
+        'http://www.youtube.com/embed/aB3_-xYz012', 'https://youtube.com/embed/aB3_-xYz012', 'https://www.youtube.com/watch?v=aB3_-xYz012',
+        'https://www.youtube.com.evil.example/embed/aB3_-xYz012', 'https://evil.example/https://www.youtube.com/embed/aB3_-xYz012',
+        'https://user@www.youtube.com/embed/aB3_-xYz012', 'https://www.youtube.com:444/embed/aB3_-xYz012', 'https://www.youtube.com/embed/aB3_-xYz01',
+        'https://www.youtube.com/embed/aB3_-xYz0123', 'https://www.youtube.com/embed/../redirect', V + '/', V + '#x', V + '?autoplay=0', V + '?mute=1',
+        V + '?autoplay=1&mute=1&list=x', V + '?autoplay=1&loop=1', V + ' ', ' ' + V, V + '\n', V.toUpperCase(), 'javascript:alert(1)', '/pages/desktop.html', '',
+    ].map((u) => `[CANVAS_URL:${u}]`);
+    const tag = `[CANVAS_URL:${V}]`;
+    for (const t of [...bad, '[CANVAS_URL]', tag + tag, tag + '[CANVAS_CLOSE]', '[CANVAS_MENU]' + tag, ' ' + tag, tag + '\n', 'look: ' + tag, tag.toLowerCase()]) {
+        const w = world();
+        assert.strictEqual((await runAppControl(t, w.d)).ok, false, JSON.stringify(t));
+        assert.ok(!w.log.some((l) => l.startsWith('url')), 'opened: ' + JSON.stringify(t));
+    }
+});
+
 test('the socket carries the frame in and the answer out, and a stale frame is known as stale', () => {
     let now = 1000000;
     const got = [];
@@ -165,7 +206,7 @@ function player(answer, playError) {
     return vm.runInContext(`({ _playId: 0, volume: 1, trackHistory: [], panelState: 'full', _clearExternalEmbed() {},
         _syncPlayButtons() {}, button: { classList: cls }, panel: { classList: cls }, trackName: {}, audio: a,
         ${['_backToOwnList() {', '_remember() {', '_tell(line, failed = true) {', '_showStopped() {',
-            '_notStarted(song, error) {',
+            '_notStarted(song, error) {', 'async _askSignedIn(url, wanted = () => true) {',
             '_stillMaking(name) {', 'async play(trackName) {'].map(slice).join(', ')} })`, Object.assign(ctx, {
         cls, a: { pause() {}, play: async () => { if (playError) throw Object.assign(new Error('no'), { name: playError }); } },
     }));
@@ -179,12 +220,80 @@ test('play() reports the song, a missing song, and a browser that wants a tap fi
     assert.strictEqual((await player(song, 'AbortError').play()).ok, false);
 });
 
+test('closing the canvas ends a video, and leaves every other page where it is', () => {
+    for (const [src, after] of [[V, 'about:blank'], [`${V}?autoplay=1`, 'about:blank'], ['https://x/pages/plan.html?t=1', 'https://x/pages/plan.html?t=1'],
+        ['https://site.example/', 'https://site.example/']]) {
+        const el = { classList: { remove() {} } };
+        const ctx = { console: { log() {} }, document: { body: el, getElementById: () => el } };
+        vm.createContext(ctx);
+        const at = APP.indexOf('hide() {', APP.indexOf('window.CanvasControl = {'));
+        const c = vm.runInContext(`({ ${slice(APP.slice(at, at + 160))} })`, ctx);
+        Object.assign(c, { container: { style: {} }, iframe: { src }, isVisible: true });
+        c.hide();
+        assert.deepStrictEqual([c.isVisible, c.iframe.src], [false, after]);
+    }
+});
+
+test('the window reloads when it is asked alone and nothing is running', async () => {
+    const w = world();
+    const r = await runAppControl('[RELOAD]', w.d);
+    assert.strictEqual(r.ok, true);
+    assert.match(r.note, /reloads now/);
+    assert.deepStrictEqual(w.log, ['reload']);
+});
+
+test('never into a call, a song or a video, and never beside another tag', async () => {
+    const no = async (text, change) => {
+        const w = world();
+        change?.(w);
+        const r = await runAppControl(text, w.d);
+        assert.strictEqual(r.ok, false, text);
+        assert.ok(!w.log.includes('reload'), `reloaded all the same: ${text}`);
+        return r.why;
+    };
+    assert.match(await no('[RELOAD]', (w) => { w.call = true; }), /call/);
+    assert.match(await no('[RELOAD]', (w) => { w.d.music.isPlaying = true; }), /music/);
+    assert.match(await no('[RELOAD]', (w) => { w.src = 'https://www.youtube.com/embed/aaaaaaaaaaa?autoplay=1'; w.d.canvas.isVisible = true; }), /video/);
+    for (const host of ['www.youtube-nocookie.com', 'youtube.com']) {
+        assert.match(await no('[RELOAD]', (w) => { w.src = `https://${host}/embed/aaaaaaaaaaa`; w.d.canvas.isVisible = true; }), /video/);
+    }
+    assert.match(await no('[MUSIC_STOP][RELOAD]'), /alone/);
+    assert.match(await no('[RELOAD:now]'), /alone/);
+    assert.match(await no('[RELOAD][RELOAD]'), /alone/);
+    const w = world();                                    // a video that was closed again does not hold it up
+    w.src = 'https://www.youtube.com/embed/aaaaaaaaaaa';
+    assert.strictEqual((await runAppControl('[RELOAD]', w.d)).ok, true);
+});
+
+test('app.js sends the answer first and reloads after it, only when it was asked', () => {
+    const handler = slice('async _handleAppControl(data) {');
+    const ack = handler.indexOf('_pushChannel?.ack(data.id, result)');
+    const go = handler.indexOf('if (reload) setTimeout(() => window.location.reload()');
+    assert.ok(ack > 0 && go > ack);
+    assert.strictEqual(handler.split('location.reload').length, 2);
+    const line = handler.split('\n').find((l) => l.trim().startsWith('inCall: '));
+    const busy = (ModeManager, PTTButton) => new Function('window', `return ({ ${line} }).inCall()`)({ ModeManager, PTTButton });
+    const mm = (over, call = false) => ({ inCall: () => call, clawdbotMode: { stt: { isListening: false }, _startingSession: false, ...over } });
+    assert.strictEqual(busy(undefined), false);
+    assert.strictEqual(busy({ inCall: () => false }, { _holding: false, _standalone: null }), false);
+    assert.strictEqual(busy({ inCall: () => false }, { _holding: true, _standalone: null }), true);     // somebody holds the talk button
+    assert.strictEqual(busy({ inCall: () => false }, { _holding: false, _standalone: {} }), true);      // and its last words are still on their way
+    assert.strictEqual(busy({ inCall: () => false }), false);                     // no voice mode built yet
+    assert.strictEqual(busy(mm({})), false);
+    assert.strictEqual(busy(mm({}, true)), true);
+    assert.strictEqual(busy(mm({ stt: { isListening: true } })), true);           // listen mode is no call, a reload would end it
+    assert.strictEqual(busy(mm({ _startingSession: true })), true);
+});
+
 test('app.js hands the frame to appControl once, never a stale one, and answers', () => {
     const at = APP.indexOf("case 'app_control':");
     const body = APP.slice(at, APP.indexOf('break;', at));
     assert.match(body, /isNewProactivePush\(data\.id\)/);
     assert.match(body, /!window\._pushChannel\?\.isLate\(data\.ts\)/);
-    assert.match(slice('async _handleAppControl(data) {'), /_pushChannel\?\.ack\(data\.id, result\)/);
+    const handler = slice('async _handleAppControl(data) {');
+    assert.match(handler, /_pushChannel\?\.ack\(data\.id, result\)/);
+    assert.match(handler, /openUrl: \(url\) => openCanvasUrlTag\(/, 'the one handler for outside addresses');
+    assert.match(handler, /touched: \(\) => navigator\.userActivation\?\.hasBeenActive === true/);
 });
 
 (async () => {

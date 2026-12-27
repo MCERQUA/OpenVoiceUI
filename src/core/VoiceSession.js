@@ -44,6 +44,7 @@ import { DeepgramStreamingSTT } from '../providers/DeepgramStreamingSTT.js';
 import { TTSPlayer } from '../providers/TTSPlayer.js';
 import { faceManager } from '../face/BaseFace.js';
 import { emotionEngine } from './EmotionEngine.js';
+import { CHARACTER_TAGS, runCharacterTags } from './characterMoves.js';
 
 /**
  * Create the STT instance based on the server profile setting.
@@ -436,6 +437,7 @@ export class VoiceSession {
             .replace(/\[CANVAS:[^\]]*\]/gi, '')
             .replace(/\[MUSIC_PLAY(?::[^\]]*)?\]/gi, '')
             .replace(/\[MUSIC_STOP\]/gi, '')
+            .replace(CHARACTER_TAGS, '')
             .replace(/\[MUSIC_NEXT\]/gi, '')
             .replace(/\[MUSIC_(?:MINIMIZE|EXPAND)\]/gi, '')
             .replace(/\[SESSION_RESET\]/gi, '')
@@ -467,6 +469,8 @@ export class VoiceSession {
             seen.add('CANVAS_PAGE');
             eventBus.emit('cmd:canvas_page', { page: canvasMatch[1].trim() });
         }
+
+        runCharacterTags(text, { processed: seen });
 
         const musicPlay = text.match(/\[MUSIC_PLAY(?::([^\]]+))?\]/i);
         if (musicPlay && !seen.has('MUSIC_PLAY')) {

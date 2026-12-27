@@ -18,6 +18,12 @@ function checkReply(body, tenant) {
     && !body.partial && !body.stale && !body.truncated);
 }
 
+/* One page on its own (no total to verify): the reply must be whole and every row must be this business's. */
+export function requireOwnRows(body, data, tenant) {
+  checkReply(body, tenant);
+  requirePage(Array.isArray(data) && data.every(row => sameOwner(row, tenant)));
+}
+
 function appendRows(rows, ids, data, tenant) {
   for (const record of data) {
     requirePage(sameOwner(record, tenant));

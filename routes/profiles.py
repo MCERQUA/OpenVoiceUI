@@ -16,7 +16,7 @@ ADR-002: Profile storage as JSON files.
 import logging
 from pathlib import Path
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, g, jsonify, request
 
 from profiles.manager import get_profile_manager, Profile
 
@@ -74,9 +74,11 @@ def speaks_unprompted() -> bool:
 @profiles_bp.route("/api/profiles", methods=["GET"])
 def list_profiles():
     """Return summary list of all profiles plus the active profile id."""
-    manager = get_profile_manager()
+    profiles = get_profile_manager().list_profiles()
+    if g.get("signed_out", False):   # app.py: names only, no description and no adapter settings
+        profiles = [{"id": p["id"], "name": p["name"]} for p in profiles]
     return jsonify({
-        "profiles": manager.list_profiles(),
+        "profiles": profiles,
         "active": _active_profile_id,
     })
 

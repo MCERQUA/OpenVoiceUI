@@ -108,6 +108,8 @@
   --ease-ui:cubic-bezier(.2,0,0,1);
 }
 
+/* dark is for screens only: paper prints in the light tokens above, whatever the screen shows */
+@media screen{
 /* dark mode — explicit toggle */
 :root[data-theme="dark"]{
   color-scheme:dark;
@@ -177,9 +179,10 @@
   --shadow-card:none;
   --shadow-lift:none;
 }
+}
 
 /* dark mode — system preference when user has not explicitly picked light */
-@media (prefers-color-scheme:dark){
+@media screen and (prefers-color-scheme:dark){
   :root:not([data-theme="light"]){
     color-scheme:dark;
 
@@ -247,5 +250,12 @@
 
     --shadow-card:none;
     --shadow-lift:none;
+  }
+}
+
+/* a saved "Dark" also sets color-scheme on <html> itself: paper stays light */
+@media print{
+  :root{
+    color-scheme:light !important;
   }
 }

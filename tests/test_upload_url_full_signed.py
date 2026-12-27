@@ -28,7 +28,7 @@ def up(tmp_path, monkeypatch):
     monkeypatch.setattr(sf, "UPLOADS_AUTH_MODE", "enforce")
     monkeypatch.setenv("UPLOADS_SIGNING_KEY", KEY)
     monkeypatch.setenv("AGENT_API_KEY", "agent-key-for-tests")
-    for k in ("CLERK_PUBLISHABLE_KEY", "VITE_CLERK_PUBLISHABLE_KEY", "JAMBOT_TENANT", "TENANT_NAME"):
+    for k in ("CLERK_PUBLISHABLE_KEY", "VITE_CLERK_PUBLISHABLE_KEY", "JAMBOT_TENANT", "TENANT_NAME", "DOMAIN", "OVU_PUBLIC_BASE_URL"):
         monkeypatch.delenv(k, raising=False)
     return sf
 
@@ -75,7 +75,7 @@ def test_url_full_in_upload_response_verifies(client):
     from services import upload_links
     res = _upload(client)
     path, exp, sig = _signed_parts(res["url_full"])
-    assert res["url_full"].startswith("https://localhost/uploads/")
+    assert res["url_full"].startswith("http://localhost/uploads/")
     assert path == f"/uploads/{res['filename']}"
     assert upload_links.verify(path, exp, sig) == upload_links.OK
 
@@ -135,7 +135,7 @@ def test_text_file_url_full_is_signed_too(client):
 def test_index_keeps_the_bare_url(client, up):
     res = _upload(client)
     rows = [json.loads(l) for l in up.UPLOADS_INDEX.read_text().splitlines()]
-    assert rows[-1]["url"] == f"https://localhost/uploads/{res['filename']}"
+    assert rows[-1]["url"] == f"http://localhost/uploads/{res['filename']}"
 
 
 def test_chunked_upload_url_full_is_signed_and_marker_stays_bare(client, up, monkeypatch):
@@ -153,13 +153,13 @@ def test_chunked_upload_url_full_is_signed_and_marker_stays_bare(client, up, mon
     assert _anon_get(client, *_signed_parts(res["url_full"])).status_code == 200
     markers = list((up.UPLOADS_DIR / ".chunks").glob("*.done.json"))
     assert len(markers) == 1
-    assert json.loads(markers[0].read_text())["url_full"] == f"https://localhost/uploads/{res['filename']}"
+    assert json.loads(markers[0].read_text())["url_full"] == f"http://localhost/uploads/{res['filename']}"
 
 
 def test_enforce_without_a_signing_key_fails_open_to_bare(client, monkeypatch):
     monkeypatch.delenv("UPLOADS_SIGNING_KEY", raising=False)
     res = _upload(client)                                         # the upload itself never fails
-    assert res["url_full"] == f"https://localhost/uploads/{res['filename']}"
+    assert res["url_full"] == f"http://localhost/uploads/{res['filename']}"
 
 
 # ---------------------------------------------------------------- shadow: nothing changes
@@ -168,6 +168,6 @@ def test_enforce_without_a_signing_key_fails_open_to_bare(client, monkeypatch):
 def test_shadow_and_off_url_full_is_unchanged_bare(client, up, monkeypatch, mode):
     monkeypatch.setattr(up, "UPLOADS_AUTH_MODE", mode)
     res = _upload(client)
-    assert res["url_full"] == f"https://localhost/uploads/{res['filename']}"
+    assert res["url_full"] == f"http://localhost/uploads/{res['filename']}"
     assert res["url"] == f"/uploads/{res['filename']}"
     assert _anon_get(client, f"/uploads/{res['filename']}").status_code == 200

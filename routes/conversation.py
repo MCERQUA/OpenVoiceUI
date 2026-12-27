@@ -343,6 +343,14 @@ _VOICE_INSTRUCTIONS = (
     "EXCEPT: when opening a music-related canvas page (music-list, playlist, library, etc.), "
     "also send [MUSIC_PLAY] in the same response so music starts playing alongside the page. "
 
+    # --- 3D character ---
+    "CHARACTER TAGS (only when the 3D character face 'JamBot' is on screen): "
+    "[DANCE] — he dances for a few seconds. [DANCE:funk] — a style: hiphop, funk, groove, jazz, slow. "
+    "[DANCE_STOP] — he stops, also dancing to music, until the next song. "
+    "[MOVE:wave] — one movement: wave, bye, salute, spin, laugh, proud, point, fingerguns, airguitar, juggle, flex, hero, dizzy. "
+    "[MOVE:thumbsup] — a hand sign: thumbsup, peace, rock, callme, highfive, fist. "
+    "Use them when the user asks him to dance or move; they work while a video plays. "
+
     # --- Suno song generation ---
     "SONG GENERATION: "
     "[SUNO_GENERATE:description] — generates an AI song (~45 seconds). "
@@ -1368,7 +1376,7 @@ def normalize_action_tags(text: str) -> str:
 # ([MOOD:], [WAIT:], [SLEEP]) are not work and do not count.
 WORK_ACTION_TAG_RE = re.compile(
     r'\[(?:SUNO_GENERATE|JINGLE_GENERATE|CONNECTOR|CANVAS|CANVAS_URL|CANVAS_ACTION|CANVAS_STYLE|CANVAS_MENU|CANVAS_CLOSE|'
-    r'MUSIC_PLAY|MUSIC_STOP|START_TASK|TASK_COMPLETE|SOUNDCLOUD|SOUNDCLOUD_PAGE|BANDCAMP_PAGE|'
+    r'MUSIC_PLAY|MUSIC_STOP|DANCE|DANCE_STOP|MOVE|START_TASK|TASK_COMPLETE|SOUNDCLOUD|SOUNDCLOUD_PAGE|BANDCAMP_PAGE|'
     r'OPEN_TAB|NAVIGATE|CLICK|FILL|SCROLL|BROWSE_ACTION|DOWNLOAD_IMAGE|REGISTER_FACE|HIGHLIGHT)'
     r'(?::[^\]]*)?\]'
 )
@@ -1662,6 +1670,7 @@ def clean_for_tts(text: str, keep_voice_tags: bool = False) -> str:
     text = re.sub(r'\[MUSIC_PLAY(?::[^\]]*)?\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[MUSIC_STOP\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[MUSIC_(?:NEXT|MINIMIZE|EXPAND)\]', '', text, flags=re.IGNORECASE)
+    text = re.sub(r'\[(?:DANCE_STOP|DANCE|MOVE)(?::[^\]]*)?\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[SUNO_GENERATE:[^\]]*\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[JINGLE_GENERATE:[^\]]*\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[SLEEP\]', '', text, flags=re.IGNORECASE)
@@ -2835,7 +2844,15 @@ def _conversation_inner():
 
     # SUNO-REJECT-SURFACED (2026-09-29): see _suno_failure_prefix().
     if user_message not in ('__session_start__',):
-        _suno_prefix = _suno_failure_prefix() + _suno_prefix
+        # Order: failure note, then a still-generating note, then the
+        # just-finished note already in _suno_prefix.
+        try:
+            from routes import suno as _suno_pending_mod
+            _pending_jobs = _suno_pending_mod.suno_jobs
+        except Exception as _e:
+            logger.warning(f'Suno pending-note injection failed: {_e}')
+            _pending_jobs = {}
+        _suno_prefix = _suno_failure_prefix() + _suno_pending_prefix(_pending_jobs, time.time()) + _suno_prefix
 
     # CANVAS-STORAGE advisory ([probation]): a canvas page written straight to disk that
     # keeps state in browser storage is reported to the agent ONCE on its next real turn.
@@ -5369,18 +5386,11 @@ def _clone_error_response(err, provider_id):
 def _public_upload_url(rel: str) -> str:
     """A link to /uploads/<rel> that an OUTSIDE service (fal.ai) can fetch.
 
-    The request host is used when it is public; an internal caller (the agent on
-    http://openvoiceui:5001) gets OVU_PUBLIC_BASE_URL or https://<JAMBOT_TENANT>.jam-bot.com.
+    On the public address of this app, also when the agent asks from inside (services/public_address.py).
     Signed (1 h) when UPLOADS_SIGNING_KEY is set, because uploads are private under
     UPLOADS_AUTH_MODE=enforce and an unsigned link answers 401 to the provider."""
-    from urllib.parse import urlsplit
-    host = urlsplit(request.host_url).hostname or ''
-    if '.' in host and host not in ('127.0.0.1',) and not host.startswith('openvoiceui'):
-        base = f"https://{request.host}"
-    else:
-        tenant = os.getenv('JAMBOT_TENANT', '').strip()
-        base = (os.getenv('OVU_PUBLIC_BASE_URL', '').strip()
-                or (f"https://{tenant}.jam-bot.com" if tenant else request.host_url)).rstrip('/')
+    from services.public_address import public_base_url
+    base = public_base_url()
     try:
         from services.upload_links import signed_url, signing_configured
         if signing_configured():
@@ -5814,7 +5824,7 @@ def _suno_failure_prefix() -> str:
         return ''
     if not _taken:
         return ''
-    _fail_lines, _out_of_credits, _seen = [], False, set()
+    _fail_lines, _out_of_credits, _seen, _limits = [], False, set(), []
     for f in _taken:
         # the status poll AND the callback can both queue the same job
         if f.get('job_id') in _seen:
@@ -5822,13 +5832,55 @@ def _suno_failure_prefix() -> str:
         _seen.add(f.get('job_id'))
         _label = f.get('title') or f.get('brand') or f"a {f.get('kind') or 'song'}"
         _reason = str(f.get('reason') or 'unknown error')
+        if f.get('guard'):
+            _limits.append(_tag_text(str(f.get('facts') or _reason)))
+            continue
         _out_of_credits = _out_of_credits or 'credit' in _reason.lower()
         _fail_lines.append(_tag_text(f'{_label!r} ({_reason[:160]})'))
     _hint = ("The platform's music credits are used up, so trying again right now will fail "
              "the same way — offer to make it once that is sorted."
              if _out_of_credits else "Offer to try again.")
-    return (
+    _limit_note = (f'[SYSTEM: A song was not started because of the song limit. Facts: {_limits[-1]} '
+                   f'Tell the user in your own words, and do not send the request again.]\n\n') if _limits else ''
+    if not _fail_lines:
+        return _limit_note
+    return _limit_note + (
         f'[SYSTEM: Music generation you started did NOT go through: {"; ".join(_fail_lines)}. '
         f'If you told the user it was on its way, correct that now: say plainly that it did '
         f'not go through, with no technical detail and no time promise. {_hint}]\n\n'
     )
+
+
+def _suno_pending_prefix(jobs, now) -> str:
+    """A song still being made, as a [SYSTEM] prefix for the next real user turn.
+
+    Read-only: unlike the failure and just-finished notes, nothing is consumed,
+    so the note repeats while the job is generating. Only the newest qualifying
+    job is named, using routes.suno's own song-job test and age limit.
+    """
+    try:
+        from routes.suno import ACTIVE_JOB_MAX_AGE_S, _is_song_job
+        _newest, _newest_age = None, None
+        for _job in list(jobs.values() if isinstance(jobs, dict) else jobs):
+            if _job.get('status') != 'generating' or not _is_song_job(_job) or _job.get('quiet'):
+                continue
+            _age = now - _job.get('created_at', 0)
+            if _age >= ACTIVE_JOB_MAX_AGE_S:
+                continue
+            if _newest is None or _job.get('created_at', 0) > _newest.get('created_at', 0):
+                _newest, _newest_age = _job, _age
+        if _newest is None:
+            return ''
+        # Named, never given back by the agent, so _tag_text (no brackets at all) and short.
+        _title = _tag_text(_newest.get('title') or 'Unknown Track')[:80]
+        _elapsed = max(0, int(_newest_age))
+        return (
+            f'[SYSTEM: If they ask for this song, or whether it is done, say it is not ready yet. '
+            f'"{_title}" is still being made (started {_elapsed} second{"s" if _elapsed != 1 else ""} ago). '
+            f'Do not answer that with a bare MUSIC_PLAY tag or with another song in its place. '
+            f'A song reported as finished may still be played by its tag, '
+            f'and asking for another song by name stays allowed.]\n\n'
+        )
+    except Exception as _e:
+        logger.warning(f'Suno pending-note injection failed: {_e}')
+        return ''

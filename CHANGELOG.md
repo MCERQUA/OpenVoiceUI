@@ -7,10 +7,56 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- The faces have new names: "JamBot Simple" (the eyes, before: AI Eyes), "JamBot Head" (before: AI Eyes Monitor) and "JamBot"
+  (the full figure, before: AI Eyes Character). A face you chose stays chosen.
+- "JamBot Head" is the 3D character up close: his monitor head, his shoulders, suit and tie, with the same eyes, mouth and
+  gestures as the full figure. His head goes with your mouse or finger.
+- JamBot counts on his fingers so that you can read it: the fingers that are up are straight and apart, the others folded.
+  When he says "two" or "step three" he holds up that many.
+- The main screen has its earlier look again: icon buttons at the sides, the call button on the left and the transcript
+  button at the lower right. The call and microphone changes that came with the other look are out with it for now.
+- A page that is not there says which one is missing and offers a way on.
+- Hub light and dark: the server now keeps each signed-in person's choice (System, Light or Dark) at `/hub/appearance`,
+  so it follows them to another device, and the Hub page arrives already in it. The button in the Hub's top bar uses it.
+- Several windows behind one address can open the app at the same time: its own files have a limit of their own
+  (3000 a minute); `RATELIMIT_DEFAULT` still applies to everything else.
+- An agent that acts in the open app can also open a YouTube video there; closing the canvas ends the video.
+- Social posts work without a scheduler: when an approved post's time comes it stands under "Time to post" with the words
+  for each platform ready to copy and the picture to save; "I posted it" closes it, and can be undone.
+- Social posts, with a scheduler: an approved post with a day and time can go out by itself on that day, and can be taken out
+  again or moved. Off everywhere until the server names the business in `SOC_POSTIZ_SCHEDULE_TENANTS` and its owner turns
+  it on. A post that did not go out says why in plain words. A post that is in the scheduler is shown once in the calendar.
+- Hub: a quote that a takeoff filled with measured surfaces, and that has no line items yet, shows them as a table
+  (surface, material, thickness, net sq ft, board feet) under "Quantities, not priced yet".
+- Maps: the server can look up an address, the roof planes of a building and a satellite picture for a page
+  (`/api/maps/geocode`, `/roof`, `/satellite`); `/api/maps/config` follows the normal sign-in, and an optional
+  `GOOGLE_MAPS_BROWSER_KEY` is the one handed to pages.
+- Addresses in the United States can be looked up through the free Census service (`/api/geo/census`), without a key.
+- Push-to-talk with the speech inputs `groq`, `deepgram-batch` and `external`: one hold is one message, also with a pause
+  in it or longer than 45 seconds.
+- Website setup on a phone: an earlier build no longer covers the form when the page opens, the build monitor stays as
+  you have it, and the box for a failed upload stands above the buttons and can be closed.
+- Uploads: `POST /api/upload` now asks for a signed-in session, the agent key or an upload grant. Without one an upload is
+  limited to 25 MB a file and 100 MB a day, only from this site, and not on a nearly full disk; `UPLOAD_POST_AUTH=enforce`
+  refuses it (default `log` stores and records it). A page served to a signed-in viewer keeps uploading after the session
+  token runs out. A refused photo is tried again by itself, and the ones that stay missing are named. A full disk gives a
+  clear message instead of a half file. Agents and scripts must send `X-Agent-Key`.
 - Music: your own songs play after Spotify, SoundCloud or Bandcamp; "play it" plays the new song also when an older one
   has its title; a later command wins over an earlier one; a message sent afterwards can start music, in one window only;
   and when nothing can be heard the screen says why.
+- Music: while a song or jingle is still being made, the assistant is told so with each message, so asking for it gets
+  "not ready yet" instead of some other track from the library.
+- Music with the app open in several windows: a message sent later that says stop reaches all of them, "next" goes to
+  the one that is playing, and when such a message starts music in another window, the one that was playing stops once
+  the new one plays. Songs you start yourself in two windows both play, with one exception: when a window could not
+  play the song a message asked for, the next song started there within 200 seconds still stops the other window.
+  A push is no longer lost after the device's clock is changed and the connection is renewed, and the second part of
+  an answer can start the same song again.
 - The agent can read back the page data it saved, so it can update a saved list instead of being refused.
+- The app and the Hub open faster the second time: the browser keeps their scripts and styles and only asks
+  whether they changed; the Hub's files are also sent compressed. A new version still arrives at the first visit.
+- The Hub's first screen appears sooner on a slow connection: the page names the scripts it needs, so the browser asks
+  for them all at once.
 - Pictures and videos keep loading after the app is re-created: the key that signs their links is kept with the app's data.
 - A new version of a song that changes only later lines is no longer counted as ordering the same song again.
 - Saved keys and connected apps say what is true: a custom key, or a key no program loads yet, is shown as stored and
@@ -105,6 +151,7 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - Repository organization pass: root docs moved into `docs/`, stale duplicates moved into
   `archive/`, README rewritten, community files added (Code of Conduct, this changelog,
   `.editorconfig`, issue-template config). See [docs/REPO-ORGANIZATION.md](docs/REPO-ORGANIZATION.md).
+- Ready-made desktop pages fit a phone and say what the server really did; photos removed at the same moment keep the album record whole.
 - The list of saved voice recordings needs a sign-in or the agent's key, like the recordings themselves.
 - The app now gives its sign-in pass only to its own pages, and only they can ask it for something: an outside website shown
   in the canvas gets no pass and no answer. The server's own event file counts how often one is shown, by its domain only.
@@ -116,9 +163,17 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - A page inside a page gets the fresh sign-in too. "Please sign in again" is shown only when nobody is signed in; else the
   waiting page offers "Try again". A program that comes with a key gets 401 on the desktop, the file explorer and the
   terminal. Without a sign-in, `/pages/<name>` answers the same for every name that is not a public page.
+- Links to uploaded pictures and files carry the address people open the app on, also when the assistant made the upload.
 - A ready-made page that carries your own changes (an arranged desktop, a tool your agent improved) stays as it is
   when an update brings a new version; unchanged pages go on being updated. The platform admin can list the pages
   that were left alone.
+- Sign-in: the website preview, the page proxy, the checkpoints view and the agent's control page are used with the
+  normal sign-in (or the agent's key), and the preview follows its dev server's redirects inside the preview. The music
+  player, own playlists, songs put away, the DJ transition, finished and failed Suno songs and job status are used the
+  same way. Without a sign-in, the shared songs are listed and the newest is named, and the profile list gives names. A
+  sign-in that has just run out brings you back to the page you asked for (a framed page asks the app around it and
+  loads again); the player and the profile list renew it and ask once more. A test starts the app and holds the whole
+  list of what is public.
 
 ## [2026.9.29] - 2026-09-29
 

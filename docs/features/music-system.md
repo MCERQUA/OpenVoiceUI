@@ -175,6 +175,10 @@ All music actions accept an optional `playlist` query parameter (`library`, `gen
 exact file name, name or title. A name or title that fits several songs plays the newest one, and the answer
 then carries `choices` (how many) and `note` (which file).
 
+With login enabled, only `action=list` (of `library` and `generated`) and `action=latest` answer without a
+sign-in, and they do not move the player. Every other action, the playlist and order reads, and
+`GET /api/music/transition` need a signed-in session or the agent key.
+
 ### Suno Generation
 
 | Method | Endpoint | Description |
@@ -184,10 +188,10 @@ then carries `choices` (how many) and `note` (which file).
 | `GET/POST` | `/api/suno?action=list` | List all generated songs |
 | `GET/POST` | `/api/suno?action=credits` | Check remaining Suno API credits |
 | `POST` | `/api/suno/callback` | Webhook endpoint for Suno completion |
-| `GET` | `/api/suno/completed` | Poll for completed songs (frontend notification queue) |
+| `GET` | `/api/suno/completed` | Poll for completed songs (frontend notification queue); needs a sign-in or the agent key |
 | `POST` | `/api/suno/completed` | Clear song(s) from notification queue |
 | `DELETE` | `/api/suno/song/<filename>` | Archive a generated song (renames to `.deleted`) |
 
 With login enabled, generation (and every other paid action) needs a signed-in session or the
-agent key on GET as well as POST; only `list`, `list_jingles`, `jingle_styles`, `status` and
-`credits` stay public on GET.
+agent key on GET as well as POST; only `list`, `list_jingles`, `jingle_styles` and `credits`
+stay public on GET.

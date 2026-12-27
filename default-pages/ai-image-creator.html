@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026-11-22-gemini-vision-only -->
+<!-- openvoiceui-version: 2026-12-24-phone-pass -->
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -8,446 +8,214 @@
     <title>AI Image Studio</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
+        html { background: #080d18; }
+        body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; background: #080d18; color: #e2e8f0; padding: 16px; min-height: 100vh; }
+        svg.ic { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+        button { font-family: inherit; }
 
-        body {
-            font-family: system-ui, -apple-system, sans-serif;
-            background: #080d18;
-            color: #e2e8f0;
-            padding: 20px;
-            min-height: 100vh;
-        }
+        .page-header { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+        .hdr-icon { width: 40px; height: 40px; border-radius: 10px; flex: none; display: flex; align-items: center; justify-content: center; background: rgba(59,130,246,.12); border: 1px solid rgba(59,130,246,.3); color: #60a5fa; }
+        .hdr-icon svg.ic { width: 21px; height: 21px; }
+        .page-header h1 { font-size: 1.2rem; font-weight: 700; color: #f1f5f9; }
+        .page-header p { font-size: .85rem; color: #94a3b8; }
 
-        .page-header {
-            text-align: center;
-            margin-bottom: 28px;
-            padding-bottom: 20px;
-            border-bottom: 1px solid rgba(148,163,184,0.1);
-        }
-        .page-header h1 {
-            font-size: 1.9em;
-            font-weight: 700;
-            background: linear-gradient(90deg, #006fd6, #38a3d1, #38bdf8);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            background-clip: text;
-            margin-bottom: 6px;
-        }
-        .page-header p { font-size: 0.86em; color: #64748b; }
+        .creator-card { background: #111827; border: 1px solid rgba(59,130,246,.25); border-radius: 14px; padding: 16px; margin-bottom: 28px; }
 
-        /* ── Creator card ── */
-        .creator-card {
-            background: #111827;
-            border: 2px solid rgba(0,111,214,0.3);
-            border-radius: 16px;
-            padding: 22px;
-            margin-bottom: 32px;
-        }
+        .opt-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; align-items: center; }
+        .opt-label { font-size: .8rem; color: #94a3b8; min-width: 56px; }
+        .model-btn, .opt-btn, .sm-btn { min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 8px; cursor: pointer; font-size: .85rem; white-space: nowrap;
+            display: inline-flex; align-items: center; justify-content: center; gap: 7px; background: rgba(30,41,59,.7); border: 1px solid rgba(148,163,184,.25); color: #cbd5e1; }
+        .model-btn:hover, .opt-btn:hover, .sm-btn:hover { border-color: #60a5fa; }
+        .model-btn.active, .opt-btn.active { background: rgba(59,130,246,.2); border-color: #3b82f6; color: #dbeafe; font-weight: 600; }
+        .model-btn:disabled { opacity: .45; cursor: not-allowed; }
+        .sm-btn.accent-blue { background: rgba(59,130,246,.14); border-color: rgba(59,130,246,.45); color: #93c5fd; }
+        .sm-btn:disabled { opacity: .5; }
+        .opt-hint { font-size: .8rem; color: #64748b; margin-bottom: 14px; }
+        details.off-models { margin-bottom: 12px; }
+        details.off-models summary { min-height: 44px; display: flex; align-items: center; font-size: .8rem; color: #64748b; cursor: pointer; }
+        details.off-models p { font-size: .8rem; color: #64748b; margin-bottom: 8px; }
 
-        /* ── Option buttons ── */
-        .opt-row {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 6px;
-            margin-bottom: 12px;
-            align-items: center;
-        }
-        .opt-label {
-            font-size: 0.78em;
-            color: #64748b;
-            white-space: nowrap;
-            min-width: 46px;
-        }
+        .prompt-refs-grid { display: grid; grid-template-columns: minmax(0,1fr) 240px; gap: 16px; margin-bottom: 16px; }
+        textarea#creator-prompt { width: 100%; height: 130px; background: #0f172a; border: 1px solid rgba(148,163,184,.3); border-radius: 10px; padding: 12px; color: #e2e8f0; font-size: 16px; resize: vertical; font-family: inherit; }
+        textarea#creator-prompt:focus { border-color: #3b82f6; outline: none; }
+        .prompt-meta { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+        .prompt-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+        #char-count, #enhance-status { font-size: .8rem; color: #64748b; }
 
-        .model-btn {
-            background: rgba(30,41,59,0.7);
-            border: 1.5px solid rgba(148,163,184,0.2);
-            color: #94a3b8;
-            padding: 5px 11px;
-            border-radius: 6px;
-            font-size: 0.81em;
-            cursor: pointer;
-            transition: all 0.15s;
-        }
-        .model-btn:hover { border-color: #38a3d1; color: #38a3d1; }
-        .model-btn.active { background: rgba(0,111,214,0.18); border-color: #38a3d1; color: #93c5fd; font-weight: 600; }
-
-        .opt-btn {
-            background: rgba(30,41,59,0.7);
-            border: 1.5px solid rgba(148,163,184,0.18);
-            color: #94a3b8;
-            padding: 4px 9px;
-            border-radius: 6px;
-            font-size: 0.77em;
-            cursor: pointer;
-            transition: all 0.15s;
-        }
-        .opt-btn:hover { border-color: #38a3d1; color: #38a3d1; }
-        .opt-btn.active { background: rgba(0,111,214,0.12); border-color: rgba(0,111,214,0.55); color: #93c5fd; font-weight: 600; }
-
-        .opt-hint { font-size: 0.68em; color: #475569; }
-
-        /* ── Prompt + refs layout ── */
-        .prompt-refs-grid {
-            display: grid;
-            grid-template-columns: 1fr 240px;
-            gap: 16px;
-            margin-bottom: 16px;
-        }
-        @media (max-width: 680px) { .prompt-refs-grid { grid-template-columns: 1fr; } }
-
-        textarea#creator-prompt {
-            width: 100%;
-            height: 120px;
-            background: #0f172a;
-            border: 2px solid rgba(148,163,184,0.18);
-            border-radius: 10px;
-            padding: 12px;
-            color: #e2e8f0;
-            font-size: 0.93em;
-            resize: vertical;
-            font-family: inherit;
-            outline: none;
-            box-sizing: border-box;
-            transition: border-color 0.2s;
-        }
-        textarea#creator-prompt:focus { border-color: rgba(0,111,214,0.5); }
-
-        .prompt-meta {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-top: 6px;
-        }
-        .prompt-btns { display: flex; gap: 7px; }
-
-        .sm-btn {
-            background: rgba(30,41,59,0.7);
-            border: 1px solid rgba(148,163,184,0.18);
-            color: #94a3b8;
-            padding: 4px 9px;
-            border-radius: 5px;
-            font-size: 0.77em;
-            cursor: pointer;
-            transition: all 0.15s;
-        }
-        .sm-btn:hover { border-color: #60a5fa; color: #60a5fa; }
-        .sm-btn.accent-blue { background: rgba(0,136,255,0.12); border-color: rgba(0,136,255,0.35); color: #38a3d1; }
-        .sm-btn.accent-blue:hover { background: rgba(0,136,255,0.22); }
-
-        /* ── Reference image slots ── */
-        .ref-label { font-size: 0.77em; color: #64748b; margin-bottom: 6px; }
-        .ref-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
-
-        .ref-slot {
-            background: #0a1020;
-            border: 2px dashed rgba(148,163,184,0.18);
-            border-radius: 8px;
-            height: 70px;
-            cursor: pointer;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            overflow: hidden;
-            position: relative;
-            transition: border-color 0.2s;
-        }
-        .ref-slot:hover { border-color: rgba(0,111,214,0.45); }
-        .ref-slot.loaded { border-style: solid; border-color: rgba(0,111,214,0.5); }
-        .ref-placeholder { color: #334155; font-size: 1.7em; font-weight: 300; }
+        .ref-label { font-size: .8rem; color: #94a3b8; margin-bottom: 6px; }
+        .ref-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+        .ref-slot { background: #0a1020; border: 1px dashed rgba(148,163,184,.35); border-radius: 8px; height: 76px; cursor: pointer; display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative; }
+        .ref-slot:hover, .ref-slot.loaded { border-color: #3b82f6; }
+        .ref-slot.loaded { border-style: solid; }
+        .ref-placeholder { color: #64748b; font-size: 1.7rem; font-weight: 300; }
         .ref-slot img { width: 100%; height: 100%; object-fit: cover; }
-        .ref-remove { position: absolute; top: 2px; right: 4px; background: rgba(0,0,0,0.75); color: #ef4444; border: none; cursor: pointer; font-size: 0.85em; border-radius: 3px; padding: 1px 4px; display: none; }
-        .ref-slot.loaded .ref-remove { display: block; }
+        .ref-remove { position: absolute; top: 0; right: 0; width: 44px; height: 44px; background: rgba(0,0,0,.7); color: #fff; border: none; cursor: pointer; border-radius: 0 8px; display: none; align-items: center; justify-content: center; }
+        .ref-slot.loaded .ref-remove { display: flex; }
 
-        /* ── Generate button ── */
-        .gen-wrap { text-align: center; margin-bottom: 20px; }
-        #generate-btn {
-            background: linear-gradient(135deg, #006fd6, #0088ff);
-            color: #fff;
-            border: none;
-            padding: 13px 52px;
-            border-radius: 10px;
-            font-size: 1.08em;
-            font-weight: 700;
-            cursor: pointer;
-            transition: all 0.2s;
-            box-shadow: 0 4px 20px rgba(0,111,214,0.35);
-        }
-        #generate-btn:hover { transform: translateY(-1px); box-shadow: 0 6px 24px rgba(0,111,214,0.5); }
-        #generate-btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; box-shadow: none; }
+        #generate-btn { width: 100%; min-height: 52px; background: #3b82f6; color: #fff; border: none; border-radius: 10px; font-size: 1.05rem; font-weight: 700; cursor: pointer; }
+        #generate-btn:hover { background: #2563eb; }
+        #generate-btn:disabled { opacity: .5; cursor: progress; }
+        .gen-wrap { margin-bottom: 16px; }
 
-        /* ── Loading ── */
-        #creator-loading { display: none; text-align: center; padding: 36px 20px; }
-        @keyframes spin { from { transform: rotate(0deg) } to { transform: rotate(360deg) } }
-        .spinner { font-size: 2.4em; animation: spin 1s linear infinite; display: inline-block; }
-        #load-msg { margin-top: 14px; font-size: 1.05em; color: #38a3d1; font-weight: 600; }
+        #creator-loading { display: none; text-align: center; padding: 28px 16px; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        .spinner { width: 40px; height: 40px; border-radius: 50%; border: 3px solid #1e293b; border-top-color: #3b82f6; animation: spin .8s linear infinite; margin: 0 auto; }
+        #load-msg { margin-top: 14px; color: #93c5fd; font-weight: 600; }
+        .load-sub { margin-top: 6px; font-size: .85rem; color: #64748b; }
 
-        /* ── Result ── */
-        #creator-result {
-            display: none;
-            border-top: 1px solid rgba(148,163,184,0.12);
-            padding-top: 20px;
-        }
-        .result-grid {
-            display: grid;
-            grid-template-columns: 1fr 210px;
-            gap: 20px;
-            align-items: start;
-        }
-        @media (max-width: 680px) { .result-grid { grid-template-columns: 1fr; } }
-
-        #result-img-wrap {
-            background: #030710;
-            border: 2px solid rgba(0,111,214,0.25);
-            border-radius: 12px;
-            overflow: hidden;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            min-height: 220px;
-        }
+        #creator-result { display: none; border-top: 1px solid rgba(148,163,184,.15); padding-top: 18px; }
+        .result-grid { display: grid; grid-template-columns: minmax(0,1fr) 230px; gap: 18px; align-items: start; }
+        #result-img-wrap { background: #030710; border: 1px solid rgba(59,130,246,.25); border-radius: 12px; overflow: hidden; display: flex; align-items: center; justify-content: center; min-height: 220px; }
         #result-img { max-width: 100%; max-height: 520px; object-fit: contain; cursor: zoom-in; }
-        #result-text { font-size: 0.8em; color: #64748b; margin-top: 7px; font-style: italic; }
-        .result-label { font-size: 0.8em; color: #64748b; margin-bottom: 7px; }
+        #result-text, .result-label { font-size: .8rem; color: #94a3b8; margin: 7px 0; }
+        .result-actions { display: flex; flex-direction: column; gap: 8px; }
+        .result-actions-title { font-size: .85rem; color: #94a3b8; font-weight: 600; }
+        .rab { width: 100%; min-height: 52px; display: flex; align-items: center; gap: 12px; text-align: left; border: 1px solid rgba(148,163,184,.25); border-radius: 9px; padding: 8px 12px; font-size: .9rem; font-weight: 600; cursor: pointer; background: rgba(30,41,59,.5); color: #e2e8f0; }
+        .rab:hover { border-color: #3b82f6; }
+        .rab.primary { background: #3b82f6; border-color: #3b82f6; color: #fff; }
+        .rab .sub { display: block; font-size: .78rem; font-weight: 400; opacity: .8; margin-top: 1px; }
 
-        .result-actions { display: flex; flex-direction: column; gap: 9px; padding-top: 16px; }
-        .result-actions-title { font-size: 0.83em; color: #94a3b8; font-weight: 600; margin-bottom: 2px; }
+        .gallery-header { display: flex; justify-content: space-between; align-items: flex-end; gap: 10px; margin-bottom: 14px; }
+        .gallery-title { font-size: 1.05rem; font-weight: 700; color: #e2e8f0; }
+        .gallery-sub, #gallery-count { font-size: .8rem; color: #64748b; }
+        #gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+        .gcard { background: #111827; border: 1px solid rgba(148,163,184,.18); border-radius: 12px; overflow: hidden; }
+        .gcard-img { background: #060d1c; aspect-ratio: 1; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+        .gcard-img img { width: 100%; height: 100%; object-fit: contain; cursor: zoom-in; }
+        .gcard-body { padding: 8px; }
+        .gcard-name { font-size: .85rem; font-weight: 600; color: #cbd5e1; margin-bottom: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .gcard-actions { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 4px; }
+        .gcard-actions button { min-height: 44px; background: rgba(30,41,59,.7); border: 1px solid rgba(148,163,184,.2); color: #cbd5e1; border-radius: 8px; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+        .gcard-actions button:hover { border-color: #3b82f6; }
+        #gallery-empty { grid-column: 1/-1; text-align: center; padding: 40px 20px; color: #94a3b8; font-size: .9rem; line-height: 1.5; border: 1px dashed rgba(148,163,184,.25); border-radius: 12px; }
 
-        .rab {
-            width: 100%;
-            border: 2px solid;
-            border-radius: 9px;
-            padding: 9px 11px;
-            font-size: 0.86em;
-            font-weight: 600;
-            cursor: pointer;
-            text-align: left;
-            transition: all 0.15s;
-            background: transparent;
-            line-height: 1.3;
-        }
-        .rab .sub { font-size: 0.75em; font-weight: 400; opacity: 0.75; margin-top: 2px; }
-        .rab.green  { border-color: rgba(34,197,94,0.45);  color: #4ade80; }
-        .rab.green:hover  { background: rgba(34,197,94,0.1); }
-        .rab.amber  { border-color: rgba(245,158,11,0.45); color: #f59e0b; }
-        .rab.amber:hover  { background: rgba(245,158,11,0.1); }
-        .rab.blue   { border-color: rgba(96,165,250,0.45); color: #60a5fa; }
-        .rab.blue:hover   { background: rgba(96,165,250,0.1); }
-        .rab.accent-blue { border-color: rgba(0,136,255,0.45); color: #38a3d1; }
-        .rab.accent-blue:hover { background: rgba(0,136,255,0.1); }
-        .rab.teal   { border-color: rgba(20,184,166,0.45); color: #2dd4bf; }
-        .rab.teal:hover   { background: rgba(20,184,166,0.1); }
-        .rab.gray   { border-color: rgba(100,116,139,0.35); color: #94a3b8; }
-        .rab.gray:hover   { background: rgba(100,116,139,0.1); }
+        .err-line { display: none; align-items: center; justify-content: space-between; gap: 10px; background: rgba(239,68,68,.1); border: 1px solid rgba(239,68,68,.4); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; font-size: .85rem; line-height: 1.45; }
+        .err-line.on { display: flex; }
 
-        /* ── Gallery ── */
-        .gallery-section { margin-top: 8px; }
-        .gallery-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-end;
-            margin-bottom: 16px;
-        }
-        .gallery-title { font-size: 1.05em; font-weight: 700; color: #e2e8f0; }
-        .gallery-sub { font-size: 0.78em; color: #475569; margin-top: 2px; }
-        #gallery-count { font-size: 0.8em; color: #64748b; }
-
-        #gallery-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-            gap: 14px;
-        }
-
-        .gcard {
-            background: #111827;
-            border: 1.5px solid rgba(0,111,214,0.18);
-            border-radius: 12px;
-            overflow: hidden;
-            transition: border-color 0.2s, transform 0.2s;
-        }
-        .gcard:hover { border-color: rgba(0,111,214,0.5); transform: translateY(-2px); }
-
-        .gcard-img {
-            background: #060d1c;
-            aspect-ratio: 1;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            overflow: hidden;
-        }
-        .gcard-img img { width: 100%; height: 100%; object-fit: contain; cursor: zoom-in; transition: transform 0.2s; }
-        .gcard-img img:hover { transform: scale(1.03); }
-
-        .gcard-body { padding: 9px 11px; }
-        .gcard-name {
-            font-size: 0.8em;
-            font-weight: 600;
-            color: #cbd5e1;
-            margin-bottom: 8px;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-        }
-        .gcard-actions { display: flex; gap: 5px; }
-        .gcard-actions button {
-            flex: 1;
-            background: rgba(30,41,59,0.7);
-            border: 1.5px solid rgba(148,163,184,0.18);
-            color: #94a3b8;
-            border-radius: 6px;
-            padding: 5px 4px;
-            font-size: 0.72em;
-            cursor: pointer;
-            transition: all 0.15s;
-            white-space: nowrap;
-        }
-        .gcard-actions button:hover { border-color: #38a3d1; color: #93c5fd; }
-        .gcard-actions button.del:hover { border-color: #f87171; color: #f87171; }
-
-        #gallery-empty {
-            grid-column: 1/-1;
-            text-align: center;
-            padding: 50px 20px;
-            color: #334155;
-            font-size: 0.9em;
-            border: 2px dashed rgba(148,163,184,0.1);
-            border-radius: 12px;
-        }
-
-        /* ── Lightbox ── */
-        #lightbox {
-            display: none;
-            position: fixed;
-            inset: 0;
-            background: rgba(0,0,0,0.92);
-            z-index: 9999;
-            align-items: center;
-            justify-content: center;
-            cursor: zoom-out;
-            flex-direction: column;
-            gap: 16px;
-        }
+        #lightbox { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.92); z-index: 9999; align-items: center; justify-content: center; flex-direction: column; gap: 14px; padding: 16px; }
         #lightbox.open { display: flex; }
-        #lightbox img { max-width: 90vw; max-height: 85vh; object-fit: contain; border-radius: 8px; }
-        #lightbox-actions { display: flex; gap: 10px; }
-        #lightbox-actions button {
-            background: rgba(0,111,214,0.2);
-            border: 1.5px solid rgba(0,111,214,0.5);
-            color: #93c5fd;
-            padding: 8px 18px;
-            border-radius: 8px;
-            cursor: pointer;
-            font-size: 0.88em;
-            font-weight: 600;
-            transition: all 0.15s;
-        }
-        #lightbox-actions button:hover { background: rgba(0,111,214,0.35); }
-        #lightbox-actions button.close-btn { background: rgba(100,116,139,0.2); border-color: rgba(100,116,139,0.4); color: #94a3b8; }
+        #lightbox img { max-width: 100%; max-height: 70vh; object-fit: contain; border-radius: 8px; }
+        #lightbox-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 
-        /* ── Toast ── */
-        #toast {
-            position: fixed;
-            bottom: 22px;
-            left: 50%;
-            transform: translateX(-50%) translateY(80px);
-            background: #1e293b;
-            border: 1px solid rgba(148,163,184,0.2);
-            border-radius: 8px;
-            padding: 9px 20px;
-            font-size: 0.86em;
-            color: #e2e8f0;
-            transition: transform 0.3s ease;
-            z-index: 8888;
-            white-space: nowrap;
-            pointer-events: none;
+        .dlg { position: fixed; inset: 0; z-index: 10000; background: rgba(0,0,0,.75); display: none; align-items: center; justify-content: center; padding: 20px; }
+        .dlg.on { display: flex; }
+        .dlg-box { width: 100%; max-width: 420px; background: #111827; border: 1px solid rgba(148,163,184,.3); border-radius: 12px; padding: 18px; }
+        .dlg-box h3 { font-size: 1rem; margin-bottom: 6px; }
+        .dlg-box p { font-size: .88rem; color: #94a3b8; line-height: 1.5; margin-bottom: 14px; }
+        .dlg-btns { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+
+        #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%) translateY(90px); visibility: hidden; display: flex; align-items: center; gap: 12px;
+            width: max-content; max-width: calc(100vw - 24px); background: #1e293b; border: 1px solid rgba(148,163,184,.3); border-radius: 8px; padding: 10px 14px; font-size: .88rem; line-height: 1.4; transition: transform .25s, visibility .25s; z-index: 10001; }
+        #toast.show { transform: translateX(-50%) translateY(0); visibility: visible; }
+        #toast.ok { border-color: rgba(34,197,94,.55); }
+        #toast.err { border-color: rgba(239,68,68,.6); }
+        #toast.info { border-color: rgba(59,130,246,.6); }
+
+        @media (max-width: 680px) {
+            body { padding: 0; }
+            .creator-card { padding: 12px; }
+            .prompt-refs-grid, .result-grid { grid-template-columns: minmax(0,1fr); }
+            /* long rows of choices scroll sideways instead of filling the screen */
+            .opt-row { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; }
+            .opt-row .opt-label { position: sticky; left: 0; background: #111827; min-width: 54px; align-self: stretch; display: flex; align-items: center; z-index: 1; }
+            .opt-row > button { flex: 0 0 auto; }
+            #gallery-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr)); }
         }
-        #toast.show { transform: translateX(-50%) translateY(0); }
-        #toast.ok  { border-color: rgba(34,197,94,0.5); color: #4ade80; }
-        #toast.err { border-color: rgba(239,68,68,0.5); color: #f87171; }
-        #toast.info { border-color: rgba(0,111,214,0.5); color: #93c5fd; }
     </style>
 </head>
 <body>
 
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5M12 15V3"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></symbol>
+    <symbol id="i-again" viewBox="0 0 24 24"><path d="M23 4v6h-6"/><path d="M20.5 15a9 9 0 1 1-2.1-9.4L23 10"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></symbol>
+</svg>
+
 <div class="page-header">
-    <h1>✨ AI Image Studio</h1>
-    <p>Generate · Edit · Save · Download — FLUX and Stable Diffusion</p>
+    <div class="hdr-icon"><svg class="ic"><use href="#i-image"/></svg></div>
+    <div><h1>AI Image Studio</h1><p>Make a picture from words, then keep or download it</p></div>
 </div>
 
-<!-- ═══════════ CREATOR ═══════════ -->
 <div class="creator-card">
 
     <!-- Model -->
-    <!-- HF is the only generator. Gemini is used only to LOOK at images, never to generate them
-         (the server refuses it: services/gemini_guard.py); the Google buttons stay visible but disabled. -->
     <div class="opt-row">
-        <span class="opt-label">HF</span>
-        <button class="model-btn active" data-model="hf:black-forest-labs/FLUX.1-schnell" onclick="setModel(this)">⚡ FLUX Schnell</button>
-        <button class="model-btn" data-model="hf:black-forest-labs/FLUX.1-dev" onclick="setModel(this)">🎨 FLUX Dev</button>
-        <button class="model-btn" data-model="hf:stabilityai/stable-diffusion-xl-base-1.0" onclick="setModel(this)">🖼️ SDXL</button>
-        <button class="model-btn" data-model="hf:stabilityai/stable-diffusion-3.5-large" onclick="setModel(this)">🌟 SD 3.5 Large</button>
-        <button class="model-btn" data-model="hf:stabilityai/stable-diffusion-3.5-large-turbo" onclick="setModel(this)">🚀 SD 3.5 Turbo</button>
+        <span class="opt-label">Model</span>
+        <button class="model-btn active" data-model="hf:black-forest-labs/FLUX.1-schnell" onclick="setModel(this)">FLUX Schnell</button>
+        <button class="model-btn" data-model="hf:black-forest-labs/FLUX.1-dev" onclick="setModel(this)">FLUX Dev</button>
+        <button class="model-btn" data-model="hf:stabilityai/stable-diffusion-xl-base-1.0" onclick="setModel(this)">SDXL</button>
+        <button class="model-btn" data-model="hf:stabilityai/stable-diffusion-3.5-large" onclick="setModel(this)">SD 3.5 Large</button>
+        <button class="model-btn" data-model="hf:stabilityai/stable-diffusion-3.5-large-turbo" onclick="setModel(this)">SD 3.5 Turbo</button>
     </div>
 
-    <div class="opt-row" id="google-model-row">
-        <span class="opt-label" title="Gemini is used only to look at images, never to generate them">Google (off)</span>
-        <button class="model-btn" data-model="nano-banana-pro-preview" disabled title="Gemini is used only to look at images, never to generate them" style="opacity:.4;cursor:not-allowed">🍌💰 Nano Banana Pro (premium $)</button>
-        <button class="model-btn" data-model="gemini-3.1-flash-image-preview" disabled title="Gemini is used only to look at images, never to generate them" style="opacity:.4;cursor:not-allowed">⚡ Gemini 3.1 Flash</button>
-        <button class="model-btn" data-model="imagen-4.0-generate-001" disabled title="Gemini is used only to look at images, never to generate them" style="opacity:.4;cursor:not-allowed">🖼️ Imagen 4</button>
-        <button class="model-btn" data-model="imagen-4.0-fast-generate-001" disabled title="Gemini is used only to look at images, never to generate them" style="opacity:.4;cursor:not-allowed">🚀 Imagen 4 Fast</button>
-        <button class="model-btn" data-model="gemini-2.0-flash-exp-image-generation" disabled title="Gemini is used only to look at images, never to generate them" style="opacity:.4;cursor:not-allowed">🔬 Flash Exp</button>
-    </div>
+    <!-- HF is the only generator. Gemini is used only to LOOK at images, never to generate them
+         (the server refuses it: services/gemini_guard.py); the Google buttons stay visible but disabled. -->
+    <details class="off-models" id="google-model-row">
+        <summary>Google models (switched off)</summary>
+        <p>Google's Gemini is used only to look at images, never to make them.</p>
+        <div class="opt-row">
+            <button class="model-btn" data-model="nano-banana-pro-preview" disabled>Nano Banana Pro (premium)</button>
+            <button class="model-btn" data-model="gemini-3.1-flash-image-preview" disabled>Gemini 3.1 Flash</button>
+            <button class="model-btn" data-model="imagen-4.0-generate-001" disabled>Imagen 4</button>
+            <button class="model-btn" data-model="imagen-4.0-fast-generate-001" disabled>Imagen 4 Fast</button>
+            <button class="model-btn" data-model="gemini-2.0-flash-exp-image-generation" disabled>Flash Exp</button>
+        </div>
+    </details>
 
     <!-- Style -->
     <div class="opt-row">
         <span class="opt-label">Style</span>
         <button class="opt-btn active" data-style="" onclick="setStyle(this)">Auto</button>
-        <button class="opt-btn" data-style="vintage tattoo flash art, bold outlines, fully colored, classic tattoo palette" onclick="setStyle(this)">🐉 Tattoo Flash</button>
-        <button class="opt-btn" data-style="retro 80s airbrush illustration, vibrant gradients, chrome text, neon colors" onclick="setStyle(this)">💡 80s Airbrush</button>
-        <button class="opt-btn" data-style="comic book illustration, ink outlines, vibrant flat colors, dynamic action pose" onclick="setStyle(this)">💥 Comic Book</button>
-        <button class="opt-btn" data-style="photorealistic digital render, cinematic lighting, film grain, ultra detailed" onclick="setStyle(this)">🎬 Cinematic</button>
-        <button class="opt-btn" data-style="heavy metal album cover art, dramatic lighting, dark and epic" onclick="setStyle(this)">🤘 Metal</button>
-        <button class="opt-btn" data-style="graffiti mural art, urban texture, spray paint style, bold outlines" onclick="setStyle(this)">🌆 Graffiti</button>
-        <button class="opt-btn" data-style="old-school hot rod pinstripe art, flames, chrome, retro americana" onclick="setStyle(this)">🔥 Hot Rod</button>
-        <button class="opt-btn" data-style="minimalist vector illustration, clean lines, flat design, bold shapes, limited palette" onclick="setStyle(this)">◼ Flat / Vector</button>
-        <button class="opt-btn" data-style="watercolor painting, soft edges, flowing color washes, artistic texture, impressionistic" onclick="setStyle(this)">🎨 Watercolor</button>
-        <button class="opt-btn" data-style="pixel art, 16-bit retro game style, vibrant colors, clean pixels" onclick="setStyle(this)">👾 Pixel Art</button>
-        <button class="opt-btn" data-style="sticker art style, thick white outline, bold flat colors, clean background, die-cut ready" onclick="setStyle(this)">⭐ Sticker</button>
+        <button class="opt-btn" data-style="vintage tattoo flash art, bold outlines, fully colored, classic tattoo palette" onclick="setStyle(this)">Tattoo Flash</button>
+        <button class="opt-btn" data-style="retro 80s airbrush illustration, vibrant gradients, chrome text, neon colors" onclick="setStyle(this)">80s Airbrush</button>
+        <button class="opt-btn" data-style="comic book illustration, ink outlines, vibrant flat colors, dynamic action pose" onclick="setStyle(this)">Comic Book</button>
+        <button class="opt-btn" data-style="photorealistic digital render, cinematic lighting, film grain, ultra detailed" onclick="setStyle(this)">Cinematic</button>
+        <button class="opt-btn" data-style="heavy metal album cover art, dramatic lighting, dark and epic" onclick="setStyle(this)">Metal</button>
+        <button class="opt-btn" data-style="graffiti mural art, urban texture, spray paint style, bold outlines" onclick="setStyle(this)">Graffiti</button>
+        <button class="opt-btn" data-style="old-school hot rod pinstripe art, flames, chrome, retro americana" onclick="setStyle(this)">Hot Rod</button>
+        <button class="opt-btn" data-style="minimalist vector illustration, clean lines, flat design, bold shapes, limited palette" onclick="setStyle(this)">Flat / Vector</button>
+        <button class="opt-btn" data-style="watercolor painting, soft edges, flowing color washes, artistic texture, impressionistic" onclick="setStyle(this)">Watercolor</button>
+        <button class="opt-btn" data-style="pixel art, 16-bit retro game style, vibrant colors, clean pixels" onclick="setStyle(this)">Pixel Art</button>
+        <button class="opt-btn" data-style="sticker art style, thick white outline, bold flat colors, clean background, die-cut ready" onclick="setStyle(this)">Sticker</button>
     </div>
 
     <!-- Aspect + Quality -->
     <div class="opt-row">
-        <span class="opt-label">Aspect</span>
-        <button class="opt-btn active" data-aspect="1:1" onclick="setAspect(this)">◼ 1:1 Square</button>
-        <button class="opt-btn" data-aspect="3:4" onclick="setAspect(this)">▯ 3:4 Portrait</button>
-        <button class="opt-btn" data-aspect="4:3" onclick="setAspect(this)">▭ 4:3 Landscape</button>
-        <button class="opt-btn" data-aspect="16:9" onclick="setAspect(this)">― 16:9 Wide</button>
+        <span class="opt-label">Shape</span>
+        <button class="opt-btn active" data-aspect="1:1" onclick="setAspect(this)">1:1 Square</button>
+        <button class="opt-btn" data-aspect="3:4" onclick="setAspect(this)">3:4 Portrait</button>
+        <button class="opt-btn" data-aspect="4:3" onclick="setAspect(this)">4:3 Landscape</button>
+        <button class="opt-btn" data-aspect="16:9" onclick="setAspect(this)">16:9 Wide</button>
     </div>
     <div class="opt-row">
-        <span class="opt-label">Quality</span>
+        <span class="opt-label">Size</span>
         <button class="opt-btn active" data-quality="standard" onclick="setQuality(this)">1K (1024px)</button>
-        <button class="opt-btn" data-quality="high" onclick="setQuality(this)">⬆ 1.5K (1536px)</button>
-        <button class="opt-btn" data-quality="ultra" onclick="setQuality(this)">★ 2K (2048px)</button>
-        <span class="opt-hint">&nbsp;HF models: actual resolution · Google models: prompt hint only</span>
+        <button class="opt-btn" data-quality="high" onclick="setQuality(this)">1.5K (1536px)</button>
+        <button class="opt-btn" data-quality="ultra" onclick="setQuality(this)">2K (2048px)</button>
     </div>
 
     <!-- Prompt + Refs -->
     <div class="prompt-refs-grid">
         <div>
-            <textarea id="creator-prompt" placeholder="Describe the image you want… e.g. 'a robot playing chess in a neon-lit café, cyberpunk style, t-shirt graphic, dark background'" oninput="updateCharCount(this)"></textarea>
+            <textarea id="creator-prompt" aria-label="Describe the picture" placeholder="Describe the picture you want, e.g. 'our red work van in front of a finished house, sunny day'" oninput="updateCharCount(this)"></textarea>
             <div class="prompt-meta">
-                <div style="display:flex;align-items:center;gap:10px;">
-                    <span id="char-count" style="font-size:0.74em;color:#475569;">0 chars</span>
-                    <span id="enhance-status" style="display:none;font-size:0.74em;color:#38a3d1;">⏳ Enhancing...</span>
+                <div>
+                    <span id="char-count">0 characters</span>
+                    <span id="enhance-status" style="display:none">Improving your words...</span>
                 </div>
                 <div class="prompt-btns">
                     <button class="sm-btn" onclick="clearPrompt()">Clear</button>
-                    <button class="sm-btn" onclick="randomPrompt()">✨ Inspire</button>
-                    <button class="sm-btn accent-blue" id="enhance-btn" onclick="enhancePrompt()">🦥 Enhance</button>
+                    <button class="sm-btn" onclick="randomPrompt()">Inspire me</button>
+                    <button class="sm-btn accent-blue" id="enhance-btn" onclick="enhancePrompt()">Enhance</button>
                 </div>
             </div>
         </div>
         <div>
-            <div class="ref-label">Reference images — upload to edit or combine (optional)</div>
+            <div class="ref-label">Reference pictures (optional)</div>
             <div class="ref-grid">
                 <div class="ref-slot" id="ref-0" onclick="document.getElementById('ref-input-0').click()">
                     <input type="file" id="ref-input-0" accept="image/*" style="display:none" onchange="loadRefImage(0,this)">
@@ -466,91 +234,78 @@
                     <div class="ref-placeholder">+</div>
                 </div>
             </div>
-            <button class="sm-btn" style="margin-top:7px;width:100%;" onclick="clearRefImages()">Clear all refs</button>
+            <button class="sm-btn" style="margin-top:8px;width:100%" onclick="clearRefImages()">Clear reference pictures</button>
         </div>
     </div>
 
-    <!-- Generate -->
+    <div class="err-line" id="gen-error" role="alert"></div>
+
     <div class="gen-wrap">
-        <button id="generate-btn" onclick="generateImage()">✨ Generate Image</button>
+        <button id="generate-btn" onclick="generateImage()">Generate Image</button>
     </div>
 
-    <!-- Loading -->
-    <div id="creator-loading">
-        <div class="spinner">🍌</div>
-        <div id="load-msg">Generating your image…</div>
-        <div style="margin-top:7px;font-size:0.83em;color:#475569;">Usually 5–20 seconds depending on model</div>
+    <div id="creator-loading" role="status">
+        <div class="spinner"></div>
+        <div id="load-msg">Making your picture...</div>
+        <div class="load-sub">Usually 5 to 20 seconds, depending on the model</div>
     </div>
 
-    <!-- Result -->
     <div id="creator-result">
         <div class="result-grid">
             <div>
-                <div class="result-label">Generated image — click to zoom</div>
+                <div class="result-label">Your picture (tap to enlarge)</div>
                 <div id="result-img-wrap">
-                    <img id="result-img" onclick="openLightbox(this.src, currentResultName())" />
+                    <img id="result-img" alt="The generated picture" onclick="openLightbox(this.src, currentResultName())" />
                 </div>
                 <div id="result-text"></div>
             </div>
             <div class="result-actions">
                 <div class="result-actions-title">Actions</div>
-                <button class="rab green" onclick="saveToGallery()">
-                    💾 Save to Gallery
-                    <div class="sub">Saves to server — always available</div>
-                </button>
-                <button class="rab teal" onclick="copyResultUrl()">
-                    📋 Copy Image URL
-                    <div class="sub">Copy server URL to clipboard</div>
-                </button>
-                <button class="rab accent-blue" onclick="downloadResult()">
-                    ⬇️ Download
-                    <div class="sub">Save image to your device</div>
-                </button>
-                <button class="rab amber" onclick="tweakImage()">
-                    🔧 Use in Prompt
-                    <div class="sub">Load as reference for next generation</div>
-                </button>
-                <button class="rab blue" onclick="generateVariation()">
-                    🔀 Generate Variation
-                    <div class="sub">Same prompt, new generation</div>
-                </button>
-                <button class="rab gray" onclick="clearResult()">
-                    ✕ Clear
-                    <div class="sub">Start fresh</div>
-                </button>
+                <button class="rab primary" onclick="saveToGallery()"><svg class="ic"><use href="#i-save"/></svg><span>Save to Gallery<span class="sub">Adds it to the list below</span></span></button>
+                <button class="rab" onclick="copyResultUrl()"><svg class="ic"><use href="#i-copy"/></svg><span>Copy link<span class="sub">To paste somewhere else</span></span></button>
+                <button class="rab" onclick="downloadResult()"><svg class="ic"><use href="#i-down"/></svg><span>Download<span class="sub">Save it on this device</span></span></button>
+                <button class="rab" onclick="tweakImage()"><svg class="ic"><use href="#i-edit"/></svg><span>Use in Prompt<span class="sub">As a reference for the next one</span></span></button>
+                <button class="rab" onclick="generateVariation()"><svg class="ic"><use href="#i-again"/></svg><span>Generate Variation<span class="sub">Same words, new picture</span></span></button>
+                <button class="rab" onclick="clearResult()"><svg class="ic"><use href="#i-x"/></svg><span>Start over<span class="sub">Empties the words and references</span></span></button>
             </div>
         </div>
     </div>
 
 </div><!-- /creator-card -->
 
-<!-- ═══════════ GALLERY ═══════════ -->
 <div class="gallery-section">
     <div class="gallery-header">
         <div>
-            <div class="gallery-title">💾 Saved Images</div>
-            <div class="gallery-sub">Stored on server · Persistent across sessions</div>
+            <div class="gallery-title">Saved Images</div>
+            <div class="gallery-sub">Kept on the server, on every device</div>
         </div>
         <span id="gallery-count"></span>
     </div>
+    <div class="err-line" id="gallery-error" role="alert"><span id="gallery-error-msg"></span><button class="sm-btn" onclick="loadGallery()">Try again</button></div>
     <div id="gallery-grid">
-        <div id="gallery-empty">Generate an image and click <strong>Save to Gallery</strong> to see it here</div>
+        <div id="gallery-empty">Nothing saved yet. Make a picture above, then tap <strong>Save to Gallery</strong>.</div>
     </div>
 </div>
 
-<!-- Lightbox -->
 <div id="lightbox" onclick="closeLightboxOnBg(event)">
     <img id="lightbox-img" src="" alt="">
     <div id="lightbox-actions" onclick="event.stopPropagation()">
-        <button onclick="copyLightboxUrl()">📋 Copy URL</button>
-        <button onclick="downloadLightboxImg()">⬇️ Download</button>
-        <button onclick="useLightboxAsRef()">🔧 Use in Prompt</button>
-        <button class="close-btn" onclick="closeLightbox()">✕ Close</button>
+        <button class="sm-btn" onclick="copyLightboxUrl()"><svg class="ic"><use href="#i-copy"/></svg>Copy link</button>
+        <button class="sm-btn" onclick="downloadLightboxImg()"><svg class="ic"><use href="#i-down"/></svg>Download</button>
+        <button class="sm-btn" onclick="useLightboxAsRef()"><svg class="ic"><use href="#i-edit"/></svg>Use in Prompt</button>
+        <button class="sm-btn" onclick="closeLightbox()"><svg class="ic"><use href="#i-x"/></svg>Close</button>
     </div>
 </div>
 
-<!-- Toast -->
-<div id="toast"></div>
+<div class="dlg" id="refDlg" role="dialog" aria-modal="true" aria-labelledby="refTitle">
+    <div class="dlg-box">
+        <h3 id="refTitle">The reference pictures will not be used</h3>
+        <p>This model makes a picture from words only.</p>
+        <div class="dlg-btns"><button class="sm-btn" id="refNo">Cancel</button><button class="sm-btn accent-blue" id="refYes">Generate without them</button></div>
+    </div>
+</div>
+
+<div id="toast" role="status"></div>
 
 <script>
 // ── State ──────────────────────────────────────────────────────────
@@ -585,13 +340,13 @@ function setAspect(btn)  { document.querySelectorAll('[data-aspect]').forEach(b=
 function setQuality(btn) { document.querySelectorAll('[data-quality]').forEach(b=>b.classList.remove('active')); btn.classList.add('active'); selectedQuality=btn.dataset.quality; }
 
 // ── Prompt ─────────────────────────────────────────────────────────
-function updateCharCount(ta) { document.getElementById('char-count').textContent = ta.value.length + ' chars'; }
-function clearPrompt() { const ta=document.getElementById('creator-prompt'); ta.value=''; document.getElementById('char-count').textContent='0 chars'; }
-function randomPrompt() { const p=INSPIRE_PROMPTS[Math.floor(Math.random()*INSPIRE_PROMPTS.length)]; document.getElementById('creator-prompt').value=p; document.getElementById('char-count').textContent=p.length+' chars'; }
+function updateCharCount(ta) { document.getElementById('char-count').textContent = ta.value.length + ' characters'; }
+function clearPrompt() { const ta=document.getElementById('creator-prompt'); ta.value=''; document.getElementById('char-count').textContent='0 characters'; }
+function randomPrompt() { const p=INSPIRE_PROMPTS[Math.floor(Math.random()*INSPIRE_PROMPTS.length)]; document.getElementById('creator-prompt').value=p; document.getElementById('char-count').textContent=p.length+' characters'; }
 
 async function enhancePrompt() {
     const idea = document.getElementById('creator-prompt').value.trim();
-    if (!idea) { toast('Type your rough idea first, then click Enhance!', 'err'); return; }
+    if (!idea) { toast('Type your idea first, then tap Enhance.', 'err'); return; }
     const btn = document.getElementById('enhance-btn');
     btn.disabled = true; btn.textContent = '...';
     document.getElementById('enhance-status').style.display = 'inline';
@@ -600,13 +355,13 @@ async function enhancePrompt() {
             method: 'POST', headers: {'Content-Type':'application/json'},
             body: JSON.stringify({ idea, quality: selectedQuality, style: selectedStyle }),
         });
-        const r = await resp.json();
-        if (!resp.ok || r.error) { toast('❌ Enhance failed: '+(r.error||'Unknown error'), 'err'); return; }
+        const r = await readAnswer(resp);
+        if (!resp.ok || r.error) { toast('Enhance did not work: '+(r.error||('error '+resp.status)), 'err'); return; }
         document.getElementById('creator-prompt').value = r.prompt;
-        document.getElementById('char-count').textContent = r.prompt.length + ' chars';
-        toast('✨ Prompt enhanced — review and generate!', 'ok');
-    } catch(e) { toast('❌ '+e.message, 'err'); }
-    finally { btn.disabled=false; btn.textContent='🦥 Enhance'; document.getElementById('enhance-status').style.display='none'; }
+        document.getElementById('char-count').textContent = r.prompt.length + ' characters';
+        toast('Improved. Read it, then tap Generate.', 'ok');
+    } catch(e) { toast('Enhance did not work. Check your connection and try again.', 'err'); }
+    finally { btn.disabled=false; btn.textContent='Enhance'; document.getElementById('enhance-status').style.display='none'; }
 }
 
 // ── Reference images ───────────────────────────────────────────────
@@ -621,7 +376,7 @@ function loadRefImage(index, input) {
         slot.innerHTML = `
             <input type="file" id="ref-input-${index}" accept="image/*" style="display:none" onchange="loadRefImage(${index},this)">
             <img src="${dataUrl}">
-            <button class="ref-remove" onclick="removeRef(event,${index})">✕</button>
+            <button class="ref-remove" aria-label="Remove this reference" onclick="removeRef(event,${index})"><svg class="ic"><use href="#i-x"/></svg></button>
         `;
     };
     reader.readAsDataURL(input.files[0]);
@@ -655,21 +410,21 @@ async function loadUrlAsRef(url, name) {
             slot.innerHTML = `
                 <input type="file" id="ref-input-${idx}" accept="image/*" style="display:none" onchange="loadRefImage(${idx},this)">
                 <img src="${dataUrl}">
-                <button class="ref-remove" onclick="removeRef(event,${idx})">✕</button>
+                <button class="ref-remove" aria-label="Remove this reference" onclick="removeRef(event,${idx})"><svg class="ic"><use href="#i-x"/></svg></button>
             `;
             document.querySelector('.creator-card').scrollIntoView({behavior:'smooth',block:'start'});
             setTimeout(()=>document.getElementById('creator-prompt').focus(), 400);
             toast(`"${name}" loaded as reference`, 'info');
         };
         reader.readAsDataURL(blob);
-    } catch(e) { toast('❌ Could not load image: '+e.message, 'err'); }
+    } catch(e) { toast('That picture could not be loaded.', 'err'); }
 }
 
 // Drag-and-drop
 ['ref-0','ref-1','ref-2','ref-3'].forEach((id,i)=>{
     const slot = document.getElementById(id);
     if (!slot) return;
-    slot.addEventListener('dragover', e => { e.preventDefault(); slot.style.borderColor='#38a3d1'; });
+    slot.addEventListener('dragover', e => { e.preventDefault(); slot.style.borderColor='#3b82f6'; });
     slot.addEventListener('dragleave', ()=>{ slot.style.borderColor=''; });
     slot.addEventListener('drop', e => {
         e.preventDefault(); slot.style.borderColor='';
@@ -682,7 +437,7 @@ async function loadUrlAsRef(url, name) {
 // ── Generate ───────────────────────────────────────────────────────
 async function generateImage() {
     let prompt = document.getElementById('creator-prompt').value.trim();
-    if (!prompt) { toast('Please enter a prompt first!', 'err'); return; }
+    if (!prompt) { toast('Describe the picture first.', 'err'); return; }
 
     if (selectedStyle) prompt += ', ' + selectedStyle;
 
@@ -697,13 +452,14 @@ async function generateImage() {
 
     const imgs = refImages.filter(Boolean).map(r=>({mime_type:r.mime_type, data:r.data}));
     if ((selectedModel.startsWith('imagen-') || isHF) && imgs.length>0)
-        if (!confirm('This model is text-to-image only and ignores reference images. Continue without them?')) return;
+        if (!(await askWithoutRefs())) return;
 
+    showError('');
     document.getElementById('creator-result').style.display = 'none';
     document.getElementById('creator-loading').style.display = 'block';
     document.getElementById('generate-btn').disabled = true;
 
-    const msgs = ['Generating your image…','Applying model magic…','Almost there…','Rendering final details…'];
+    const msgs = ['Making your picture...','Still working...'];
     let mi = 0;
     const msgTimer = setInterval(()=>{ document.getElementById('load-msg').textContent = msgs[mi++%msgs.length]; }, 4000);
 
@@ -712,8 +468,11 @@ async function generateImage() {
             method: 'POST', headers: {'Content-Type':'application/json'},
             body: JSON.stringify({ prompt, images:imgs, model:selectedModel, aspect:selectedAspect, quality:selectedQuality }),
         });
-        const result = await resp.json();
-        if (!resp.ok || result.error) { toast('❌ '+(result.error||'Generation failed'), 'err'); return; }
+        const result = await readAnswer(resp);
+        if (!resp.ok || result.error || !result.images || !result.images.length) {
+            showError('No picture was made: ' + (result.error || (resp.status === 401 ? 'you are signed out. Sign in again.' : 'the server answered with error ' + resp.status + '.')));
+            return;
+        }
 
         const img = result.images[0];
         if (result.notice) toast(result.notice, 'info');
@@ -730,8 +489,9 @@ async function generateImage() {
         document.getElementById('result-img').src = lastResult.dataUrl;
         document.getElementById('result-text').textContent = result.text || '';
         document.getElementById('creator-result').style.display = 'block';
+        if (!img.url) showError('This picture could not be saved on the server. Download it now or it will be lost.');
     } catch(e) {
-        toast('❌ Network error: '+e.message, 'err');
+        showError('No picture was made. Check your connection and try again.');
     } finally {
         clearInterval(msgTimer);
         document.getElementById('creator-loading').style.display = 'none';
@@ -739,6 +499,18 @@ async function generateImage() {
     }
 }
 
+async function readAnswer(resp) { try { return await resp.json(); } catch (e) { return {}; } }
+function showError(msg) { const el = document.getElementById('gen-error'); el.textContent = msg; el.classList.toggle('on', !!msg); }
+function askWithoutRefs() {
+    const dlg = document.getElementById('refDlg');
+    return new Promise(done => {
+        const end = ok => { dlg.classList.remove('on'); done(ok); };
+        document.getElementById('refYes').onclick = () => end(true);
+        document.getElementById('refNo').onclick = () => end(false);
+        dlg.onclick = e => { if (e.target === dlg) end(false); };
+        dlg.classList.add('on');
+    });
+}
 function currentResultName() { return lastResult?.name || 'AI Image'; }
 function generateVariation() { generateImage(); }
 
@@ -750,12 +522,12 @@ function tweakImage() {
     slot.innerHTML = `
         <input type="file" id="ref-input-0" accept="image/*" style="display:none" onchange="loadRefImage(0,this)">
         <img src="${lastResult.dataUrl}">
-        <button class="ref-remove" onclick="removeRef(event,0)">✕</button>
+        <button class="ref-remove" aria-label="Remove this reference" onclick="removeRef(event,0)"><svg class="ic"><use href="#i-x"/></svg></button>
     `;
     document.getElementById('creator-result').style.display = 'none';
     document.getElementById('creator-prompt').scrollIntoView({behavior:'smooth'});
     setTimeout(()=>document.getElementById('creator-prompt').focus(), 300);
-    toast('Image loaded as reference — update the prompt to edit it', 'info');
+    toast('Added as a reference. Change the words to edit it.', 'info');
 }
 
 function clearResult() {
@@ -766,9 +538,8 @@ function clearResult() {
 
 async function copyResultUrl() {
     if (!lastResult) return;
-    if (lastResult.dataUrl.startsWith('data:')) { toast('⚠️ Image not yet saved to server', 'err'); return; }
-    try { await navigator.clipboard.writeText(window.location.origin + lastResult.dataUrl); toast('📋 URL copied!', 'ok'); }
-    catch(e) { toast('Copy failed — try right-clicking the image', 'err'); }
+    if (lastResult.dataUrl.startsWith('data:')) { toast('This picture is not saved on the server yet.', 'err'); return; }
+    copyUrl(lastResult.dataUrl);
 }
 
 // ── Download ───────────────────────────────────────────────────────
@@ -811,32 +582,45 @@ function _galleryCard(entry) {
     const el = document.createElement('div');
     el.className = 'gcard';
     el.dataset.url = entry.url;
-    const sUrl  = (entry.url||'').replace(/'/g,"\\'");
-    const sName = (entry.name||'AI Image').replace(/'/g,"\\'");
+    const name = entry.name || 'AI Image';
     el.innerHTML = `
-        <div class="gcard-img">
-            <img src="${entry.url}" alt="${entry.name||'AI Image'}" loading="lazy" onclick="openLightbox('${sUrl}','${sName}')">
-        </div>
+        <div class="gcard-img"><img loading="lazy"></div>
         <div class="gcard-body">
-            <div class="gcard-name" title="${entry.name||''}">${entry.name||'AI Image'}</div>
+            <div class="gcard-name"></div>
             <div class="gcard-actions">
-                <button onclick="useLightboxUrlAsRef('${sUrl}','${sName}')">🔧 Use</button>
-                <button onclick="copyUrl('${sUrl}')">📋 Copy</button>
-                <button onclick="downloadFromUrl('${sUrl}','${sName}.png')">⬇️</button>
-                <button class="del" onclick="removeFromGallery('${sUrl}',this.closest('.gcard'))">✕</button>
+                <button title="Use in Prompt" aria-label="Use in Prompt"><svg class="ic"><use href="#i-edit"/></svg></button>
+                <button title="Copy link" aria-label="Copy link"><svg class="ic"><use href="#i-copy"/></svg></button>
+                <button title="Download" aria-label="Download"><svg class="ic"><use href="#i-down"/></svg></button>
+                <button title="Remove from this list" aria-label="Remove from this list"><svg class="ic"><use href="#i-x"/></svg></button>
             </div>
-        </div>
-    `;
+        </div>`;
+    const img = el.querySelector('img');
+    img.src = entry.url; img.alt = name;
+    img.onclick = () => openLightbox(entry.url, name);
+    const label = el.querySelector('.gcard-name');
+    label.textContent = name; label.title = name;
+    const [use, copy, down, remove] = el.querySelectorAll('.gcard-actions button');
+    use.onclick = () => useLightboxUrlAsRef(entry.url, name);
+    copy.onclick = () => copyUrl(entry.url);
+    down.onclick = () => downloadFromUrl(entry.url, name + '.png');
+    remove.onclick = () => removeFromGallery(entry.url);
     return el;
 }
 
 async function loadGallery() {
+    const err = document.getElementById('gallery-error');
     try {
         const resp = await fetch('/api/image-gen/saved');
-        if (!resp.ok) throw new Error('server error');
+        if (!resp.ok) throw new Error(resp.status === 401 ? 'You are signed out. Sign in again to see your saved pictures.' : 'Your saved pictures could not be loaded (error ' + resp.status + ').');
         galleryItems = await resp.json();
+        err.classList.remove('on');
         renderGallery();
-    } catch(e) { console.warn('[Gallery] Load failed:', e.message); }
+    } catch(e) {
+        console.warn('[Gallery] Load failed:', e.message);
+        document.getElementById('gallery-error-msg').textContent = e instanceof TypeError || e instanceof SyntaxError ? 'Your saved pictures could not be loaded. Check your connection.' : e.message;
+        err.classList.add('on');
+        document.getElementById('gallery-empty').style.display = 'none';
+    }
 }
 
 function renderGallery() {
@@ -851,39 +635,40 @@ function renderGallery() {
     [...galleryItems].reverse().forEach(entry => grid.insertBefore(_galleryCard(entry), empty));
 }
 
+async function galleryCall(method, body) {
+    const resp = await fetch('/api/image-gen/saved', { method, headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+    if (!resp.ok) throw new Error('error ' + resp.status);
+}
+
 async function saveToGallery() {
     if (!lastResult) return;
     const entry = { name: lastResult.name, url: lastResult.dataUrl, ts: Date.now() };
-    if (lastResult.dataUrl.startsWith('data:')) { toast('⚠️ Image not saved to server yet — generation may have failed', 'err'); return; }
+    if (lastResult.dataUrl.startsWith('data:')) { toast('This picture is not saved on the server, so it cannot be listed. Download it instead.', 'err'); return; }
     try {
-        await fetch('/api/image-gen/saved', {
-            method:'POST', headers:{'Content-Type':'application/json'},
-            body: JSON.stringify(entry),
-        });
-        galleryItems.push(entry);
+        await galleryCall('POST', entry);
+        galleryItems = galleryItems.filter(e => e.url !== entry.url).concat(entry);
         renderGallery();
-        toast('✅ Saved to gallery!', 'ok');
-        // Scroll to gallery
+        toast('Saved to your gallery.', 'ok');
         document.querySelector('.gallery-section').scrollIntoView({behavior:'smooth',block:'start'});
-    } catch(e) { toast('❌ Save failed: '+e.message, 'err'); }
+    } catch(e) { toast('It was not saved. Try again.', 'err'); }
 }
 
-async function removeFromGallery(url, cardEl) {
-    cardEl?.remove();
-    galleryItems = galleryItems.filter(e=>e.url!==url);
-    document.getElementById('gallery-count').textContent = galleryItems.length + ' image' + (galleryItems.length===1?'':'s');
-    if (galleryItems.length===0) document.getElementById('gallery-empty').style.display='block';
-    try {
-        await fetch('/api/image-gen/saved', {
-            method:'DELETE', headers:{'Content-Type':'application/json'},
-            body: JSON.stringify({url}),
-        });
-    } catch(e) {}
+// Removing only takes the picture off this list (the file stays in Uploads), and it can be undone.
+async function removeFromGallery(url) {
+    const entry = galleryItems.find(e => e.url === url);
+    try { await galleryCall('DELETE', { url }); }
+    catch(e) { toast('It was not removed. Try again.', 'err'); return; }
+    galleryItems = galleryItems.filter(e => e.url !== url);
+    renderGallery();
+    toast('Removed from the list.', 'info', async () => {
+        try { await galleryCall('POST', entry); galleryItems = galleryItems.concat(entry); renderGallery(); toast('Put back.', 'ok'); }
+        catch(e) { toast('It could not be put back. The picture is still in your Uploads.', 'err'); }
+    });
 }
 
 async function copyUrl(url) {
-    try { await navigator.clipboard.writeText(window.location.origin+url); toast('📋 URL copied!', 'ok'); }
-    catch(e) { toast('Copy failed', 'err'); }
+    try { await navigator.clipboard.writeText(new URL(url, window.location.origin).href); toast('Link copied.', 'ok'); }
+    catch(e) { toast('Copying did not work on this device. Use Download instead.', 'err'); }
 }
 function useLightboxUrlAsRef(url, name) { loadUrlAsRef(url, name); closeLightbox(); }
 
@@ -897,21 +682,24 @@ function openLightbox(src, name='') {
 function closeLightbox() { document.getElementById('lightbox').classList.remove('open'); }
 function closeLightboxOnBg(e) { if(e.target===document.getElementById('lightbox')) closeLightbox(); }
 
-async function copyLightboxUrl() {
-    try { await navigator.clipboard.writeText(window.location.origin+_lbUrl); toast('📋 URL copied!','ok'); }
-    catch(e) { toast('Copy failed','err'); }
-}
+function copyLightboxUrl() { copyUrl(_lbUrl); }
 function downloadLightboxImg() { downloadFromUrl(_lbUrl, (_lbName||'image')+'.png'); }
 function useLightboxAsRef() { loadUrlAsRef(_lbUrl, _lbName); closeLightbox(); }
 
 // ── Toast ──────────────────────────────────────────────────────────
 let _toastTimer;
-function toast(msg, type='') {
+function toast(msg, type='', undo=null) {
     const el = document.getElementById('toast');
     el.textContent = msg;
+    if (undo) {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'sm-btn accent-blue'; b.textContent = 'Undo';
+        b.onclick = () => { el.className = ''; undo(); };
+        el.appendChild(b);
+    }
     el.className = 'show' + (type?' '+type:'');
     clearTimeout(_toastTimer);
-    _toastTimer = setTimeout(()=>el.className='', 3200);
+    _toastTimer = setTimeout(()=>el.className='', undo ? 10000 : 4000);
 }
 
 // ── Init ───────────────────────────────────────────────────────────

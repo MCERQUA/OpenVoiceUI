@@ -30,8 +30,9 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import requests as http_requests
+from urllib3.exceptions import NewConnectionError
 import urllib3
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, g, has_request_context, jsonify, request
 
 # ---------------------------------------------------------------------------
 # Paths & config
@@ -44,7 +45,7 @@ from services import quick_cues
 from services.suno_prompt_sanitizer import sanitize_suno_inputs, sanitize_suno_payload
 from services.safe_open import Anchored  # no-follow I/O under agent-writable roots
 from services.paths import CANVAS_PAGES_DIR as _CANVAS_ROOT  # stems live in canvas-pages/_data
-from services import suno_guard
+from services import suno_guard, suno_limit
 
 GENERATED_MUSIC_DIR.mkdir(parents=True, exist_ok=True)
 GENERATED_METADATA_FILE = GENERATED_MUSIC_DIR / 'generated_metadata.json'
@@ -176,18 +177,363 @@ def _provider_receipt(op: str, units: str = '1') -> None:
 # Daily cap + 3-retry rule are PROBATION: in the default 'shadow' mode they only log
 # "[probation] would-block" and append generated_music/suno-guard-log.jsonl (the host's
 # scripts/suno-spend-guard.py independently re-derives the same verdicts from the task log and
-# alerts host). SUNO_GUARD_MODE=enforce is the single flag that makes them refuse — Mike's go only.
+# alerts host). Two switches make them refuse, on the owner's go only: SUNO_GUARD_MODE=enforce (daily cap)
+# and SUNO_REPEAT_RULE=enforce (same request again). Both off = log only.
 # ---------------------------------------------------------------------------
-def _spend_guard(op: str, text: str, title: str, body: dict):
-    """Return (refusal_response_or_None, fingerprint). Never raises; a guard fault = allow."""
+_guard_lock = threading.Lock()
+_guard_inflight: dict = {}   # reservation id -> row for a submission that is not in the task log yet
+_song_log_failed = False     # a song row could not be written; the next check must write before it trusts
+UNCLEAR = 'unclear-'         # task_id of a counted song whose order got an unclear answer
+_unconfirmed: dict = {}      # task_id -> when to ask again: reported failed, not yet settled
+_CONFIRM_MAX = 200
+
+
+def _release_reservation(_exc=None) -> None:
+    if has_request_context():
+        _guard_inflight.pop(g.pop('suno_reservation', None), None)
+
+
+def _end_reservation(_exc=None) -> None:
+    """End of the request. A slot with no song row goes back, unless the order went out and the answer
+    does not clearly say the provider did not take it: then it stays counted and one alarm is raised."""
+    if not has_request_context():
+        return
+    sent = g.pop('suno_sent', False)
+    rid = g.pop('suno_reservation', None)
+    if not rid:
+        return
+    with _guard_lock:
+        if not sent:
+            _guard_inflight.pop(rid, None)
+            suno_limit.count_forget(time.time(), rid)
+            return
+        row = _guard_inflight.get(rid)       # the row stays in _guard_inflight
+        if row:
+            row['task_id'] = UNCLEAR + rid   # in no song log, so it is added to the log's count too
+        if row and not suno_limit.count_add(time.time(), {k: row[k] for k in ('ts', 'op', 'task_id', 'rfp')},
+                                            replaces=rid):
+            _alarm('count-unusable' if suno_limit.kept() else 'count-not-kept')
+    _alarm('answer-unclear')
+    logger.error(f'Suno guard: unclear provider answer; the song stays counted tenant={_RECEIPT_TENANT}')
+
+
+def _never_connected(exc: Exception) -> bool:
+    """True only when the connection was never opened, so nothing can have reached the provider."""
+    if isinstance(exc, http_requests.exceptions.ConnectTimeout):
+        return True
+    if not isinstance(exc, http_requests.exceptions.ConnectionError):
+        return False
+    return isinstance(getattr(exc.args[0] if exc.args else None, 'reason', None), NewConnectionError)
+
+
+def _clearly_refused(resp) -> bool:
+    """True for a readable refusal: HTTP 4xx, or HTTP 200 whose body carries a 4xx code."""
+    try:
+        status = resp.status_code
+        if status == 200:
+            status = int(resp.json().get('code'))
+        return 400 <= status < 500 and status != 408
+    except Exception:
+        return False
+
+
+def _post_song(url: str, **kwargs):
+    """The POST that orders a song. With a slot reserved, notes whether the provider may have taken it."""
+    if not (has_request_context() and g.get('suno_reservation')):
+        return http_requests.post(url, **kwargs)
+    g.suno_sent = True
+    try:
+        resp = http_requests.post(url, **kwargs)
+    except Exception as exc:
+        if _never_connected(exc):
+            g.suno_sent = False
+        raise
+    if _clearly_refused(resp):
+        g.suno_sent = False
+    return resp
+
+
+def _guard_log(row: dict) -> None:
+    try:
+        with Anchored(GENERATED_MUSIC_DIR, GENERATED_MUSIC_DIR / 'suno-guard-log.jsonl').open('a') as f:
+            f.write(json.dumps(row) + '\n')
+    except Exception:
+        pass
+
+
+def _prior_submissions(since_epoch: float):
+    """(rows, bad_lines). rows is None when the log itself cannot be read. Always said out loud."""
+    stats = {}
+    try:
+        rows = suno_guard.load_submissions(GENERATED_MUSIC_DIR / 'suno-task-log.jsonl', since_epoch=since_epoch,
+                                           root=GENERATED_MUSIC_DIR, strict=True, stats=stats,
+                                           count_broken=_switched_on())
+    except OSError as exc:
+        logger.error(f'Suno guard: cannot tell (task log unreadable: {type(exc).__name__}) '
+                     f'tenant={_RECEIPT_TENANT}')
+        return None, 0
+    bad = stats.get('bad', 0)
+    if bad:
+        broken = stats.get('broken', 0)
+        note = f' ({broken} broken, each counted as one song)' if broken else ''
+        logger.warning(f'Suno guard: skipped {bad} unreadable line(s) in the task log, the rest are counted'
+                       f'{note} tenant={_RECEIPT_TENANT}')
+    return rows, bad
+
+
+# The actions that make a song, and every request field they read: words, then numbers and yes/no.
+_SONG_ACTIONS = frozenset({'generate', 'jingle', 'extend', 'cover', 'add_vocals', 'add_instrumental',
+                           'replace_section'})
+_SONG_TEXT_FIELDS = ('prompt', 'style', 'title', 'lyrics', 'brand', 'tags', 'full_lyrics', 'negative_tags',
+                     'model', 'filename', 'audio_id', 'task_id', 'song_url', 'vocal_gender', 'persona_id',
+                     'personaId', 'persona_model', 'personaModel')
+_SONG_SCALAR_FIELDS = ('instrumental', 'voice', 'bare', 'repeat', 'continue_at', 'start_time', 'end_time',
+                       'owner_confirmed')
+
+
+def _odd_song_field(body: dict):
+    """With a switch on, refuse a song request holding a value of the wrong kind (a list where words
+    belong). The guard cannot count what it cannot read. null is the same as not sent."""
+    if not _switched_on() or _never_refused():
+        return None
+    try:
+        if suno_limit.server_processes() > 1:
+            return None      # not armed; _spend_guard says so
+    except Exception:
+        pass                 # _spend_guard refuses on this
+    bad = [k for k in _SONG_TEXT_FIELDS if body.get(k) is not None and not isinstance(body[k], str)]
+    bad += [k for k in _SONG_SCALAR_FIELDS
+            if body.get(k) is not None and not isinstance(body[k], (str, int, float))]
+    if not bad:
+        return None
+    logger.warning(f'Suno song refused: wrong kind of value in {", ".join(bad)}')
+    return jsonify({'action': 'error',
+                    'response': f'Nothing was made: send {", ".join(bad)} as plain text.'}), 400
+
+
+def _switched_on() -> bool:
+    return suno_guard.mode() == 'enforce' or suno_guard.repeat_mode() == 'enforce'
+
+
+def _owner_login() -> bool:
+    """True only for a request signed in as the owner. SUNO_OWNER_LOGIN_IDS holds the login id(s);
+    g.clerk_user_id is set by app.py after it verified the session. An agent key never sets it, and
+    nothing in the request body or address is read. Unset = nobody is exempt."""
+    if not has_request_context():
+        return False
+    ids = {x.strip() for x in os.environ.get('SUNO_OWNER_LOGIN_IDS', '').split(',') if x.strip()}
+    uid = g.get('clerk_user_id')
+    return bool(uid) and uid in ids
+
+
+def _never_refused() -> bool:
+    """Mike's own two accounts, whoever calls, and the owner's login on any account. The account name is
+    the container's JAMBOT_TENANT, read once at start; nothing in a request can change it."""
+    return _RECEIPT_TENANT.strip().lower() in suno_guard.OWN_ACCOUNTS or _owner_login()
+
+
+def _alarm(kind: str) -> None:
+    suno_limit.alarm(kind, _RECEIPT_TENANT.strip().lower(), time.time(), GENERATED_MUSIC_DIR)
+
+
+def _cannot_check(kind: str, op: str, fp: str):
+    """The limit cannot be checked: refuse a client account; allow whoever is never refused.
+    An account that cannot be named counts as a client. Returns the refusal, or None to allow."""
+    tenant = _RECEIPT_TENANT.strip().lower()
+    refuse = not _never_refused()
+    _alarm(kind)
+    logger.error(f'Suno guard: cannot tell ({kind}) tenant={tenant}; '
+                 f'{"song refused" if refuse else "nothing refused"}')
+    _guard_log({'ts': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'op': op, 'fp': fp,
+                'cannot_tell': True, 'refused': refuse, 'tenant': tenant})
+    if not refuse:
+        return None
+    return _limit_refusal(suno_guard.CANNOT_CHECK, suno_guard.CANNOT_CHECK_FACTS), 429
+
+
+def _limit_refusal(notice: str, facts: str):
+    return jsonify({'action': 'error', 'guard': 'suno-spend', 'response': notice, 'facts': facts,
+                    'agent_note': f'Facts: {facts} Tell the owner in your own words.'})
+
+
+def _give_back(task_id: str) -> bool:
+    """Call only when the provider's own answer says the song failed. False: it is not marked yet."""
+    if not (task_id and _switched_on()):
+        return True
+    with _guard_lock:
+        return suno_limit.count_failed(time.time(), task_id)
+
+
+def _provider_settled(task_id: str) -> bool:
+    """A failure was reported for this order. The webhook is accepted unsigned, so it is only a hint:
+    ask the provider. True when nothing is left to do: the song was made, or the provider says it
+    failed and it has left the count. Never raises."""
+    try:
+        if _song_saved_for_task(task_id):
+            return True
+        check = http_requests.get(
+            f'{SUNO_API_BASE}/api/v1/generate/record-info',
+            headers={'Authorization': f'Bearer {SUNO_API_KEY}'},
+            params={'taskId': task_id},
+            timeout=15,
+        )
+        answer = check.json()
+        if check.status_code != 200 or answer.get('code') != 200:
+            return False
+        status = (answer.get('data') or {}).get('status')
+        if status in _SONG_FAILED_STATES:
+            return _give_back(task_id)
+        return status == 'SUCCESS'
+    except Exception as exc:
+        logger.warning(f'Suno limit: could not confirm a failed song: {type(exc).__name__}')
+        return False
+
+
+def _ask_later(task_id: str) -> None:
+    """The collector asks the provider again, for as long as the order can still be in the count."""
+    now = time.time()
+    if task_id not in _unconfirmed and len(_unconfirmed) >= _CONFIRM_MAX:
+        return
+    _unconfirmed.setdefault(task_id, {'since': now, 'tries': 0, 'next': now + _collect_delay(0)})
+    _wake_collector()
+
+
+def _confirm_due(now: float) -> None:
+    for task_id, ask in list(_unconfirmed.items()):
+        if now - ask['since'] >= suno_limit.COUNT_KEEP_S:
+            _unconfirmed.pop(task_id, None)
+            continue
+        if now < ask['next']:
+            continue
+        ask['tries'] += 1
+        ask['next'] = now + _collect_delay(ask['tries'])
+        if _provider_settled(task_id):
+            _unconfirmed.pop(task_id, None)
+
+
+def _recheck_failed(task_ids) -> None:
+    """After a restart: a song the task log calls failed or given up, and the count has not marked as
+    failed, is asked about again."""
+    if not (task_ids and _switched_on()):
+        return
+    try:
+        with _guard_lock:
+            left = suno_limit.count_not_given_back(time.time(), task_ids)
+    except Exception as exc:
+        logger.warning(f'Suno limit: failed songs not looked at again: {type(exc).__name__}')
+        return
+    for task_id in left:
+        _ask_later(task_id)
+
+
+def _give_back_if_provider_failed(task_id: str) -> None:
+    """The webhook reported a failure. Never raises."""
+    if task_id and _switched_on() and not _provider_settled(task_id):
+        _ask_later(task_id)
+
+
+def _song_log_writable() -> bool:
+    """Asked before money is spent. After a failed write, only a real write proves it works again."""
+    global _song_log_failed
+    try:
+        with Anchored(GENERATED_MUSIC_DIR, GENERATED_MUSIC_DIR / 'suno-task-log.jsonl').open('ab') as f:
+            if _song_log_failed:
+                f.write(b'\n')
+                f.flush()
+                os.fsync(f.fileno())
+    except OSError:
+        return False
+    _song_log_failed = False
+    return True
+
+
+def _armed() -> bool:
+    """False when more than one server process is seen: the in-memory lock cannot hold then."""
+    count = suno_limit.server_processes()
+    if count <= 1:
+        return True
+    logger.error(f'Suno limit NOT ARMED: {count} server processes are running and it needs exactly one; '
+                 f'nothing is refused')
+    _alarm('processes')
+    return False
+
+
+def _count_private(row: dict) -> None:
+    """A bought song also goes into the server-private count. Only with a switch on; never raises."""
+    try:
+        if not _switched_on() or row.get('op') not in suno_guard.GEN_OPS:
+            return
+        now = time.time()
+        rid = g.get('suno_reservation') if has_request_context() else None
+        tid = str(row.get('task_id') or f"noid-{suno_guard._epoch(row.get('ts'))}")   # as the log reader names it
+        kept = {'ts': now, 'op': row['op'], 'task_id': str(rid or tid), 'tid': tid,
+                'rfp': str(row.get('req_fp') or '')}
+        if not suno_limit.count_add(now, kept):
+            _alarm('count-unusable' if suno_limit.kept() else 'count-not-kept')
+    except Exception as exc:  # the count must never touch a song that is already bought
+        logger.error(f'Suno limit: song not counted privately: {type(exc).__name__}')
+
+
+def _count_cut_off(now: float) -> None:
+    """Caller holds _guard_lock."""
+    if suno_limit.count_cut_off(now, set(_guard_inflight)):
+        _alarm('order-cut-off')
+        logger.error(f'Suno guard: the app stopped while a song order was open; it stays counted '
+                     f'tenant={_RECEIPT_TENANT}')
+
+
+def _larger_verdict(one: dict, two: dict) -> dict:
+    """Daily cap from whichever count of today is larger, repeat rule from whichever count is larger."""
+    day, rep = max(one, two, key=lambda v: v['day_count']), max(one, two, key=lambda v: v['retry_count'])
+    reasons = ([r for r in day['reasons'] if r.startswith('daily-cap')]
+               + [r for r in rep['reasons'] if not r.startswith('daily-cap')])
+    return {'would_block': bool(reasons), 'reasons': reasons,
+            'day_count': day['day_count'], 'retry_count': rep['retry_count'],
+            'retry_free_at': max(one['retry_free_at'], two['retry_free_at'])}
+
+
+def _spend_guard(op: str, text: str, title: str, body: dict, fields: dict = None):
+    """Return (refusal_response_or_None, fingerprint). Never raises."""
+    refusal, fp, armed = None, '', False
+    if _switched_on():
+        try:
+            armed = _armed()
+        except Exception as exc:
+            logger.error(f'Suno guard: process check failed: {type(exc).__name__}')
+            refusal = _cannot_check('guard-fault', op, fp)
+    if armed:
+        refusal, fp = _spend_guard_switched_on(op, text, title, body, fields)
+    elif refusal is None and op in ('song', 'jingle'):
+        # Not armed: behave as before this change (songs and jingles only, log only).
+        refusal, fp = _spend_guard_log_only(op, text, title, body)
+    if refusal is None:
+        _count_repeat(op, text, title, fields)
+    return refusal, fp
+
+
+def _count_repeat(op: str, text: str, title: str, fields: dict = None) -> None:
+    """While the repeat rule is off, only count what it would have refused."""
+    try:
+        if op not in suno_guard.GEN_OPS or suno_guard.repeat_mode() == 'enforce' or _owner_login():
+            return
+        rid = suno_guard.request_fingerprint(op, fields if fields is not None else {'text': text, 'title': title})
+        g.suno_tally_id = rid        # remembered as taken only when the provider accepts it
+        suno_limit.tally_look(time.time(), rid, suno_guard.DEFAULT_RETRY_LIMIT,
+                              suno_guard.DEFAULT_RETRY_WINDOW_S, GENERATED_MUSIC_DIR)
+    except Exception as exc:
+        logger.debug(f'Suno repeat count skipped: {type(exc).__name__}')
+
+
+def _spend_guard_log_only(op: str, text: str, title: str, body: dict):
+    """The guard with the switches off: the same id and rows as before the limit; it can refuse nothing.
+    A damaged, unreadable or very long task log is logged differently than before."""
     fp = ''
     try:
         fp = suno_guard.fingerprint(text, title)
         owner_ok = str(body.get('owner_confirmed', '')).lower() in ('1', 'true', 'yes')
         now = time.time()
-        prior = suno_guard.load_submissions(GENERATED_MUSIC_DIR / 'suno-task-log.jsonl',
-                                            since_epoch=now - 2 * 86400, root=GENERATED_MUSIC_DIR)
-        verdict = suno_guard.evaluate(prior, op=op, fp=fp, now=now, owner_confirmed=owner_ok,
+        prior, _bad = _prior_submissions(now - 2 * 86400)
+        verdict = suno_guard.evaluate(prior or [], op=op, fp=fp, now=now, owner_confirmed=owner_ok,
                                       daily_cap=suno_guard.daily_cap())
         if not verdict['reasons']:
             return None, fp
@@ -196,26 +542,14 @@ def _spend_guard(op: str, text: str, title: str, body: dict):
                'op': op, 'fp': fp, 'would_block': verdict['would_block'],
                'day_count': verdict['day_count'], 'retry_count': verdict['retry_count'],
                'reasons': verdict['reasons'], 'tenant': _RECEIPT_TENANT}
-        try:
-            with Anchored(GENERATED_MUSIC_DIR, GENERATED_MUSIC_DIR / 'suno-guard-log.jsonl').open('a') as f:
-                f.write(json.dumps(row) + '\n')
-        except Exception:
-            pass
+        _guard_log(row)
         if not verdict['would_block']:
             logger.info(f"Suno guard: owner_confirmed past {'; '.join(verdict['reasons'])}")
             return None, fp
         logger.warning(f"[probation] would-block suno {op} mode={mode} tenant={_RECEIPT_TENANT} "
                        f"day_count={verdict['day_count']} retry_count={verdict['retry_count']} "
                        f"reason={'; '.join(verdict['reasons'])}")
-        if mode != 'enforce':
-            return None, fp
-        return (jsonify({'action': 'error', 'guard': 'suno-spend',
-                         'response': ('Paused before spending more Suno credits: '
-                                      + '; '.join(verdict['reasons'])
-                                      + '. Send the owner the best take so far and ask; resend with '
-                                        'owner_confirmed=true only after the OWNER says to make more. '
-                                        'Every generation already returns 2 versions — do not make '
-                                        'extra variants nobody asked for.')}), 429), fp
+        return None, fp
     except Exception as exc:  # a guard bug must never stop a paid-for request
         logger.warning(f'Suno guard skipped: {exc}')
         return None, fp
@@ -233,6 +567,104 @@ def _append_log_row(row: dict) -> None:
         f.write(lead + json.dumps(row).encode() + b'\n')
 
 
+def _spend_guard_switched_on(op: str, text: str, title: str, body: dict, fields: dict = None):
+    """At least one switch is on and the limit is armed: count, reserve and refuse."""
+    fp = ''
+    tenant = _RECEIPT_TENANT.strip().lower()
+    try:
+        rfp = suno_guard.request_fingerprint(op, fields if fields is not None else {'text': text, 'title': title})
+        fp = suno_guard.fingerprint(text, title) if op in ('song', 'jingle') else rfp
+        g.suno_req_fp = rfp          # _task_log puts it on the 'submitted' row
+        # "The owner said yes" sent by the caller is the agent's claim and counts for nothing. There is no
+        # server record of an owner's click or message yet, so this exception is refused.
+        claimed = str(body.get('owner_confirmed', '')).lower() in ('1', 'true', 'yes')
+        cap = suno_guard.daily_cap()
+        # One lock around clock + count + reserve: two songs at the same moment cannot both take the
+        # last slot. The clock is read INSIDE, or a slot reserved just after it would look "later"
+        # than this request and be left out of the count.
+        with _guard_lock:
+            now = time.time()
+            stamp = datetime.fromtimestamp(now, timezone.utc).isoformat(timespec='seconds')
+            for old in [k for k, r in _guard_inflight.items() if r['ts'] < now - 2 * 86400]:
+                _guard_inflight.pop(old, None)        # slots kept after an unclear answer
+            prior, bad = _prior_submissions(now - 2 * 86400)
+            if prior is None:
+                return _cannot_check('log-unreadable', op, fp), fp
+            if not _song_log_writable():
+                return _cannot_check('log-unwritable', op, fp), fp
+            try:
+                _count_cut_off(now)
+                counted = suno_limit.count_check(now, prior)
+            except Exception as exc:
+                logger.error(f'Suno guard: cannot tell (own song count: {type(exc).__name__}) tenant={tenant}')
+                kind = 'count-not-kept' if isinstance(exc, suno_limit.NotKept) else 'count-unusable'
+                return _cannot_check(kind, op, fp), fp
+            held = {r['task_id'] for r in _guard_inflight.values()}
+            unclear = [r for r in counted if r['task_id'].startswith(UNCLEAR) and r['task_id'] not in held]
+            # The repeat rule compares whole requests; a row without req_fp never matches.
+            # A song the server counted is dated by the server's row, not by the log's. A row dated later
+            # than the clock: suno_limit.count_time (a clock set back frees nothing).
+            server = {r[k]: r for r in counted for k in ('task_id', 'tid') if r[k]}
+
+            def dated(r):
+                kept = server.get(suno_limit.short(r['task_id']), r)
+                return dict(r, fp=r.get('rfp') or '',
+                            ts=suno_limit.count_time(kept['ts'], kept.get('seen', 0), now))
+            back = suno_limit.given_back(counted, cap)     # failed songs leave both counts
+
+            def live(many):
+                return [dated(r) for r in many if suno_limit.short(r['task_id']) not in back]
+            rows = live(prior + unclear + list(_guard_inflight.values()))
+            ids = {r['task_id'] for r in counted}
+            own = live(counted + [r for r in _guard_inflight.values() if r['task_id'] not in ids])
+            verdict = _larger_verdict(*[suno_guard.evaluate(x, op=op, fp=rfp, now=now, owner_confirmed=False,
+                                                            daily_cap=cap) for x in (rows, own)])
+            reasons = verdict['reasons']
+            daily = [r for r in reasons if r.startswith('daily-cap')]
+            repeat = [r for r in reasons if not r.startswith('daily-cap')]
+            lifted = bool(daily) and suno_guard.lifted(tenant, now)
+            exempt = _never_refused()
+            mode, repeat_mode = suno_guard.mode(), suno_guard.repeat_mode()
+            stopping = ((daily if mode == 'enforce' and not lifted else [])
+                        + (repeat if repeat_mode == 'enforce' else []))
+            refuse = bool(stopping) and not exempt
+            if not refuse and op in suno_guard.GEN_OPS:
+                rid = uuid.uuid4().hex
+                _guard_inflight[rid] = {'ts': now, 'op': op, 'task_id': rid, 'fp': fp, 'rfp': rfp}
+                g.suno_reservation = rid
+                # Written before the order goes out: a process killed during it leaves it counted.
+                if not suno_limit.count_add(now, {'ts': now, 'op': op, 'task_id': rid, 'rfp': rfp, 'open': True}):
+                    _alarm('count-unusable' if suno_limit.kept() else 'count-not-kept')
+        if not reasons:
+            return None, fp
+        would_block = verdict['would_block'] and (not lifted or bool(repeat))
+        row = {'ts': stamp, 'mode': mode, 'repeat_rule': repeat_mode, 'op': op, 'fp': fp,
+               'would_block': would_block, 'refused': refuse, 'day_count': verdict['day_count'],
+               'retry_count': verdict['retry_count'], 'reasons': reasons, 'tenant': tenant}
+        if exempt:
+            row['never_refused'] = True
+        if lifted:
+            row['lifted'] = True
+        if claimed:
+            row['claim_ignored'] = True
+        if bad:
+            row['bad_lines'] = bad
+        _guard_log(row)
+        if not would_block:
+            logger.info(f"Suno guard: allowed past {'; '.join(reasons)}")
+            return None, fp
+        logger.warning(f"[probation] would-block suno {op} mode={mode} repeat_rule={repeat_mode} tenant={tenant} "
+                       f"day_count={verdict['day_count']} retry_count={verdict['retry_count']} "
+                       f"refused={refuse} reason={'; '.join(reasons)}")
+        if not refuse:
+            return None, fp
+        notice, facts = suno_guard.refusal(stopping, now, cap, verdict['retry_free_at'])
+        return (_limit_refusal(notice, facts), 429), fp
+    except Exception as exc:  # a guard bug: a client is refused, the owner is not stopped
+        logger.error(f'Suno guard: guard fault {type(exc).__name__}: {exc}')
+        return _cannot_check('guard-fault', op, fp), fp
+
+
 def _task_log(event: str, **fields) -> None:
     """Durable append-only Suno task ledger — generated_music/suno-task-log.jsonl.
 
@@ -248,9 +680,23 @@ def _task_log(event: str, **fields) -> None:
         row = {'ts': datetime.now(timezone.utc).isoformat(timespec='seconds'),
                'event': event}
         row.update({k: v for k, v in fields.items() if v not in (None, '')})
-        _append_log_row(row)
+        if event == 'submitted' and has_request_context() and g.get('suno_req_fp'):
+            row['req_fp'] = g.suno_req_fp     # only ever set with a switch on
+        if event == 'submitted' and has_request_context() and g.get('suno_tally_id'):
+            suno_limit.tally_took(time.time(), g.suno_tally_id, suno_guard.DEFAULT_RETRY_WINDOW_S)
+        with _guard_lock:   # the row lands and its reservation goes in one step (no double count)
+            if event == 'submitted':
+                _count_private(row)     # first, so that a log that cannot be written does not skip it
+            _append_log_row(row)
+            if event == 'submitted':
+                _release_reservation()
     except Exception:  # never let telemetry touch the generation path
-        pass
+        if event == 'submitted' and has_request_context() and g.get('suno_reservation'):
+            # Bought but not written down: keep the slot in memory, and check writing before the next one.
+            global _song_log_failed
+            _song_log_failed = True
+            g.pop('suno_reservation')
+            _alarm('log-unwritable')
 
 
 def _sanitization_log_fields(sanitized) -> dict:
@@ -316,7 +762,7 @@ _FAILED_QUEUE_MAX = 10
 
 
 def _record_submit_rejection(kind: str, reason: str, title: str = '', brand: str = '',
-                             prompt: str = '') -> None:
+                             prompt: str = '', guard: str = '', facts: str = '') -> None:
     """Queue a submit-time refusal for the agent's next turn + write a durable task-log row."""
     entry = {
         'job_id': f'submit-{uuid.uuid4().hex[:12]}',
@@ -325,6 +771,8 @@ def _record_submit_rejection(kind: str, reason: str, title: str = '', brand: str
         'brand': brand,
         'title': title,
         'reason': reason,
+        'guard': guard,
+        'facts': facts,
         'failed_at': datetime.now().isoformat(),
     }
     with _suno_lock:
@@ -352,7 +800,8 @@ def _surface_submit_rejection(response):
 
         _record_submit_rejection(action, str(data.get('response') or 'refused'),
                                  title=_field('title'), brand=_field('brand'),
-                                 prompt=_field('prompt'))
+                                 prompt=_field('prompt'), guard=str(data.get('guard') or ''),
+                                 facts=str(data.get('facts') or ''))
     except Exception as exc:  # telemetry must never break the response
         logger.debug(f'submit-rejection surfacing skipped: {exc}')
     return response
@@ -510,6 +959,39 @@ def _safe_get(url: str, timeout=60, stream=False, require_https=False, suno_only
 
 suno_bp = Blueprint('suno', __name__)
 suno_bp.after_request(_surface_submit_rejection)   # SUNO-REJECT-SURFACED — see above
+suno_bp.teardown_request(_end_reservation)         # a clearly refused submit gives its slot back
+
+
+def _count_at_start() -> None:
+    """Never raises; the same is done again before every order."""
+    try:
+        with _guard_lock:
+            now = time.time()
+            _count_cut_off(now)
+            prior, _bad = _prior_submissions(now - 2 * 86400)
+            if prior:
+                suno_limit.count_check(now, prior)
+    except Exception as exc:
+        logger.error(f'Suno limit: the song count was not brought up to date at start: {type(exc).__name__}')
+
+
+@suno_bp.record_once
+def _say_whether_armed(_state):
+    """At start, with a switch on: take this process's slot and say in the log whether the limit is armed.
+    Then note orders a dead process left open, and take the song log into the server's own count."""
+    if not _switched_on():
+        return
+    try:
+        if _armed():
+            logger.warning('Suno limit armed: one server process')
+            if not suno_limit.kept():
+                logger.error('Suno limit: the song count folder is not mounted from the host; '
+                             'client songs are refused')
+                _alarm('count-not-kept')
+            else:
+                _count_at_start()
+    except Exception as exc:
+        logger.error(f'Suno limit: process check failed at start: {type(exc).__name__}; client songs are refused')
 
 # ---------------------------------------------------------------------------
 # Metadata helpers
@@ -710,6 +1192,11 @@ def handle_suno():
 
     if not SUNO_API_KEY:
         return jsonify({'action': 'error', 'response': 'SUNO_API_KEY not configured — add it to .env'})
+
+    if action in _SONG_ACTIONS:
+        _odd = _odd_song_field(body)
+        if _odd is not None:
+            return _odd
 
     try:
         # ------------------------------------------------------------------
@@ -930,7 +1417,9 @@ def _action_generate(_q, body: dict):
     if _lab_l or _lab_p:
         logger.info(f'Suno generate: section labels normalised {(_lab_l + _lab_p)[:6]}')
 
-    _refusal, _guard_fp = _spend_guard('song', lyrics or prompt or style, title, body)
+    _refusal, _guard_fp = _spend_guard('song', lyrics or prompt or style, title, body, fields={
+        'lyrics': lyrics, 'prompt': prompt, 'style': style, 'title': title, 'instrumental': instrumental,
+        'vocalGender': vocal_gender, 'personaId': persona_id, 'personaModel': persona_model, 'voice': use_voice})
     if _refusal is not None:
         return _refusal
 
@@ -992,7 +1481,7 @@ def _action_generate(_q, body: dict):
     logger.info(f'Suno generate: mode={"custom" if has_lyrics else "auto"} prompt={song_prompt[:80]}')
 
     try:
-        resp = http_requests.post(
+        resp = _post_song(
             f'{SUNO_API_BASE}/api/v1/generate',
             headers={'Authorization': f'Bearer {SUNO_API_KEY}', 'Content-Type': 'application/json'},
             json=request_body,
@@ -1210,7 +1699,12 @@ def _action_jingle(_q, body: dict):
     if not brand:
         return jsonify({'action': 'error', 'response': "Need a brand/company name to sing."})
 
-    _refusal, _guard_fp = _spend_guard('jingle', f'{brand} jingle', f'{brand} Jingle', body)
+    # What the caller asked for, before the random style preset is picked.
+    _yes = lambda k: str(_q(k) or body.get(k, False)).lower() in ('true', '1', 'yes')
+    _refusal, _guard_fp = _spend_guard('jingle', f'{brand} jingle', f'{brand} Jingle', body, fields={
+        'brand': brand, 'style': str(_q('style') or body.get('style', '')), 'instrumental': _yes('instrumental'),
+        'bare': _yes('bare'), 'repeat': str(_q('repeat') or body.get('repeat', 2)),
+        'vocalGender': str(_q('vocal_gender') or body.get('vocal_gender', 'm')).lower()})
     if _refusal is not None:
         return _refusal
 
@@ -1312,7 +1806,7 @@ def _action_jingle(_q, body: dict):
                 f'prompt={jingle_prompt[:120]!r}')
 
     try:
-        resp = http_requests.post(
+        resp = _post_song(
             f'{SUNO_API_BASE}/api/v1/generate',
             headers={'Authorization': f'Bearer {SUNO_API_KEY}', 'Content-Type': 'application/json'},
             json=request_body,
@@ -1479,7 +1973,8 @@ def _queue_failure(job_id: str, job: dict, task_id: str, reason: str) -> None:
 
 
 # record-info states that mean there will be no song. Anything else stays open; the
-# collector's bounded tries end it.
+# collector's bounded tries end it. CALLBACK_EXCEPTION is not one of them: it is about the provider's
+# call to us, and without audio it says nothing about the song, so such a song stays counted.
 _SONG_FAILED_STATES = frozenset({'CREATE_TASK_FAILED', 'GENERATE_AUDIO_FAILED',
                                  'SENSITIVE_WORD_ERROR', 'FAIL', 'FAILED', 'ERROR'})
 
@@ -1499,10 +1994,13 @@ def _no_audio_answer(job_id: str, job: dict) -> dict:
 
 
 def _give_up(job_id: str, job: dict, why: str) -> None:
-    """No more tries for this task, also not after a restart."""
+    """No more tries to fetch this task, also not after a restart."""
+    still_open = job.get('status') == 'generating'     # the provider never said how it ended
     job['status'] = 'no_audio'
     job['final'] = why
     _task_log('gave_up', task_id=job.get('task_id', ''), reason=why)
+    if still_open and why == 'gave_up' and _switched_on():
+        _ask_later(job.get('task_id', ''))     # it may still turn out to have failed
     if why != 'deleted':
         logger.error('Suno: gave up on task %s (%s): %s', job.get('task_id', ''),
                      why, _NO_AUDIO_REASONS[why])
@@ -1764,6 +2262,8 @@ def _song_status(job_id: str, job: dict, retry: bool = False) -> dict:
                 else:
                     reason = status_data.get('errorMessage') or status_data.get('msg') or gen_status or 'generation failed'
                     _fail_job(job_id, job, task_id, reason)
+                    if not _give_back(task_id):      # the provider's own answer: it no longer counts
+                        _ask_later(task_id)
                     return dict({
                         'action': 'failed',
                         'status': 'failed',
@@ -1840,6 +2340,7 @@ def _collect_delay(tries: int) -> int:
 
 def _collect_due(now: float = None) -> None:
     now = time.time() if now is None else now
+    _confirm_due(now)
     for job_id, job in list(suno_jobs.items()):
         if not _collectable(job):
             continue
@@ -1869,7 +2370,7 @@ def _collect_due(now: float = None) -> None:
 def _recover_jobs(now: float = None) -> None:
     """Put back the recent song tasks that have no saved file and no final row."""
     now = time.time() if now is None else now
-    submitted, too_old, closed = {}, set(), set()
+    submitted, too_old, closed, failed = {}, set(), set(), set()
     try:
         with Anchored(GENERATED_MUSIC_DIR, GENERATED_MUSIC_DIR / 'suno-task-log.jsonl').open(
                 errors='replace') as f:
@@ -1881,6 +2382,10 @@ def _recover_jobs(now: float = None) -> None:
                         continue
                     if row.get('filename') or row.get('event') in ('failed', 'gave_up'):
                         closed.add(task_id)
+                        ended = row.get('event'), row.get('reason')
+                        if ((ended[0] == 'failed' or ended == ('gave_up', 'gave_up')) and
+                                now - datetime.fromisoformat(row['ts']).timestamp() < suno_limit.COUNT_KEEP_S):
+                            failed.add(task_id)
                     elif row.get('event') == 'submitted' and row.get('op') in _COLLECT_OPS:
                         at = datetime.fromisoformat(row['ts']).timestamp()
                         if now - at < _COLLECT_FOR_S:
@@ -1891,6 +2396,7 @@ def _recover_jobs(now: float = None) -> None:
                     continue
     except OSError:
         return
+    _recheck_failed(sorted(failed))
     held = {j.get('task_id') for j in list(suno_jobs.values())}
     open_tasks = sorted(((at, t, row) for t, (at, row) in submitted.items()
                          if t not in closed and t not in held), reverse=True)
@@ -1932,7 +2438,7 @@ def _collector_run(recover: bool) -> None:
             logger.warning(f'Suno collector: could not read the task log: {exc}')
     while True:
         with _suno_lock:
-            if not any(_collectable(j) for j in list(suno_jobs.values())):
+            if not _unconfirmed and not any(_collectable(j) for j in list(suno_jobs.values())):
                 _collector_thread = None
                 return
         _collector_sleep()
@@ -2066,9 +2572,16 @@ def _submit_suno_job(endpoint: str, request_body: dict, kind: str,
     if SUNO_CALLBACK_URL:
         request_body.setdefault('callBackUrl', SUNO_CALLBACK_URL)
 
+    _text = ' '.join(str(request_body.get(k) or '') for k in ('audioId', 'prompt', 'title', 'infillStartS'))
+    # Same body rule as handle_suno: a GET body is not part of the request (and may not be an object).
+    body = (request.get_json(silent=True) or {}) if request.method == 'POST' else {}
+    _refusal, _guard_fp = _spend_guard(op or kind, _text, kind, body, fields=request_body)
+    if _refusal is not None:
+        return _refusal
+
     logger.info(f'Suno {kind}: POST {endpoint} body={json.dumps(request_body)[:300]}')
     try:
-        resp = http_requests.post(
+        resp = _post_song(
             f'{SUNO_API_BASE}{endpoint}',
             headers=_suno_headers(),
             json=request_body,
@@ -2114,7 +2627,7 @@ def _submit_suno_job(endpoint: str, request_body: dict, kind: str,
         _task_log('submitted', op=op or kind, task_id=task_id,
                   title=job.get('title', ''), style=job.get('style', ''),
                   prompt=(job.get('prompt', '') or '')[:300],
-                  v=_SUBMIT_ROW_V, instrumental=bool(job.get('instrumental', False)),
+                  fp=_guard_fp, v=_SUBMIT_ROW_V, instrumental=bool(job.get('instrumental', False)),
                   **_sanitization_log_fields(sanitized))
         return jsonify(_apply_sanitization_to_response({
             'action': 'generating',
@@ -3663,6 +4176,7 @@ def suno_callback():
                     _queue_failure(task_id, {}, task_id, reason)
                     _task_log('failed', task_id=task_id, reason=str(reason)[:300], leg='callback')
                     _notify_job('failed', task_id, {})
+                _give_back_if_provider_failed(task_id)
                 logger.warning(f'Suno callback reported error for task {task_id}: {reason}')
                 return jsonify({'status': 'ok'})
 

@@ -141,6 +141,7 @@ ROUTES = {
     **{f'biz.soc_{e}': ((f'soc_{e}',), None) for e in (
         'create', 'send', 'approve', 'approve_bulk', 'unapprove', 'reject', 'request_changes', 'image_request', 'edit',
         'media', 'schedule', 'comment', 'withdraw', 'restore', 'reuse', 'release', 'settings_put', 'postiz', 'postiz_sync',
+        'posted', 'unschedule',
         'series_tick', 'series_create', 'series_approve', 'series_update', 'series_state', 'series_bulk', 'series_skip',
         'series_reroll', 'series_remix')},
     # pack:ads approve flow (2026-12-07): the agent proposes an ads change, the owner approves / declines, the agent
@@ -556,6 +557,8 @@ def _act(h, w, verb, t, actor, n):
                     'soc_comment': ('/comment', {'text': claim}), 'soc_withdraw': ('/withdraw', {'reason': claim}),
                     'soc_restore': ('/restore', {}), 'soc_reuse': ('/reuse', {'version': 1, 'mode': 'reuse'}), 'soc_release': ('/release', {}),
                     'soc_postiz': ('/postiz', {'mode': 'dry_run', 'content_hash': '0' * 64}),
+                    'soc_posted': ('/posted', {'version': 1, 'platform': 'facebook'}),
+                    'soc_unschedule': ('/unschedule', {'version': 1}),
                     'soc_postiz_sync': ('/postiz-sync', {'postiz_post_id': 'cmxmatrix0000', 'postiz_state': 'PUBLISHED'})}
             if verb.startswith('soc_series_'):
                 mk = a.post('/soc/series', {'post_id': pid, 'version': 1, 'cadence': 'weekly', **src})
@@ -887,6 +890,8 @@ _FS_MARK = re.compile(r'\bopen\(|send_file\(|send_from_directory\(|\bshutil\.|'
                       r'\bappend_event\(|'
                       # so is the song manager (services/song_manager.py): it renames, restores and adds song files
                       r'\bsong_manager\(\)|\bSongManager\(|'
+                      # and the light / dark choice (services/appearance.py): one small file per person
+                      r'\bappearance\.(read_theme|save_theme)\(|'
                       r'\bAnchored\(|\b(open|read|write|atomic_write|append|open_dir|lstat|scandir|chmod|rename|send_file)'
                       r'_beneath\(|\.(atomic_write_text|atomic_write_bytes|append_text|append_bytes)\(')
 _REQ_MARK = re.compile(r'\brequest\.(json|args|form|files|get_json|values|data|view_args|headers)\b|\bws\.receive\(')

@@ -75,6 +75,10 @@
       "type": "boolean",
       "label": "Frozen (issued, never edited)"
     },
+    "valid_until": {
+      "type": "date",
+      "label": "Good until"
+    },
     "sent_at": {
       "type": "datetime",
       "label": "Sent"

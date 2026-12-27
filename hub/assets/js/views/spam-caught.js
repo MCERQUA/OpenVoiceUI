@@ -3,8 +3,9 @@
    Rule: real per-business numbers, or an honest "not tracked yet" — never a made-up zero (host 444).
    Only website-form spam is captured by the backend today (platform leads with status "spam"); email, texts and
    calls have no capture behind them, so they say so in plain words. Server data only, no browser storage. */
-import { block, rows, pill, esc, empty, liveBody } from '../ui.js';
+import { block, rows, pill, esc, empty, liveBody, couldNotLoad } from '../ui.js';
 import * as plan from './plan.js';
+import { capped } from '../show-more.js';
 
 const num = v => typeof v === 'number' && Number.isFinite(v);
 
@@ -13,15 +14,15 @@ export function callsBody(res) {
   if (!res || !res.ok) {
     if (res && res.status === 404) return empty({ icon: 'call', title: 'No spam calls recorded yet',
       note: "There is no recorded business line on your account yet, so calls can't be listed. Your checklist below covers how to cut them down." });
-    return empty({ icon: 'call', title: "Can't show your calls right now", note: 'Nothing is lost — try again in a minute.' });
+    return couldNotLoad('your calls', { icon: 'call', from: res });
   }
   const d = res.data, c = d.counts;
   if (!d.screened) return empty({ icon: 'call', title: `${c.total} ${c.total === 1 ? 'call' : 'calls'} recorded, none screened yet`,
     note: 'Calls are being logged, but nothing has checked them for spam yet, so no number is shown rather than a made-up zero.' });
   const summary = { icon: 'call', title: `${c.spam + c.sales} of ${c.screened} screened calls flagged`,
     meta: `${c.spam} spam, ${c.sales} sales pitches, ${c.kept} kept as real, ${c.skipped_other} too short or silent to judge.`, wrap: true, side: pill(String(c.spam + c.sales), c.spam + c.sales ? 'warn' : 'ok') };
-  return rows([summary, ...d.recent.map(r => ({ icon: 'phone_missed', title: `${r.reason} from a number ending ${r.last4}`,
-    meta: `${r.when}${r.seconds !== null ? ` · ${r.seconds}s` : ''}`, wrap: true, side: pill('Flagged', 'warn') }))]);
+  return capped(rows([summary, ...d.recent.map(r => ({ icon: 'phone_missed', title: `${r.reason} from a number ending ${r.last4}`,
+    meta: `${r.when}${r.seconds !== null ? ` · ${r.seconds}s` : ''}`, wrap: true, side: pill('Flagged', 'warn') }))]), d.recent.length + 1, 3);
 }
 
 /** The four sections as HTML. res = api.get('spam.caught'), callsRes = api.get('spam.calls'). */
@@ -35,18 +36,18 @@ export function spamCaught(res, callsRes) {
       note: 'Nothing on your website forms has been marked as spam so far.' });
     seeAll = { label: `See all ${f.count}`, href: '#/plan/spam-folder' };
     const head = { icon: 'shield', title: `${f.count} ${f.count === 1 ? 'entry' : 'entries'} caught as spam`,
-      meta: 'Kept out of your leads. Open the Spam folder to see each one, or to put a real enquiry back.', wrap: true, side: pill(String(f.count), 'warn') };
-    return rows([head, ...f.recent.map(r => ({ icon: 'block', title: r.name || r.email || r.phone || 'Unnamed entry',
-      meta: `${[r.form, r.site].filter(Boolean).join(' on ')} · ${r.when}`, wrap: true, side: pill('Spam', 'warn') }))]);
+      meta: 'Kept out of your leads. Open the Spam folder to see each one, or to put a real inquiry back.', wrap: true, side: pill(String(f.count), 'warn') };
+    return capped(rows([head, ...f.recent.map(r => ({ icon: 'block', title: r.name || r.email || r.phone || 'Unnamed entry',
+      meta: `${[r.form, r.site].filter(Boolean).join(' on ')} · ${r.when}`, wrap: true, side: pill('Spam', 'warn') }))]), f.recent.length + 1, 2);
   }, { what: 'spam caught on your website forms', icon: 'edit_note' });
 
   const notTracked = (ic, title, note) => empty({ icon: ic, title, note });
   return `<div class="spamcaught">
     ${block({ title: 'Spam from your website forms', icon: 'edit_note', flush: true, action: seeAll, body: forms })}
     ${block({ title: 'Spam email', icon: 'mail', body: notTracked('mail', "Spam email isn't counted yet",
-      'Nothing is shown here rather than a made-up number. Your checklist below covers how to cut it down.') })}
+      'Your checklist below covers how to cut it down.') })}
     ${block({ title: 'Spam texts', icon: 'sms', body: notTracked('sms', "Spam texts aren't counted yet",
-      'Nothing is shown here rather than a made-up number. Your checklist below covers how to cut them down.') })}
+      'Your checklist below covers how to cut them down.') })}
     ${block({ title: 'Spam phone calls', icon: 'call', flush: true, body: callsBody(callsRes) })}
   </div>`;
 }
