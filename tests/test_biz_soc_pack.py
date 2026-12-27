@@ -1597,3 +1597,21 @@ def test_overview_simple_setting_default_off_per_business_and_owner_settable(tmp
         assert r.status_code == 200 and r.get_json()['overview_simple'] is True
     finally:
         c.close()
+
+
+@pytest.mark.parametrize('answered', [True, False])
+def test_series_every_turn_takes_the_late_ai_answer_along(world, clock, answered):
+    a = world['a']
+    p = _new(a)
+    if answered:
+        r = a.agent('POST', f"{S}/posts/{p['id']}/ai-answers", json={'version': 1, 'source': SRC, 'answers': [
+            {'index': 0, 'ai_real': 'yes', 'ai_source': 'picture tools', 'ai_by': 'business agent'}]})
+        assert r.status_code == 200, r.get_json()
+    want = 'yes' if answered else None
+    s = _approve_series(a, _series(a, p))
+    assert s['approved'] and s['preview']['media'][0].get('ai_real') == want
+    assert a.team('POST', f'{S}/series/tick', json={}).get_json()['opened'] == 1
+    turn = _get(a, a.team('GET', f"{S}/series/{s['id']}").get_json()['next']['post'])
+    assert turn['verdict']['verdict'] == 'OWNER-APPROVED'
+    assert turn['content']['content_hash'] == s['preview']['content_hash']       # the owner's one approval still counts
+    assert turn['content']['media'][0].get('ai_real') == want
