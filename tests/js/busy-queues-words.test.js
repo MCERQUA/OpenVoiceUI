@@ -89,7 +89,7 @@ for (const [queuedIt, code, asks, more] of [
 ]) {
     const said = [], logged = [], asked = [];
     const env = {
-        data: { type: 'error', code, ...more }, text: 'call the supplier', opts: { spoken: true },
+        data: { type: 'error', code, ...more }, text: 'call the supplier', opts: { spoken: true }, turn: { over: false },
         window: {}, console: { error: () => {} },
         ActionConsole: { addEntry: (kind, message) => logged.push(message) },
         TranscriptPanel: { removeThinking: () => {} },
