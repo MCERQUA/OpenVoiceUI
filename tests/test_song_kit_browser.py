@@ -866,6 +866,151 @@ def test_saved_lines_without_word_timing_can_still_be_given_it(browser, stub, so
     s.context.close()
 
 
+OWN = 'singalong/lyrics-plain.own.json'
+MAIN = 'singalong/lyrics-plain.json'
+SHOWN = "[state.timingSource, state.lines.map(l => l.words.map(w => w.w).join(' ')).join('/'), state.offset]"
+MINE = [{'t0': 9, 't1': 10, 'words': [{'w': 'mine', 't0': 9, 't1': 10}]}]
+
+
+def order_words(s):
+    s.wake()
+    s.page.evaluate('SongKit.options.pollMs = 100')
+    s.page.click('#btn-words')
+    s.page.wait_for_function("state.timingSource === 'suno' && state.lines[0].words[0].w === 'bought'", timeout=10000)
+
+
+def switch(s, to):
+    s.wake()
+    assert s.page.inner_text('#btn-timing') == ('My timing' if to == 'own' else 'Word timing')
+    s.page.click('#btn-timing')
+    s.page.wait_for_function(f"(state.timingSource !== 'suno') === {str(to == 'own').lower()}")
+
+
+def again(s):
+    s.page.reload()
+    s.pick('Plain')
+
+
+@pytest.mark.parametrize('source,offset', [('manual', 0), ('lrc', 0.5), ('estimated', 1.5), ('aligned', -1)])
+def test_own_timing_is_copied_aside_and_can_be_had_back(browser, stub, source, offset):
+    stub.saved[MAIN] = {'lines': MINE, 'source': source, 'offset': offset}
+    s = Singer(browser, stub, list(SIZES)[0])
+    page = s.page
+    s.pick('Plain')
+    s.wake()
+    assert page.is_visible('#words-note') and page.inner_text('#words-note') == 'Your own timing is kept.'
+    assert page.inner_text('#btn-words') == 'Word timing: 0.5 credits' and not page.is_visible('#btn-timing')
+    s.shot(f'own-before-{source}')
+    order_words(s)
+    kept = stub.saved[OWN]
+    assert (kept['lines'], kept['source'], kept['offset']) == (MINE, source, offset)
+    words = ['suno', 'bought', offset if source == 'aligned' else 0]
+    own = [source, 'mine', offset]
+    assert page.evaluate(SHOWN) == words and not page.is_visible('#words-note')
+    again(s)
+    assert page.evaluate(SHOWN) == words
+    page.evaluate('state.current.has_word_sync = true')
+    switch(s, 'own')
+    assert page.evaluate(SHOWN) == own
+    again(s)
+    assert page.evaluate(SHOWN) == own, 'the choice holds after a reload'
+    switch(s, 'words')
+    assert page.evaluate(SHOWN)[:2] == words[:2]
+    again(s)
+    switch(s, 'own')
+    assert page.evaluate(SHOWN) == own
+    assert stub.posts == ['timestamped_lyrics']
+    s.context.close()
+
+
+def test_a_shift_made_after_going_back_is_kept_too(browser, stub):
+    stub.saved[MAIN] = {'lines': MINE, 'source': 'manual', 'offset': 0}
+    s = Singer(browser, stub, list(SIZES)[0])
+    page = s.page
+    s.pick('Plain')
+    order_words(s)
+    switch(s, 'own')
+    s.wake()
+    page.click('#nudge-fwd')
+    switch(s, 'words')
+    assert stub.saved[OWN]['offset'] == 0.5
+    switch(s, 'own')
+    assert page.evaluate(SHOWN) == ['manual', 'mine', 0.5]
+    s.context.close()
+
+
+def test_the_copy_fails_so_the_saved_timing_is_not_touched(browser, stub):
+    saved = {'lines': MINE, 'source': 'manual', 'offset': 0}
+    stub.saved[MAIN] = dict(saved)
+    s = Singer(browser, stub, list(SIZES)[0])
+    page = s.page
+    page.route('**/lyrics-plain.own.json', lambda route: route.fulfill(status=500)
+               if route.request.method == 'POST' else route.continue_())
+    s.pick('Plain')
+    order_words(s)
+    assert 'was not replaced' in page.inner_text('body')
+    assert stub.saved[MAIN] == saved and OWN not in stub.saved
+    s.errors.clear()                                  # the refused save shows in the console
+    again(s)
+    assert page.evaluate(SHOWN) == ['manual', 'mine', 0]
+    page.unroute('**/lyrics-plain.own.json')
+    switch(s, 'words')                                # the bought words are still to be had
+    assert stub.saved[OWN]['lines'] == MINE and stub.saved[MAIN]['source'] == 'suno'
+    assert stub.posts == ['timestamped_lyrics']
+    s.context.close()
+
+
+def test_words_that_arrive_by_themselves_keep_a_shift_too(browser, stub):
+    stub.saved[MAIN] = {'lines': MINE, 'source': 'estimated', 'offset': 2}
+    s = Singer(browser, stub, list(SIZES)[0])
+    page = s.page
+    s.pick('Clicks')
+    stub.words.add('plain.mp3')
+    page.evaluate("state.tracks.find(t => t.filename === 'plain.mp3').has_word_sync = true")
+    s.pick('Plain')
+    assert page.evaluate(SHOWN) == ['suno', 'bought', 0]
+    assert stub.saved[OWN]['offset'] == 2 and stub.posts == []
+    s.context.close()
+
+
+@pytest.mark.parametrize('source', ['estimated', 'aligned'])
+def test_timing_nobody_touched_needs_no_copy(browser, stub, source):
+    stub.saved[MAIN] = {'lines': MINE, 'source': source, 'offset': 0}
+    s = Singer(browser, stub, list(SIZES)[0])
+    page = s.page
+    s.pick('Plain')
+    s.wake()
+    assert page.is_visible('#btn-words') and not page.is_visible('#words-note')
+    order_words(s)
+    assert OWN not in stub.saved and not page.is_visible('#btn-timing')
+    s.context.close()
+
+
+@pytest.mark.parametrize('shape', ['phone', 'lying'])
+def test_the_timing_buttons_fit_the_phone(browser, stub, shape):
+    stub.saved[MAIN] = {'lines': MINE, 'source': 'manual', 'offset': 0}
+    s = Singer(browser, stub, 'phone')
+    page = s.page
+    if shape == 'lying':
+        page.set_viewport_size({'width': 844, 'height': 390})
+    s.pick('Plain')
+    for state in ('offer', 'back'):
+        s.wake()
+        assert page.evaluate(SMALL) == []
+        s.shot(f'{shape}-{state}')
+        boxes = page.evaluate("['#btn-repeat', '#btn-words', '#words-note', '#btn-timing', '#play'].map(q => "
+                              "document.querySelector(q).getBoundingClientRect()).filter(b => b.width)"
+                              ".map(b => [b.left, b.top, b.right, b.bottom])")
+        assert all(a >= 0 and b >= 0 and c <= page.viewport_size['width'] and d <= page.viewport_size['height']
+                   for a, b, c, d in boxes), boxes
+        assert not any(a[0] < b[2] - 1 and b[0] < a[2] - 1 and a[1] < b[3] - 1 and b[1] < a[3] - 1
+                       for i, a in enumerate(boxes) for b in boxes[i + 1:]), boxes
+        if state == 'offer':
+            order_words(s)
+    assert s.errors == []
+    s.context.close()
+
+
 @pytest.mark.parametrize('size', SIZES)
 def test_songs_with_every_part_missing(browser, stub, size):
     s = Singer(browser, stub, size, reduced_motion='reduce')

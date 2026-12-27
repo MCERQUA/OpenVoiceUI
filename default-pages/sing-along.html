@@ -171,6 +171,8 @@
   input[type=range]:focus-visible { outline:2px solid var(--accent); }
   #seek { flex:1; min-width:0; }
   #practice-row { display:flex; align-items:center; justify-content:center; gap:6px 8px; flex-wrap:wrap; }
+  #words-note { font-size:11px; color:rgba(226,232,240,.65); }
+  .pill.quiet { font-size:11.5px; font-weight:600; color:rgba(226,232,240,.7); }
   #voice-row { display:flex; align-items:center; gap:10px; flex:1 1 220px; max-width:420px; font-size:12.5px; font-weight:700; }
   #voice { flex:1; min-width:0; }
   #voice-val { min-width:34px; text-align:right; font-variant-numeric:tabular-nums; }
@@ -429,6 +431,8 @@
     </div>
     <button class="pill" id="btn-repeat">Repeat: off</button>
     <button class="pill hidden" id="btn-words">Word timing</button>
+    <span id="words-note" class="hidden">Your own timing is kept.</span>
+    <button class="pill quiet hidden" id="btn-timing">My timing</button>
   </div>
   <div id="btn-row">
     <button class="icon-btn" id="btn-tracks2" title="Songs">
@@ -564,14 +568,20 @@ const slug = f => (f||'').replace(/\.[^.]+$/,'').replace(/[^a-zA-Z0-9-_]/g,'_').
 const fmt = s => { s=Math.max(0,s|0); return `${(s/60)|0}:${String(s%60).padStart(2,'0')}`; };
 
 /* ── server persistence ─────────────────────────────────── */
-async function loadJSON(path){ try{ const r=await fetch(`/api/canvas/data/${path}`,{cache:'no-cache'}); return r.ok? await r.json():{}; }catch(e){ return {}; } }
-async function saveJSON(path,data){ try{ await fetch(`/api/canvas/data/${path}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});}catch(e){} }
+async function readJSON(path){ try{ const r=await fetch(`/api/canvas/data/${path}`,{cache:'no-cache'}); return r.ok? await r.json():null; }catch(e){ return null; } }
+async function loadJSON(path){ return await readJSON(path) || {}; }
+async function saveJSON(path,data){ try{ return (await fetch(`/api/canvas/data/${path}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})).ok; }catch(e){ return false; } }
 let saveSettingsT=null;
 function saveSettings(){ clearTimeout(saveSettingsT); saveSettingsT=setTimeout(()=>saveJSON('singalong/settings.json',state.settings),500); }
 function trackCachePath(track=state.current){ return `singalong/lyrics-${slug(track.filename)}.json`; }
+const ownPath=track=>trackCachePath(track).replace(/\.json$/,'.own.json');   // the copy of a person's own timing
+// Timing a person made: pasted, from an LRC file, shifted by hand, or picked again with "My timing".
+const isOwn=t=>!!t?.lines?.length && t.source!=='suno' && (t.chosen==='own' || ['manual','lrc'].includes(t.source) || !!Number(t.offset));
+const onScreen=()=>({source:state.timingSource, offset:state.offset, lines:state.lines, chosen:state.hasOwn? 'own' : undefined});
 function saveTrackCache(){
   if(!state.current || !state.lines.length) return;
   saveJSON(trackCachePath(), {source:state.timingSource, offset:state.offset, lines:state.lines,
+                              chosen:state.hasOwn && state.timingSource!=='suno'? 'own' : undefined,
                               filename:state.current.filename, saved:new Date().toISOString()});
 }
 
@@ -752,24 +762,24 @@ function linesFromLRC(text, duration){
 const looksLikeLRC = text => /\[\d{1,2}:\d{2}(\.\d{1,3})?\]/.test(text);
 
 async function resolveLyrics(track){
-  state.lines=[]; state.timingSource=''; state.offset=0;
+  state.lines=[]; state.timingSource=''; state.offset=0; state.hasOwn=false;
   // 1. server cache — but a whisper-'aligned'/'estimated' cache must NOT shadow
   // real Suno word timestamps once the track has ids (task-id recovery can land
   // AFTER an alignment cache was written). Suno-quality sources win outright.
   const cached=await loadJSON(`singalong/lyrics-${slug(track.filename)}.json`);
+  const own=await loadJSON(ownPath(track));
   if(state.current!==track) return;
+  state.hasOwn=!!own.lines?.length;
   const cacheOK=cached && Array.isArray(cached.lines) && cached.lines.length;
-  const cacheIsBest=cacheOK && (['suno','lrc','manual'].includes(cached.source) || !track.has_word_sync);
+  const cacheIsBest=cacheOK && (['suno','lrc','manual'].includes(cached.source) || cached.chosen==='own' || !track.has_word_sync);
   if(cacheIsBest){
     state.lines=cached.lines; state.timingSource=cached.source||'cached';
     state.offset=Number(cached.offset)||0; return;
   }
   // 2. Suno per-word timestamps already saved for this song (ordering them is the "Word timing" button)
   const aligned=state.kit&&state.kit.lyrics&&state.kit.lyrics.words;
-  if(aligned){
-    const lines=linesFromAligned(aligned);
-    if(lines.length){ state.lines=lines; state.timingSource='suno'; saveTrackCache(); return; }
-  }
+  if(aligned && await useWords(track, aligned)) return;
+  if(state.current!==track) return;
   // Suno unavailable — an existing aligned cache is still better than estimating.
   if(cacheOK){
     state.lines=cached.lines; state.timingSource=cached.source||'cached';
@@ -784,15 +794,27 @@ async function resolveLyrics(track){
   // 4. nothing — user can paste
 }
 
-// Bought words replace any saved timing. A shift is kept only if it was set on timing measured from the sound.
-async function useBoughtWords(track, words){
+// Word timing replaces what is saved; what a person made is copied aside first, or else left where it is.
+// A shift is kept only if it was set on timing measured from the sound.
+async function useWords(track, words){
   const lines=words? linesFromAligned(words) : [];
   if(!lines.length) return false;
-  const path=trackCachePath(track), old=await loadJSON(path);
+  const path=trackCachePath(track), file=await readJSON(path);
+  const old=file?.lines?.length? file : state.current===track? onScreen() : {};
+  const own=isOwn(old);
   const offset=['suno','aligned'].includes(old.source)? Number(old.offset)||0 : 0;
-  await saveJSON(path, {source:'suno', offset, lines, filename:track.filename, saved:new Date().toISOString()});
-  if(state.current===track){ state.lines=lines; state.timingSource='suno'; state.offset=offset; }
+  const kept=!!file && (!own || await saveJSON(ownPath(track), {...old, filename:track.filename}));
+  if(kept) await saveJSON(path, {source:'suno', offset, lines, filename:track.filename, saved:new Date().toISOString()});
+  else toast('Your saved timing could not be copied, so it was not replaced.');
+  if(state.current===track){ state.lines=lines; state.timingSource='suno'; state.offset=offset; state.hasOwn=state.hasOwn||own; }
   return true;
+}
+async function useOwn(track){
+  let mine=await loadJSON(ownPath(track));
+  if(!mine.lines?.length) mine=await loadJSON(trackCachePath(track));   // not copied: it is still the saved one
+  if(state.current!==track || !isOwn(mine)) return;
+  state.lines=mine.lines; state.timingSource=mine.source; state.offset=Number(mine.offset)||0;
+  await saveJSON(trackCachePath(track), {...mine, chosen:'own'});
 }
 
 /* ═══ DECK: the full mix in <audio>, or the stems on one audio clock ═══ */
@@ -987,7 +1009,20 @@ function updateWordsUI(){
   const show=!!(price && sung && state.timingSource!=='suno');
   btn.classList.toggle('hidden', !show);
   if(show) btn.textContent=kit.buying('words')? 'Getting word timing…' : `Word timing: ${price.label}`;
+  $('words-note').classList.toggle('hidden', !(show && isOwn(onScreen())));
+  // the way back and forth, free: only with word timing saved and timing of the person's own to go with it
+  const words=state.timingSource==='suno';
+  $('btn-timing').classList.toggle('hidden', !(kit?.has('words') && (words? state.hasOwn : isOwn(onScreen()))));
+  $('btn-timing').textContent=words? 'My timing' : 'Word timing';
 }
+$('btn-timing').onclick=async ()=>{
+  const track=state.current, button=$('btn-timing');
+  button.disabled=true;
+  if(state.timingSource==='suno') await useOwn(track); else await useWords(track, state.kit.lyrics.words);
+  button.disabled=false;
+  if(state.current!==track) return;
+  state.lineIdx=-1; applyTimingBadge(); renderLine(0,-1,true); renderPractice(); updateWordsUI(); setLoop(loopAt(deck.time));
+};
 $('btn-words').onclick=async event=>{
   const track=state.current, kit=state.kit;
   if(!kit || kit.buying('words')) return;
@@ -995,7 +1030,7 @@ $('btn-words').onclick=async event=>{
   updateWordsUI();
   try{
     const fresh=await order;
-    const used=await useBoughtWords(track, fresh.lyrics&&fresh.lyrics.words);
+    const used=await useWords(track, fresh.lyrics&&fresh.lyrics.words);
     if(state.current!==track) return;
     state.kit=fresh;
     if(!used) await resolveLyrics(track);
@@ -1019,7 +1054,7 @@ async function selectTrack(track){
   if(stems) stems.unload();
   if(state.stopBeat) state.stopBeat();
   Object.assign(state, {kit:null, stemUrls:null, stemsReady:null, onStems:false, loop:null, repeat:'off',
-    stopBeat:null, lines:[], timingSource:'', offset:0, voice:100});
+    stopBeat:null, lines:[], timingSource:'', offset:0, hasOwn:false, voice:100});
   updateVoiceUI(); updateRepeatUI(); updateWordsUI(); renderPractice();
   $('practice-row').classList.remove('hidden');
   $('t-title').textContent=track.title||track.filename;
@@ -1336,7 +1371,7 @@ $('mode-karaoke').onclick=chooseKaraoke;
 $('voice').addEventListener('input', e=>setVoice(+e.target.value));
 
 const nudgeBy=d=>{ state.offset=Math.round((state.offset+d)*10)/10;
-  $('nudge-val').textContent=(state.offset>=0?'+':'')+state.offset.toFixed(1)+'s'; saveTrackCache(); setLoop(loopAt(deck.time)); };
+  $('nudge-val').textContent=(state.offset>=0?'+':'')+state.offset.toFixed(1)+'s'; saveTrackCache(); updateWordsUI(); setLoop(loopAt(deck.time)); };
 $('nudge-back').onclick=()=>nudgeBy(-0.5);
 $('nudge-fwd').onclick=()=>nudgeBy(0.5);
 
