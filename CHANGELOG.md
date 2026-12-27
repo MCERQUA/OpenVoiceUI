@@ -23,6 +23,10 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - Music pages: a song slowed with its stems is now made a piece at a time, so it no longer holds the whole slowed song in
   memory. `song-kit.js` also names what pages need: `positionAt`, `heard`, `names`, `buffers`, `output`, `play({lead})`
   and `brake`.
+- New ready-made page, Beat Game: a rhythm game played with your own songs, on a phone or a keyboard. Three levels,
+  a timing test for Bluetooth headphones, practice at a slower speed, and a chart made from the saved note data, the
+  cue sheet, or the recording itself. It works with nothing bought; ordering separate parts shows the credits first.
+- Canvas page data: a `?merge=1` save that changes nothing no longer rewrites the file or makes a backup copy.
 - Sing-along: with saved stems a "Singer's voice" slider (0 to 100), practice speed 70 to 100 % at the same pitch, tap a
   line to jump, repeat a line or section, and a gentle beat pulse. Ordering stems or word timing now shows the credits
   before the click. New shared script `/pages/_shared/song-kit.js` for music pages.
