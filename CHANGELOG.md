@@ -25,6 +25,7 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - The main screen has its earlier look again: icon buttons at the sides, the call button on the left and the transcript
   button at the lower right. The call and microphone changes that came with the other look are out with it for now.
 - A page that is not there says which one is missing and offers a way on.
+- Saving a profile keeps every setting in its file, also those the profile page does not know (greeting persona, own voice).
 - Hub light and dark: the server now keeps each signed-in person's choice (System, Light or Dark) at `/hub/appearance`,
   so it follows them to another device, and the Hub page arrives already in it. The button in the Hub's top bar uses it.
 - Several windows behind one address can open the app at the same time: its own files have a limit of their own
@@ -164,6 +165,14 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - The list of saved voice recordings needs a sign-in or the agent's key, like the recordings themselves.
 - The app now gives its sign-in pass only to its own pages, and only they can ask it for something: an outside website shown
   in the canvas gets no pass and no answer. The server's own event file counts how often one is shown, by its domain only.
+- Where login is required, the desktop, the file explorer and the terminal need the same sign-in as a private page. When
+  the app's frame asks for one of them, or for any private page, a moment too early or just after a phone woke up, it
+  waits for the fresh sign-in and opens the page without a click, with its query and #... part; the whole app is no
+  longer loaded inside its own frame. Without login (the self-hosted default) nothing changes.
+- After the sign-in the app always stays on its own address.
+- A page inside a page gets the fresh sign-in too. "Please sign in again" is shown only when nobody is signed in; else the
+  waiting page offers "Try again". A program that comes with a key gets 401 on the desktop, the file explorer and the
+  terminal. Without a sign-in, `/pages/<name>` answers the same for every name that is not a public page.
 - Links to uploaded pictures and files carry the address people open the app on, also when the assistant made the upload.
 - A ready-made page that carries your own changes (an arranged desktop, a tool your agent improved) stays as it is
   when an update brings a new version; unchanged pages go on being updated. The platform admin can list the pages

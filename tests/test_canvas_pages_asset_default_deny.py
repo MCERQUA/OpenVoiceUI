@@ -1,7 +1,7 @@
 """
 /pages/ asset default-deny (2026-11-21, mesh SEC-094). With CANVAS_REQUIRE_AUTH on, an image/style/script/media file
 under /pages/ is served without a session ONLY when a page that is itself served without a session (an is_public
-page, or an OS page) references it. Before this, every file of those types was open to anyone with the URL, so a
+page) references it. Before this, every file of those types was open to anyone with the URL, so a
 private page's images were readable signed-out (measured on test-dev and :latest: png/jpg/webp/svg/js/css/mp4 200).
 """
 import json
@@ -84,7 +84,7 @@ def test_escape_reference_does_not_open_anything(client, monkeypatch):
 # The trap: a PUBLIC page's own images, styles, fonts and media must still load signed-out.
 @pytest.mark.parametrize("path", [
     "pub.png", "a.png", "b.png", "img/hero.webp", "og.png", "style.css", "bg.jpg", "font.woff2",
-    "sub/poster.jpg", "clip.mp4", "desk-icon.svg",
+    "sub/poster.jpg", "clip.mp4",
 ])
 def test_anonymous_public_page_assets_served(client, monkeypatch, path):
     _as(monkeypatch, None)
