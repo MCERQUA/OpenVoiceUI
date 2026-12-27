@@ -12,6 +12,13 @@
  * await player.load({name: url}) -> {loaded, failed}; unload(); play(); pause(); seek(s); setLoop(a, b); setLoop(null)
  * await player.setRate(r, {keepPitch}); setVolume(name, 0..1); player.volume; time; duration; playing; rate; loop
  * player.onended
+ * play({lead}): this one start waits `lead` seconds, not the constructor's.
+ * await player.brake(seconds): slows to a stop like a record, then paused; time is where it stopped. A seek, loop,
+ *   speed change, pause or play during it ends the braking there first.
+ * player.positionAt(contextTime): song position at that moment of the audio clock.
+ * player.heard: the moment on the audio clock being heard now (output latency taken off); time is the position then.
+ * player.names: the loaded tracks; player.buffers: {name: AudioBuffer} as decoded, for reading only.
+ * player.output: the node it plays into; may be set while playing.
  *
  * SongKit.beatAt(sheet, t) -> index of the last beat at or before t, -1 before the first
  * SongKit.nextBeat(sheet, t) -> {index, time, inBar} | null; SongKit.sectionAt(sheet, t) -> section | null
@@ -22,6 +29,9 @@
  */
 (function (root) {
   'use strict';
+  // seconds of slowed sound: the first piece (a background tab's timers run once a second), the first one after a
+  // loop change (it has to be ready within 30 ms), the others, and how much is kept ready
+  const FIRST = 1.2, REJOIN = 0.2, CHUNK = 2, AHEAD = 20;
   const PRICES = { lyrics: 0.5, stems: 10, stems_all: 50 };     // used when a `missing` note names no number
   const ORDERS = {
     stems: { action: 'stem_separate' }, stems_all: { action: 'stem_separate', type: 'split_stem' },
@@ -172,35 +182,61 @@
 
   /* ── pitch-keeping speed ──────────────────────────────── */
   // Overlap-add (WSOLA). Every channel of every stem is cut at the same places, so the stems stay sample-aligned.
-  async function stretch(channels, rate, { hop = 1024, seek = 384 } = {}) {
-    const len = Math.max(...channels.map(c => c.length)), outLen = Math.ceil(len / rate);
-    const guide = new Float32Array(len);
-    for (const c of channels) for (let i = 0; i < c.length; i++) guide[i] += c[i];
-    const win = Float32Array.from({ length: 2 * hop }, (_, i) => 0.5 - 0.5 * Math.cos(Math.PI * i / hop));
-    const outs = channels.map(() => new Float32Array(outLen));
+  // The slowed song is cut in steps of `hop` output samples, and a step needs only where the one before was cut
+  // (`seed`): any stretch of it can be made on its own and joins the next without a mark.
+  const HOP = 1024, SEEK = 384;
+  const FADE = Float32Array.from({ length: 2 * HOP }, (_, i) => 0.5 - 0.5 * Math.cos(Math.PI * i / HOP));
+  let guide = new Float32Array(0);
+
+  // Writes slowed samples v0 .. v0+n of every channel to outs[c] from `to` on. seed null: a fresh start.
+  function render(channels, outs, to, v0, n, rate, seed) {
+    const k0 = Math.floor(v0 / HOP), k1 = Math.floor((v0 + n - 1) / HOP);
+    const nominal = k => Math.max(0, Math.round((k + 1) * HOP * rate - HOP));
+    const piece = { v0, n, k0, seed: seed === null ? nominal(k0) - HOP : seed, cuts: [] };
+    // the channels summed, for as much of the song as these steps can look at
+    const lo = Math.min(piece.seed + HOP, nominal(k0) - SEEK - 4);
+    const hi = Math.max(piece.seed + 2 * HOP, nominal(k1) + SEEK + 4 + 2 * HOP);
+    if (guide.length < hi - lo) guide = new Float32Array(hi - lo);
+    guide.fill(0);
+    for (const c of channels) for (let i = Math.max(0, lo), end = Math.min(c.length, hi); i < end; i++) guide[i - lo] += c[i];
     const score = (ref, at, step) => {
       let dot = 0, energy = 1e-9;
-      for (let i = 0; i < hop; i += step) { const x = guide[at + i] || 0; dot += x * (guide[ref + i] || 0); energy += x * x; }
+      for (let i = 0; i < HOP; i += step) { const x = guide[at - lo + i] || 0; dot += x * (guide[ref - lo + i] || 0); energy += x * x; }
       return dot / Math.sqrt(energy);
     };
-    let prev = null;
-    for (let k = 0, o = 0; o < outLen; k++, o += hop) {
-      const nominal = Math.max(0, Math.round((o + hop) * rate - hop));
-      let at = nominal;
-      if (prev !== null) {
-        const ref = prev + hop;
-        let best = score(ref, nominal, 4);
-        for (let d = -seek; d <= seek; d += 4) { const s = score(ref, nominal + d, 4); if (s > best) { best = s; at = nominal + d; } }
-        const coarse = at;
-        best = score(ref, coarse, 2);
-        for (let d = -3; d <= 3; d++) { const s = score(ref, coarse + d, 2); if (s > best) { best = s; at = coarse + d; } }
-      }
+    let prev = piece.seed;
+    for (let k = k0; k <= k1; k++) {
+      const want = nominal(k), ref = prev + HOP;
+      let at = want, best = score(ref, want, 4);
+      for (let d = -SEEK; d <= SEEK; d += 4) { const s = score(ref, want + d, 4); if (s > best) { best = s; at = want + d; } }
+      const coarse = at;
+      best = score(ref, coarse, 2);
+      for (let d = -3; d <= 3; d++) { const s = score(ref, coarse + d, 2); if (s > best) { best = s; at = coarse + d; } }
+      const from = Math.max(v0, k * HOP), end = Math.min(v0 + n, (k + 1) * HOP);
       for (let c = 0; c < channels.length; c++) {
-        const src = channels[c], out = outs[c], n = Math.min(2 * hop, outLen - o);
-        for (let i = 0; i < n; i++) out[o + i] += (src[at + i] || 0) * (k === 0 && i < hop ? 1 : win[i]);
+        const src = channels[c], out = outs[c];
+        for (let v = from; v < end; v++) {
+          const i = v - k * HOP;
+          out[to + v - v0] = (src[ref + i] || 0) * FADE[HOP + i] + (src[at + i] || 0) * FADE[i];
+        }
       }
+      piece.cuts.push(at);
       prev = at;
-      if (k % 256 === 255) await sleep(0);
+    }
+    return piece;
+  }
+  // the cut before slowed sample v, when `piece` runs up to or across v
+  const seedAt = (piece, v) => {
+    const i = Math.floor(v / HOP) - 1 - piece.k0;
+    return i < 0 ? piece.seed : piece.cuts[i];
+  };
+
+  async function stretch(channels, rate) {
+    const outLen = Math.ceil(Math.max(...channels.map(c => c.length)) / rate);
+    const outs = channels.map(() => new Float32Array(outLen));
+    for (let v = 0, piece = null; v < outLen; v += piece.n) {
+      piece = render(channels, outs, v, v, Math.min(256 * HOP, outLen - v), rate, piece && seedAt(piece, v));
+      await sleep(0);
     }
     return outs;
   }
@@ -210,11 +246,15 @@
     constructor({ context, output, lead = 0.05 } = {}) {
       this.context = context || new (root.AudioContext || root.webkitAudioContext)();
       this._out = this.context.createGain();
-      this._out.connect(output || this.context.destination);
+      this._to = output || this.context.destination;
+      this._out.connect(this._to);
+      this._braking = null;
       this._lead = lead;
-      this._tracks = []; this._volumes = {}; this._sources = [];
+      this._tracks = []; this._volumes = {}; this._plain = [];
+      // at another speed with the same pitch: the slowed pieces scheduled, how many samples of them since _at
+      this._chunks = []; this._made = 0; this._last = null; this._before = null; this._timer = null;
       this._pos = 0; this._at = 0; this._rate = 1; this._keep = false; this._loop = null;
-      this._loadNo = 0; this._rateNo = 0; this._wanted = 1;
+      this._loadNo = 0;
       this.playing = false; this.onended = null; this.duration = 0;
     }
 
@@ -234,12 +274,8 @@
         const gain = this.context.createGain();
         gain.gain.value = this._volumes[name] ?? 1;
         gain.connect(this._out);
-        return { name, buffer, slow: null, slowRate: 0, gain };
+        return { name, buffer, gain };
       });
-      while (this._keep && this._wanted !== 1 && no === this._loadNo && tracks.some(t => t.slowRate !== this._wanted)) {
-        await this._stretch(tracks, this._wanted);
-      }
-      if (no !== this._loadNo) return { loaded: [], failed: [], stale: true };
       this._tracks = tracks;
       this.duration = Math.max(0, ...tracks.map(t => t.buffer.duration));
       return out;
@@ -247,36 +283,46 @@
 
     unload() {
       this._loadNo++;
+      const brake = this._braking;
       this._stop();
+      if (brake) brake.done();
+      this._before = null;
       for (const t of this._tracks) t.gain.disconnect();
       this._tracks = []; this.duration = 0; this._pos = 0; this._loop = null; this.playing = false;
-    }
-
-    async _stretch(tracks, rate) {
-      const todo = tracks.filter(t => t.slowRate !== rate);
-      if (!todo.length) return;
-      const channels = [];
-      for (const t of tracks) for (let c = 0; c < t.buffer.numberOfChannels; c++) channels.push(t.buffer.getChannelData(c));
-      const outs = await stretch(channels, rate);
-      if (rate !== this._wanted) return;       // another speed was asked for meanwhile
-      let n = 0;
-      for (const t of tracks) {
-        const count = t.buffer.numberOfChannels;
-        const slow = this.context.createBuffer(count, Math.ceil(t.buffer.length / rate), t.buffer.sampleRate);
-        for (let c = 0; c < count; c++) slow.copyToChannel(outs[n++].subarray(0, slow.length), c);
-        t.slow = slow; t.slowRate = rate;
-      }
     }
 
     get _slow() { return this._keep && this._rate !== 1; }
 
     _position(at) {
       if (!this.playing) return this._pos;
-      let p = this._pos + (at - this._at) * this._rate;
-      const l = this._loop;
-      if (l && p >= l.b && this._pos < l.b) p = l.a + (p - l.a) % (l.b - l.a);
+      const brake = this._braking;
+      if (brake && at > brake.at) {                    // the speed falls evenly to nothing
+        const t = Math.min(at - brake.at, brake.length);
+        return this._wrap(brake.pos + this._rate * (t - t * t / (2 * brake.length)), brake.pos, this._loop);
+      }
+      let pos = this._pos, start = this._at, loop = this._loop;
+      const old = this._before;
+      if (old && at < start) {                         // still on what was scheduled before
+        pos = old.pos; start = old.at; loop = old.loop; at = Math.min(at, old.end);
+      } else if (this._slow) {
+        const made = this._at + this._made / this.context.sampleRate;
+        if (made < this.context.currentTime) at = Math.min(at, made);      // run out: no further than there was sound
+      }
+      return this._wrap(pos + (at - start) * this._rate, pos, loop);
+    }
+    _wrap(p, from, loop) {
+      if (loop && p >= loop.b && from < loop.b) p = loop.a + (p - loop.a) % (loop.b - loop.a);
       return Math.min(p, this.duration);
     }
+    positionAt(contextTime) { return this._position(contextTime); }
+    get heard() { return this._heard(); }
+    get names() { return this._tracks.map(t => t.name); }
+    get buffers() { return Object.fromEntries(this._tracks.map(t => [t.name, t.buffer])); }
+    get output() { return this._to; }
+    set output(node) { this._out.disconnect(); this._to = node; this._out.connect(node); }
+    // the names two pages used before there were public ones; remove with the next version
+    get _sources() { return this._plain.concat(...this._chunks.map(c => c.sources)); }
+
     // the context time of the sample being heard now
     _heard() {
       const c = this.context, stamp = c.getOutputTimestamp && c.getOutputTimestamp();
@@ -293,53 +339,245 @@
     set volume(v) { this._out.gain.value = v; }
 
     _setLoopOn(source) {
-      const l = this._loop, k = this._slow ? this._rate : 1;
+      const l = this._loop;
       source.loop = !!l;
-      if (l) { source.loopStart = l.a / k; source.loopEnd = l.b / k; }
+      if (l) { source.loopStart = l.a; source.loopEnd = l.b; }
     }
 
-    _start() {
+    _finish() {
+      const brake = this._braking;
+      this._stop(); this.playing = false; this._pos = this.duration;
+      if (this.onended) this.onended();
+      if (brake) brake.done();
+    }
+
+    _start(lead = this._lead) {
       this._stop();
-      const at = this.context.currentTime + this._lead, slow = this._slow, k = slow ? this._rate : 1;
+      this._before = null;
+      if (this._slow) { this._startSlow(this.context.currentTime + lead, null); return; }
+      const at = this.context.currentTime + lead;
       let longest = null;
-      this._sources = this._tracks.map(t => {
+      this._plain = this._tracks.map(t => {
         const s = this.context.createBufferSource();
-        s.buffer = slow ? t.slow : t.buffer;
-        s.playbackRate.value = slow ? 1 : this._rate;
+        s.buffer = t.buffer;
+        s.playbackRate.value = this._rate;
         this._setLoopOn(s);
         s.connect(t.gain);
-        s.start(at, Math.min(this._pos / k, s.buffer.duration));
+        s.start(at, Math.min(this._pos, s.buffer.duration));
         if (!longest || s.buffer.duration > longest.buffer.duration) longest = s;
         return s;
       });
       this._at = at; this.playing = true;
-      if (longest) longest.onended = () => {
-        this._stop(); this.playing = false; this._pos = this.duration;
-        if (this.onended) this.onended();
+      if (longest) longest.onended = () => this._finish();
+    }
+
+    // Slowed with the same pitch: only the next AHEAD seconds exist, made CHUNK by CHUNK and dropped once heard.
+    // _at is a whole sample, and sample m from there is at song position _position(_at + m / sampleRate).
+    _startSlow(from, last, seconds = FIRST) {
+      const sr = this.context.sampleRate;
+      this._made = 0; this._last = last;
+      const chunk = this._render(seconds);
+      this._at = Math.ceil(Math.max(from, this.context.currentTime + Math.min(this._lead, 0.02)) * sr - 1e-6) / sr;
+      this.playing = true;
+      this._schedule(chunk);
+      clearTimeout(this._timer);
+      this._timer = setTimeout(() => this._pump(), 0);
+    }
+
+    // where the song ends, in samples from _at (never, inside a loop)
+    _end() {
+      const l = this._loop;
+      if (l && this._pos < l.b) return Infinity;
+      return Math.max(1, Math.round((this.duration - this._pos) / this._rate * this.context.sampleRate));
+    }
+
+    // the next `seconds` of slowed sound, not yet scheduled
+    _render(seconds) {
+      const sr = this.context.sampleRate, rate = this._rate, l = this._loop;
+      const m = this._made, n = Math.max(1, Math.min(Math.round(seconds * sr), this._end() - m));
+      const buffers = this._tracks.map(t => this.context.createBuffer(t.buffer.numberOfChannels, n, sr));
+      const src = [], outs = [];
+      this._tracks.forEach((t, i) => {
+        for (let c = 0; c < t.buffer.numberOfChannels; c++) {
+          src.push(t.buffer.getChannelData(c)); outs.push(buffers[i].getChannelData(c));
+        }
+      });
+      let last = this._last;
+      const pieces = [];
+      for (let done = 0, count; done < n; done += count) {
+        const at = m + done;
+        let start = 0, stop = Infinity, song = this._pos, lap = 0;
+        if (l && this._pos < l.b) {                    // lap ends are each rounded from the exact value: no drift
+          const first = (l.b - this._pos) / rate * sr, length = (l.b - l.a) / rate * sr;
+          lap = Math.max(0, Math.floor((at - first) / length));
+          while (Math.round(first + lap * length) <= at) lap++;
+          stop = Math.round(first + lap * length);
+          if (lap) { start = Math.round(first + (lap - 1) * length); song = l.a; }
+        }
+        const v = Math.round(song / rate * sr) + at - start;
+        count = Math.min(stop - at, n - done);
+        const seed = last && !(lap && at === start) && last.v0 + last.n + 2 >= v && last.v0 <= v ? seedAt(last, v) : null;
+        last = render(src, outs, done, v, count, rate, seed);
+        last.m = at;
+        this._last = last;
+        pieces.push(last);
+      }
+      return { m, n, buffers, pieces };
+    }
+
+    _schedule(chunk) {
+      const sr = this.context.sampleRate, at = this._at + chunk.m / sr;
+      chunk.sources = this._tracks.map((t, i) => {
+        const s = this.context.createBufferSource();
+        s.buffer = chunk.buffers[i];
+        s.connect(t.gain);
+        s.start(at);
+        return s;
+      });
+      delete chunk.buffers;
+      this._made = chunk.m + chunk.n;
+      chunk.last = this._made >= this._end();
+      this._chunks.push(chunk);
+      chunk.sources[0].onended = () => {
+        this._drop(chunk);
+        if (chunk.last) this._finish();
+        else this._pump();
       };
     }
 
-    _stop() {
-      for (const s of this._sources) { s.onended = null; try { s.stop(); } catch (e) { /* not started */ } s.disconnect(); }
-      this._sources = [];
+    _stopSlow() {
+      clearTimeout(this._timer);
+      if (this._slow) this._stop();
     }
 
-    play() {
+    _drop(chunk) {
+      for (const s of chunk.sources) { s.onended = null; s.disconnect(); }
+      this._chunks = this._chunks.filter(c => c !== chunk);
+    }
+
+    _pump() {
+      clearTimeout(this._timer);
+      if (!this.playing || !this._slow || this._braking) return;
+      const c = this.context, sr = c.sampleRate;
+      let wait = 200;
+      if (this._made < this._end() && this._at + this._made / sr - c.currentTime < AHEAD) {
+        const before = c.currentTime, started = performance.now();
+        const chunk = this._render(CHUNK);
+        const now = c.state === 'running' ? Math.max(c.currentTime, before + (performance.now() - started) / 1000) : c.currentTime;
+        const due = this._at + chunk.m / sr;
+        if (due < now + 0.005) {                       // not ready in time: the song goes on a moment later
+          const pos = this._position(due);
+          this._before = { pos: this._pos, at: this._at, loop: this._loop, end: due };
+          this._pos = pos;
+          this._at = Math.ceil((now + 0.03) * sr) / sr;
+          for (const piece of chunk.pieces) piece.m -= chunk.m;
+          chunk.m = 0;
+        }
+        this._schedule(chunk);
+        wait = 0;
+      }
+      this._timer = setTimeout(() => this._pump(), wait);
+    }
+
+    // Takes back what is scheduled from sample `m` (context time `at`) on. Returns the piece that plays up to there.
+    _cut(m, at) {
+      let last = null;
+      for (const chunk of this._chunks) for (const p of chunk.pieces) if (p.m < m && p.m + p.n >= m) last = p;
+      for (const chunk of [...this._chunks]) {
+        if (chunk.m >= m) { for (const s of chunk.sources) { s.onended = null; s.stop(); } this._drop(chunk); }
+        else if (chunk.m + chunk.n > m) { for (const s of chunk.sources) s.stop(at); chunk.last = false; }
+      }
+      return last;
+    }
+
+    // The loop changed while slowed: what is scheduled from a moment on is made again, joined to what plays now.
+    _replan(loop) {
+      const sr = this.context.sampleRate;
+      const scheduled = Math.round(this._at * sr);
+      const frame = Math.max(scheduled, Math.ceil((this.context.currentTime + 0.03) * sr));
+      const at = frame / sr, m = frame - scheduled;
+      const pos = m ? Math.max(0, this._position(at)) : this._pos;
+      const last = this._cut(m, at);
+      if (m) this._before = { pos: this._pos, at: this._at, loop: this._loop, end: at };
+      this._loop = loop;
+      this._pos = loop && pos >= loop.b ? loop.a : pos;
+      this._startSlow(at, pos === this._pos ? last : null, REJOIN);
+    }
+
+    brake(seconds = 1) {
+      if (!this.playing) return Promise.resolve();
+      if (this._braking) return this._braking.promise;
+      const sr = this.context.sampleRate, length = Math.max(0.05, seconds);
+      const scheduled = Math.round(this._at * sr);
+      const frame = Math.max(scheduled, Math.ceil((this.context.currentTime + 0.06) * sr));
+      const at = frame / sr, m = frame - scheduled;
+      if (this._slow && m > this._made) { this.pause(); return Promise.resolve(); }      // nothing is sounding
+      const brake = { at, length, pos: Math.max(0, this._position(at)) };
+      brake.promise = new Promise(done => { brake.done = done; });
+      let sources = this._plain;
+      if (this._slow) {
+        // one piece that holds all the braking gets through, joined to what plays now
+        this._last = this._cut(m, at);
+        this._made = m;
+        const chunk = this._render(length / 2 + 0.1);
+        this._schedule(chunk);
+        chunk.last = false;
+        sources = chunk.sources;
+        clearTimeout(this._timer);
+      }
+      this._braking = brake;
+      const over = () => {
+        if (this._braking !== brake) return;
+        const pos = this._position(at + length);
+        if (pos >= this.duration - 0.001) { this._finish(); return; }
+        this._stop(); this.playing = false; this._pos = pos;
+        brake.done();
+      };
+      for (const s of sources) {
+        const speed = this._slow ? 1 : this._rate;
+        s.onended = null;
+        s.playbackRate.setValueAtTime(speed, at);
+        s.playbackRate.linearRampToValueAtTime(0, at + length);
+        s.stop(at + length);
+      }
+      const longest = sources.reduce((a, b) => (b.buffer.duration > a.buffer.duration ? b : a));
+      longest.onended = over;
+      return brake.promise;
+    }
+
+    // ends the braking where it has got to: paused
+    _endBrake() {
+      if (this._braking) this.pause();
+    }
+
+    _stop() {
+      clearTimeout(this._timer);
+      for (const s of this._plain) { s.onended = null; try { s.stop(); } catch (e) { /* not started */ } s.disconnect(); }
+      this._plain = [];
+      this._braking = null;
+      for (const chunk of [...this._chunks]) { for (const s of chunk.sources) { s.onended = null; s.stop(); } this._drop(chunk); }
+      this._made = 0; this._last = null;
+    }
+
+    play({ lead } = {}) {
       if (this.context.state === 'suspended' && this.context.resume) this.context.resume().catch(() => {});
+      this._endBrake();
       if (this.playing || !this._tracks.length) return;
       if (this._pos >= this.duration - 0.01) this._pos = 0;
-      this._start();
+      this._start(lead);
     }
 
     pause() {
       if (!this.playing) return;
-      const heard = this._heard();
-      if (heard > this._at) this._pos = Math.max(0, this._position(heard));
+      const heard = this._heard(), brake = this._braking;
+      if (heard > this._at || this._before) this._pos = Math.max(0, this._position(heard));
       this.playing = false;
       this._stop();
+      if (brake) brake.done();
     }
 
     seek(t) {
+      this._endBrake();
       const l = this._loop;
       this._pos = Math.max(0, Math.min(t, this.duration));
       if (l && this._pos >= l.b) this._pos = l.a;
@@ -347,31 +585,40 @@
     }
 
     setLoop(a, b) {
+      this._endBrake();
       const now = this.playing ? Math.max(0, this._position(this.context.currentTime)) : this._pos;
       if (a && typeof a === 'object') { b = a.b; a = a.a; }
       const end = Math.min(b, this.duration || b);
-      this._loop = a !== null && a !== undefined && end - a > 0.05 ? { a: Math.max(0, a), b: end } : null;
-      if (this._loop && now >= this._loop.b) { this.seek(this._loop.a); return; }
+      const loop = a !== null && a !== undefined && end - a > 0.05 ? { a: Math.max(0, a), b: end } : null;
+      if (loop && now >= loop.b) { this._loop = loop; this.seek(loop.a); return; }
+      if (this.playing && this._slow) {
+        const old = this._loop;
+        if ((loop && `${loop.a} ${loop.b}`) !== (old && `${old.a} ${old.b}`)) this._replan(loop);
+        return;
+      }
+      this._loop = loop;
       if (!this.playing) return;
       if (this.context.currentTime > this._at) { this._pos = now; this._at = this.context.currentTime; }
-      this._sources.forEach(s => this._setLoopOn(s));
+      this._plain.forEach(s => this._setLoopOn(s));
     }
 
     async setRate(rate, { keepPitch = false } = {}) {
-      const r = Math.max(0.25, Math.min(4, Number(rate) || 1)), no = ++this._rateNo;
-      this._wanted = r;
-      if (keepPitch && r !== 1 && this._tracks.length) await this._stretch(this._tracks, r);
-      if (no !== this._rateNo) return;
+      this._endBrake();
+      const r = Math.max(0.25, Math.min(4, Number(rate) || 1));
       const wasSlow = this._slow;
       const willBeSlow = keepPitch && r !== 1;
+      if (wasSlow && willBeSlow && r === this._rate) return;
       // never before the start already scheduled: the anchor would no longer match the sound
       const when = Math.max(this._at, this.context.currentTime + (wasSlow || willBeSlow ? 0 : 0.02));
-      if (this.playing) { this._pos = Math.max(0, this._position(when)); this._at = when; }
+      if (this.playing) {
+        const heard = Math.max(0, this._position(when));
+        this._stopSlow();
+        this._pos = heard; this._at = when; this._before = null;
+      }
       this._rate = r; this._keep = keepPitch;
-      if (!willBeSlow) for (const t of this._tracks) { t.slow = null; t.slowRate = 0; }
       if (!this.playing) return;
       if (wasSlow || willBeSlow) this._start();
-      else for (const s of this._sources) s.playbackRate.setValueAtTime(r, when);
+      else for (const s of this._plain) s.playbackRate.setValueAtTime(r, when);
     }
 
     setVolume(name, v) {
