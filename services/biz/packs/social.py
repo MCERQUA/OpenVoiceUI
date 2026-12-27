@@ -252,7 +252,8 @@ def settings_of(store, *, conn=None) -> dict:
 # ── content ─────────────────────────────────────────────────────────────────────────────────────
 def content_of(v: dict) -> dict:
     return {'caption': v.get('caption') or '', 'hashtags': list(v.get('hashtags') or []), 'link': v.get('link') or '',
-            'media': [{k: m.get(k) for k in ('file', 'url', 'kind', 'alt', 'cover') if m.get(k) not in (None, '')}
+            'media': [{k: m.get(k) for k in ('file', 'url', 'kind', 'alt', 'cover', 'ai_real', 'ai_source', 'ai_by')
+                       if m.get(k) not in (None, '')}
                       for m in (v.get('media') or [])],
             'per_platform': v.get('per_platform') or {}, 'platforms': sorted(v.get('platforms') or []),
             'utm': v.get('utm') or {}}
@@ -384,6 +385,22 @@ def _check_media_item(store, m, *, conn=None):
         out['cover'] = bool(m['cover'])
     if m.get('provenance') is not None:
         out['provenance'] = str(m['provenance'])[:500]
+    # The maker's answer about this picture: words only. Only the exact words "yes" and "no" count;
+    # every other value is no answer at all (never "no"). Missing is allowed while it is a draft.
+    ai_real, ai_source, ai_by = m.get('ai_real'), m.get('ai_source'), m.get('ai_by')
+    if ai_real is not None and ai_real not in ('yes', 'no'):
+        raise _err(422, 'bad_media', 'ai_real is the word "yes" or "no" (the maker\'s answer)')
+    for label, val in (('ai_source', ai_source), ('ai_by', ai_by)):
+        if val is not None and (not isinstance(val, str) or not val.strip() or len(val) > 80):
+            raise _err(422, 'bad_media', f'{label} is text of 1 to 80 characters')
+    if ai_real is not None and (not ai_source or not ai_by):
+        raise _err(422, 'bad_media', 'When ai_real is answered, ai_source and ai_by are answered too')
+    if ai_real is None and (ai_source or ai_by):
+        raise _err(422, 'bad_media', 'ai_source and ai_by need an ai_real answer first')
+    if ai_real is not None:
+        out['ai_real'] = ai_real
+        out['ai_source'] = ai_source
+        out['ai_by'] = ai_by
     return out
 
 
@@ -574,6 +591,28 @@ def next_step(post, settings):
             f'draft; a person schedules it there.{extra}{mode}')
 
 
+def _media_key(m):
+    """The picture itself (its stored file or its address), not its place in the list."""
+    return str((m or {}).get('file') or (m or {}).get('url') or '')
+
+
+def with_ai_answers(post, media):
+    """The pictures with the AI answers that were filled in later (post field ai_answers) laid over them.
+
+    An answer in the version itself always wins. The stored version and its content_hash stay as they are, so an
+    approval keeps counting: the owner approved this picture and these words, and both are the same."""
+    late = (post or {}).get('data', {}).get('ai_answers')
+    late = late if isinstance(late, dict) else {}
+    out = []
+    for m in media or []:
+        mm = dict(m)
+        a = late.get(_media_key(m))
+        if mm.get('ai_real') not in ('yes', 'no') and isinstance(a, dict) and a.get('ai_real') in ('yes', 'no'):
+            mm.update({k: a.get(k) for k in ('ai_real', 'ai_source', 'ai_by')})
+        out.append(mm)
+    return out
+
+
 def _media_out(media):
     out = []
     for m in media or []:
@@ -721,7 +760,8 @@ def card(store, post, by, role, settings, *, version=None):
         'state': d.get('state'), 'effective_state': shown_state(post), 'view': view_of(post, by, role, settings),
         'current_version': d.get('current_version'),
         'content': {'caption': v.get('caption') or '', 'hashtags': v.get('hashtags') or [], 'link': v.get('link'),
-                    'utm': v.get('utm'), 'media': _media_out(v.get('media')), 'per_platform': v.get('per_platform')
+                    'utm': v.get('utm'), 'media': _media_out(with_ai_answers(post, v.get('media'))),
+                    'per_platform': v.get('per_platform')
                     or {}, 'platforms': v.get('platforms') or d.get('platforms') or [],
                     'made_how': v.get('made_how'), 'made_by': version.get('created_by'),
                     'content_hash': v.get('content_hash')},
@@ -780,6 +820,10 @@ def checks(version, settings):
     if not v.get('media'):
         out.append({'platform': None, 'check': 'picture', 'level': 'warn',
                     'says': 'No picture or video: posts always carry a branded picture'})
+    for i, m in enumerate(v.get('media') or [], start=1):
+        if (m or {}).get('ai_real') not in ('yes', 'no'):
+            out.append({'platform': None, 'check': 'ai_question', 'level': 'warn',
+                        'says': f'Picture {i}: AI question not answered'})
     return {'checks': out, 'advisory': True, 'version': v.get('n')}
 
 
@@ -816,7 +860,11 @@ def _load_feed_inbound_social(store) -> list[dict]:
         media = []
         for m in (it.get('media') or []):
             if isinstance(m, dict) and isinstance(m.get('url'), str) and UPLOAD_PATH_RE.fullmatch(m['url']):
-                media.append({'url': m['url'], 'kind': m.get('kind') or 'image', 'alt': str(m.get('alt') or '')[:300]})
+                item = {'url': m['url'], 'kind': m.get('kind') or 'image', 'alt': str(m.get('alt') or '')[:300]}
+                for k in ('ai_real', 'ai_source', 'ai_by'):      # pass the maker's answer on, never fill one in
+                    if isinstance(m.get(k), str) and m[k]:
+                        item[k] = m[k]
+                media.append(item)
         if not media and isinstance(it.get('image_url'), str) and UPLOAD_PATH_RE.fullmatch(it['image_url']):
             media.append({'url': it['image_url'], 'kind': 'image', 'alt': title[:200]})
         out.append({
@@ -873,6 +921,10 @@ def _load_uploads_social_manifest(store, uploads_dir: Path | str | None = None) 
             title = str(it.get('title') or it.get('prompt') or it.get('name') or '').strip()[:120] or f'Generated image {idx + 1}'
             caption = str(it.get('caption') or it.get('prompt') or '')[:1000]
             plats = [p for p in (it.get('platforms') or []) if isinstance(p, str) and p.strip()]
+            media_item = {'url': raw_url, 'kind': 'image', 'alt': title[:200]}
+            for k in ('ai_real', 'ai_source', 'ai_by'):      # pass the maker's answer on, never fill one in
+                if isinstance(it.get(k), str) and it[k]:
+                    media_item[k] = it[k]
             out.append({
                 'id': f"img:{it.get('id') or idx + 1}",
                 'title': title,
@@ -880,7 +932,7 @@ def _load_uploads_social_manifest(store, uploads_dir: Path | str | None = None) 
                 'view': 'drafts',
                 'platforms': plats or ['facebook', 'instagram'],
                 'caption': caption,
-                'media': [{'url': raw_url, 'kind': 'image', 'alt': title[:200]}],
+                'media': [media_item],
                 'scheduled_at': None,
                 'published_at': None,
                 'updated_at': str(it.get('created_at') or it.get('at') or ''),
@@ -1237,7 +1289,9 @@ def register_routes(bp, api, ctx):
     def post_checks(pid):
         store = ctx.store()
         p = _post(store, pid)
-        return jsonify(checks(_version(store, p), settings_of(store)))
+        ver = _version(store, p)
+        return jsonify(checks({**ver, 'data': {**ver['data'], 'media': with_ai_answers(p, ver['data'].get('media'))}},
+                              settings_of(store)))
 
     # ── create + send ──
     @route('/posts', ['POST'], 'create', atomic=True)
@@ -1534,7 +1588,8 @@ def register_routes(bp, api, ctx):
             cur.pop(idx)
         else:
             item = _check_media_item(store, {k: b.get(k) for k in ('file', 'url', 'kind', 'alt', 'cover',
-                                                                    'provenance')}, conn=conn)
+                                                                    'provenance', 'ai_real', 'ai_source', 'ai_by')},
+                                     conn=conn)
             if idx is None:
                 if len(cur) >= MAX_MEDIA:
                     raise _err(422, 'bad_media', f'A post carries up to {MAX_MEDIA} pictures or videos')
@@ -1545,6 +1600,47 @@ def register_routes(bp, api, ctx):
             ('agent' if agent else 'upload')
         p, changed = apply_edit(store, st, p, by, agent, role, b, {'media': cur}, made_how, conn=conn)
         return out(store, p, by, role, st, unchanged=not changed, conn=conn)
+
+    @route('/posts/<pid>/ai-answers', ['POST'], 'ai_answers', atomic=True)
+    def ai_answers(pid, *, conn):
+        """Fill in the AI answer of pictures that have none, WITHOUT a new version: the approval stays.
+        Body: version, answers: [{index (from 0), ai_real, ai_source, ai_by}]. It only fills a gap. Another answer for
+        a picture that has one is refused; that is a change of the post (edit), and the owner approves again."""
+        store, st, by, agent, role = who(conn)
+        need(role, ('owner', 'delegate', 'team', 'agent'), 'answer the AI question')
+        p, b = _post(store, pid, conn=conn), ctx.body()
+        same_version(p, b)
+        if effective_state(p) not in EDITABLE:
+            raise _err(409, 'not_open', 'This post is closed or already with the publisher; '
+                                        'its AI answers cannot be filled in here')
+        ver = _version(store, p, conn=conn)
+        media, answers = with_ai_answers(p, ver['data'].get('media')), b.get('answers')
+        if not isinstance(answers, list) or not 1 <= len(answers) <= MAX_MEDIA:
+            raise _err(422, 'bad_answers', f'answers is a list of 1 to {MAX_MEDIA} answers')
+        late, new = dict(p['data'].get('ai_answers') or {}), []
+        for a in answers:
+            idx = a.get('index') if isinstance(a, dict) else None
+            if type(idx) is not int or not 0 <= idx < len(media):
+                raise _err(422, 'bad_index', 'No picture at that position')
+            words = {k: a.get(k) for k in ('ai_real', 'ai_source', 'ai_by')}
+            if words['ai_real'] not in ('yes', 'no'):
+                raise _err(422, 'bad_answers', 'ai_real is the word "yes" or "no"')
+            for k in ('ai_source', 'ai_by'):
+                if not isinstance(words[k], str) or not 1 <= len(words[k].strip()) <= 80 or len(words[k]) > 80:
+                    raise _err(422, 'bad_answers', f'{k} is text of 1 to 80 characters')
+            m, key = media[idx], _media_key(media[idx])
+            if m.get('ai_real') in ('yes', 'no'):
+                if m['ai_real'] != words['ai_real']:
+                    raise _err(409, 'already_answered', f'Picture {idx + 1} has another answer already. '
+                                                        'Change the picture in the post; the owner approves it again')
+                continue
+            late[key] = words
+            media = with_ai_answers({'data': {'ai_answers': late}}, media)
+            new.append({'picture': idx + 1, **words})
+        if new:
+            p = move(store, p, {'ai_answers': late}, by=by, agent=agent, source=src(b, agent),
+                     event='soc_ai_answered', diff={'version': p['data']['current_version'], 'answers': new}, conn=conn)
+        return out(store, p, by, role, st, unchanged=not new, conn=conn)
 
     # ── schedule, comment, withdraw/restore, final click ──
     @route('/posts/<pid>/schedule', ['POST'], 'schedule', atomic=True)
@@ -1669,7 +1765,7 @@ def register_routes(bp, api, ctx):
             raise _err(422, 'words_required', 'A remix the agent files for someone carries their own words (source.words)')
         cur = _version(store, src_post, conn=conn)['data']
         v = {'n': 1, 'caption': cur.get('caption') or '', 'hashtags': cur.get('hashtags') or [],
-             'link': cur.get('link') or '', 'utm': cur.get('utm'), 'media': list(cur.get('media') or []),
+             'link': cur.get('link') or '', 'utm': cur.get('utm'), 'media': with_ai_answers(src_post, cur.get('media')),
              'per_platform': cur.get('per_platform') or {}, 'platforms': cur.get('platforms') or
              src_post['data'].get('platforms') or list(st['platforms_enabled']),
              'made_how': 'agent' if agent else 'upload'}
@@ -1744,7 +1840,7 @@ def register_routes(bp, api, ctx):
             pz = d.get('postiz') if isinstance(d.get('postiz'), dict) else {}
             base_card = {'id': p['id'], 'title': d.get('title'), 'version': d.get('current_version'),
                          'state': shown_state(p), 'scheduled_at': d.get('scheduled_at'), 'tz': d.get('tz'),
-                         'media': _media_out(ver['data'].get('media')),
+                         'media': _media_out(with_ai_answers(p, ver['data'].get('media'))),
                          'platforms': [{'platform': x, 'words': words_for(ver['data'], x) if x in hand else None,
                                         'status': i['status'], 'at': i.get('at'),
                                         'reason': plain_reason(i.get('why')) if i['status'] == 'failed' else None}
@@ -2642,9 +2738,8 @@ def register_routes(bp, api, ctx):
         v = publishable(store, st, p)
         ver = _version(store, p)
         media, plats = [], ver['data'].get('platforms') or []
-        for i, m in enumerate(ver['data'].get('media') or []):
-            mm = dict(m)
-            f = BIZ_FILE_RE.fullmatch(str(m.get('file') or ''))
+        for i, mm in enumerate(with_ai_answers(p, ver['data'].get('media'))):
+            f = BIZ_FILE_RE.fullmatch(str(mm.get('file') or ''))
             if f:
                 meta = store.file_meta(f.group(1))
                 mm.update({'sha256': meta.get('sha256') or f.group(1), 'size': meta.get('size'),

@@ -150,6 +150,7 @@
  "biz.schema_custom": "biz-state",
  "biz.schema_one": "biz-read",
  "biz.schema_proposals": "biz-read",
+ "biz.soc_ai_answers": "biz-state",
  "biz.soc_approve": "biz-state",
  "biz.soc_approve_bulk": "biz-state",
  "biz.soc_calendar": "biz-read",
