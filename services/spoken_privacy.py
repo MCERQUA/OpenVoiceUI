@@ -5,6 +5,7 @@ apply it to protocol IDs, paths or other machine fields. Heuristics cannot
 recognize arbitrary dictionary passwords spoken without a cue.
 """
 import re
+from urllib.parse import unquote_plus
 
 MARK = "[redacted]"
 # Reuse the secret-only rules from voice-eval/consent_redactor. Its full
@@ -73,25 +74,34 @@ _LABEL = re.compile(r"\b(?:key|secret|password|passcode|token)\s*(?:is|was|equal
 _DIGIT_WORDS = set("zero one two three four five six seven eight nine".split())
 
 
-_ARTIFACT = re.compile(r"\bforge-(?:plan|review|build)-([a-f0-9]{32})\.json\b")
-_IMAGE = re.compile(
-    r"\bworkspace/uploads/workshop-(?:before|preview)-"
-    r"([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}__[a-f0-9]{8})\.jpg\b"
+# Separate links before scanning spoken runs. Never decode or normalize the
+# original path/signature. Only decode parameter names for comparison.
+_LINK = re.compile(
+    r"""(?i)https?://[^\s<>"']+|(?<![\w./%+~@-])"""
+    r"""(?:(?=[\w./%+~@-]*/)[\w./%+~@-]*[\w%-]\.[a-z][a-z0-9]{0,9}|[\w.%+~-]+\.(?:json|png|jpe?g|gif|webp|pdf|mp[34]|wav|mov|webm|glb|html?|docx|xlsx|zip))(?![\w/-]|\.\w)"""
+    r"""(?:[?#][^\s<>"']*)?"""
 )
+_AUTH = re.compile(r"^(https?://)[^/?#@]*:[^/?#]*@", re.I)
+_PARAM = re.compile(r"([?&#;])([^?&#;=]+)=([^&#;]*)")
+_SENSITIVE = {"key", "token", "api_key", "api-key", "secret", "password"}
 _PACKET_ID = re.compile(r'"id"\s*:\s*"([a-f0-9]{32})"')
+_PATH_ID = re.compile(r"(?<![a-f0-9])[a-f0-9]{32}(?=\.)")
+_LOGIN = re.compile(r"\b(?:password|log[ -]?in)\b", re.I)
+_DATE = re.compile(r"\d{1,2}[-/][A-Za-z]{3,9}[-/]\d{2,4}")
 
 
-def _protocol_spans(text):
-    paths = list(_ARTIFACT.finditer(text))
-    ids = {m.group(1) for m in paths}
-    spans = {m.span(1) for m in paths}
-    spans.update(m.span(1) for m in _PACKET_ID.finditer(text) if m.group(1) in ids)
-    spans.update(m.span(1) for m in _IMAGE.finditer(text))
-    return spans
+def _link_value(link):
+    def parameter(m):
+        if unquote_plus(m[2]).casefold() in _SENSITIVE:
+            return m[1] + m[2] + "=" + MARK
+        return m[0]
+
+    return _PARAM.sub(parameter, _AUTH.sub(lambda m: m[1] + MARK + "@", link))
 
 
-def _mixed(text):
-    protected = _protocol_spans(text)
+def _mixed(text, ids):
+    # Only trust an internal JSON id when it also occurs in a filename.
+    protected = {m.span(1) for m in _PACKET_ID.finditer(text) if m[1] in ids}
     spans = []
     start = end = letters = digits = pieces = 0
     labelled = False
@@ -152,21 +162,39 @@ def _mixed(text):
     return "".join(out)
 
 
-def mask_spoken(text: str) -> str:
-    """Return safe text even if a recognizer or a rule fails."""
+def _plain(text, ids):
+    clean = _mixed(text, ids)
+    return _CUE.sub(lambda m: m.group()[:m.start("value") - m.start()] + MARK, clean)
+
+
+def mask_spoken(text: str, previous_answer: str = "") -> str:
+    """previous_answer must be the immediately preceding reply in this session."""
     if not isinstance(text, str):
         return MARK
     try:
         for pattern in (PRIVATE_KEY_RE, JWT_RE, BEARER_RE, API_KEY_RE):
             text = pattern.sub(MARK, text)
-        text = _mixed(text)
-        return _CUE.sub(lambda m: m.group()[:m.start("value") - m.start()] + MARK, text)
+        token = text.strip()
+        if (8 <= len(token) <= 40 and _LOGIN.search(previous_answer or "")
+                and not re.search(r"\s", token) and re.search(r"[a-zA-Z]", token)
+                and re.search(r"\d", token) and re.search(r"[^a-zA-Z0-9]", token)
+                and not _DATE.fullmatch(token) and not _LINK.fullmatch(token)
+                and not re.fullmatch(r"[^@]+@[^@]+\.[A-Za-z]+", token)):
+            return MARK
+        links = list(_LINK.finditer(text))
+        ids = {ref[0] for link in links for ref in _PATH_ID.finditer(link[0].split("?")[0])}
+        parts, pos = [], 0
+        for link in links:
+            parts.extend((_plain(text[pos:link.start()], ids), _link_value(link[0])))
+            pos = link.end()
+        parts.append(_plain(text[pos:], ids))
+        return "".join(parts)
     except Exception:
         return MARK
 
 
-def safe_turn(text: str) -> str:
-    clean = mask_spoken(text)
+def safe_turn(text: str, previous_answer: str = "") -> str:
+    clean = mask_spoken(text, previous_answer)
     if MARK not in clean.lower():
         return clean
     return clean + (

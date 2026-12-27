@@ -75,5 +75,46 @@ class SpokenPrivacyTests(unittest.TestCase):
                          {"turns": ["token " + privacy.MARK, 7]})
 
 
+
+class LinkBoundaryTests(unittest.TestCase):
+    def test_links_and_filenames(self):
+        suffix = "a12fea09" * 4
+        for base in ("https://example.invalid/assets/", "http://example.invalid/",
+                     "/uploads/", "/pages/", "/generated_music/", "workspace/uploads/",
+                     "/home/node/workspace/uploads/", "folder/sub/", ""):
+            path = base + "picture-" + suffix + ".png?exp=1234567890&sig=" + suffix
+            line = "Open [" + path + "](" + path + ") then call me."
+            self.assertEqual(privacy.safe_turn(line), line)
+            self.assertEqual(privacy.mask_spoken(path + " key 1234"), path + " key " + privacy.MARK)
+        for ext in ("png", "flac", "pptx"):
+            sentence = "See /uploads/" + suffix + "." + ext + "."
+            self.assertEqual(privacy.mask_spoken(sentence), sentence)
+        self.assertEqual(privacy.mask_spoken("https://example.invalid/" + suffix),
+                         "https://example.invalid/" + suffix)
+
+    def test_embedded_secrets(self):
+        tail = "&exp=1234567890&sig=" + "ade12345" * 4
+        for name in ("api_key", "key", "token", "secret", "password", "TOKEN", "api%5Fkey"):
+            url = "https://example.invalid/path?" + name + "="
+            self.assertEqual(privacy.mask_spoken(url + "fake%20text" + tail),
+                             url + privacy.MARK + tail)
+        self.assertEqual(privacy.mask_spoken("https://tester:fake@example.invalid/"),
+                         "https://" + privacy.MARK + "@example.invalid/")
+        example = "gh" + "p_" + "b" * 25
+        self.assertNotIn(example, privacy.mask_spoken("/uploads/" + example + ".png"))
+        self.assertEqual(privacy.mask_spoken("/pages/demo.html?key=123&sig=plain"),
+                         "/pages/demo.html?key=" + privacy.MARK + "&sig=plain")
+
+    def test_password_context(self):
+        word = "Demo!472"
+        self.assertEqual(privacy.mask_spoken("Test123.abc", "login"), privacy.MARK)
+        self.assertEqual(privacy.mask_spoken(word), word)
+        self.assertEqual(privacy.mask_spoken(word, "Check your login"), privacy.MARK)
+        self.assertIn("private credential field", privacy.safe_turn(word, "Your password?"))
+        for normal in ("Meet at 4!", "416-555-0191", "12-May-2026", "hello@example.invalid",
+                       "my4th@example.invalid", "Unit 4B", "8.50 CAD", "/pages/part-9.html"):
+            self.assertEqual(privacy.mask_spoken(normal, "Check your password"), normal)
+
+
 if __name__ == "__main__":
     unittest.main()

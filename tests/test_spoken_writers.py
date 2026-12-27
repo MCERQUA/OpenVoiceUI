@@ -91,3 +91,79 @@ def test_direct_speech_and_streaming_cleaner(client, monkeypatch):
     spoken = provider.generate_speech.call_args.kwargs['text']
     assert VALUE not in spoken and MARK in spoken
     assert VALUE not in conv.clean_for_tts(WORDS)
+
+
+@pytest.mark.parametrize('terminal', [
+    {'type': 'delta', 'text': 'partial'},
+    {'type': 'text_done', 'response': 'aborted', 'aborted': True},
+    {'type': 'text_done', 'response': 'deferred', 'deferred': True},
+    {'type': 'text_done', 'response': 'failure', 'error': True},
+    {'type': 'text_done', 'response': 'unfinished', 'timed_out': True},
+    {'type': 'text_done', 'response': ''},
+    {'type': 'text_done', 'response': WORDS},
+])
+def test_offline_relay_masks_only_eligible_turns(monkeypatch, terminal):
+    gateway = Mock()
+    monkeypatch.setattr(conv.gateway_manager, 'get', lambda _: gateway)
+    monkeypatch.setattr(conv, '_STREAM_RELAY_ABORT_GRACE_S', 0)
+    monkeypatch.setattr(conv, '_last_user_abort_ts', 0)
+    monkeypatch.setattr(conv, 'gateway_reports_tools', lambda _: False)
+    conv._stream_offline_relay(
+        None, terminal, gateway_id='test', agent_id=None, session_key='speech',
+        run_id='test', t_request_start=10, t_disconnect=11,
+    )
+    deliver = gateway.deliver_offline_completion
+    if terminal.get('response') == WORDS:
+        deliver.assert_called_once()
+        sent = deliver.call_args.args[0]
+        assert MARK in sent and VALUE not in sent
+    else:
+        deliver.assert_not_called()
+
+
+def test_one_turn_cue_is_scoped_to_a_single_app_session(client, monkeypatch):
+    # The browser uses a new timestamp plus random suffix for each session.
+    first, second = 'session_1700000000000_abc123', 'session_1700000000000_def456'
+    word = 'Demo!' + '472'
+    monkeypatch.setattr(conv._db_write_queue, 'put', Mock())
+    monkeypatch.setattr(conv, '_notify_brain', Mock())
+
+    def prompt(sid):
+        conv.log_conversation('assistant', 'Use your login.', session_id=sid)
+
+    prompt(first)
+    assert conv._mask_incoming(second, word) == word
+    assert conv._mask_incoming(first, word) == MARK
+    assert conv._mask_incoming(first, word) == word
+    prompt(first)
+    assert conv._mask_incoming(first, 'Good morning') == 'Good morning'
+    assert conv._mask_incoming(first, word) == word
+    prompt(first)
+    conv.log_conversation('assistant', 'What is next?', session_id=first)
+    assert conv._mask_incoming(first, word) == word
+    prompt(first)
+    client.post('/api/conversation/reset', json={'session_id': first})
+    assert conv._mask_incoming(first, word) == word
+    for shared in ('default', None, 'shared-room'):
+        prompt(shared)
+        assert conv._mask_incoming(shared, word) == word
+
+
+def test_session_cue_covers_request_before_logging(client, monkeypatch, caplog):
+    sid = 'session_1700000000001_ab12cd'
+    word = 'Demo!' + '472'
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(conv._db_write_queue, 'put', Mock())
+    monkeypatch.setattr(conv, '_notify_brain', Mock())
+    conv.log_conversation('assistant', 'Check the password field.', session_id=sid)
+    # Stop after the ingress log. No gateway or external calls.
+    class Logged(Exception):
+        pass
+
+    monkeypatch.setattr(conv, '_gateway_in_charge', Mock(side_effect=Logged))
+    with client.application.test_request_context('/api/conversation', method='POST',
+                                                 json={'session_id': sid, 'message': word}):
+        with pytest.raises(Logged):
+            conv._conversation_inner()
+    assert MARK in caplog.text
+    assert word not in caplog.text

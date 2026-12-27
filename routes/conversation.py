@@ -35,7 +35,7 @@ from flask import Blueprint, Response, current_app, g, has_app_context, jsonify,
 
 from routes.canvas import canvas_context, update_canvas_context, CANVAS_PAGES_DIR
 from routes.transcripts import save_conversation_turn
-from services.spoken_privacy import mask_spoken, safe_turn
+from services.spoken_privacy import _LOGIN, mask_spoken, safe_turn
 from routes.music import current_music_state as _music_state
 from services.gateway_manager import gateway_manager
 from services.gateways.compat import is_system_response
@@ -1246,6 +1246,28 @@ def _notify_brain(event_type: str, **data) -> None:
 # ---------------------------------------------------------------------------
 
 
+# Both voice frontends create a per-session ID with Date.now() and a random
+# suffix. A room name or the shared default must never supply this context.
+# Keep only a one-use flag in this worker. A restart or a different worker
+# loses the contextual hint; the ordinary format checks still run.
+_voice_session = re.compile(r'session_[0-9]{13}_[a-z0-9]{6}')
+_login_prompts = {}
+_login_lock = threading.Lock()
+
+
+def _personal_session(session_id):
+    return isinstance(session_id, str) and bool(_voice_session.fullmatch(session_id))
+
+
+def _mask_incoming(session_id, message):
+    previous_answer = ''
+    if _personal_session(session_id):
+        with _login_lock:
+            if _login_prompts.pop(session_id, False):
+                previous_answer = 'login'
+    return mask_spoken(message, previous_answer=previous_answer)
+
+
 def log_conversation(role: str, message: str, session_id: str = 'default',
                      tts_provider: str = None, voice: str = None) -> None:
     """Log a single conversation turn to the database (non-blocking).
@@ -1253,6 +1275,13 @@ def log_conversation(role: str, message: str, session_id: str = 'default',
     Write is queued to the background db-writer thread (FIND-01 fix).
     """
     message = mask_spoken(message)
+    if _personal_session(session_id):
+        with _login_lock:
+            _login_prompts.pop(session_id, None)
+            if role == 'assistant' and _LOGIN.search(message):
+                if len(_login_prompts) >= 512:
+                    _login_prompts.pop(next(iter(_login_prompts)))
+                _login_prompts[session_id] = True
     _db_write_queue.put((
         str(DB_PATH),
         'INSERT INTO conversation_log '
@@ -1574,10 +1603,11 @@ def _stream_offline_relay(event_queue, done_evt, *, gateway_id, agent_id,
         if evt is None:
             logger.warning(f'### stream-offline-relay: no final reply within {_STREAM_RELAY_MAX_WAIT_S}s ({run_id})')
             return
-    text = mask_spoken(_offline_relay_text(evt) or '')
+    text = _offline_relay_text(evt)
     if text is None:
         logger.info(f'### stream-offline-relay: final event not relayable ({run_id})')
         return
+    text = mask_spoken(text)
     _tools = _tool_start_count(evt.get('actions'))
     if gateway_reports_tools(gateway_id) and is_uncommitted_promise(text, _tools, llm_ms):
         logger.warning(
@@ -1941,14 +1971,16 @@ def _conversation_inner():
         return jsonify({'error': 'No JSON data provided'}), 400
 
     raw_message = data.get('message', '').strip()
-    masked_message = mask_spoken(raw_message)
+    session_id = data.get('session_id', 'default')
+    masked_message = _mask_incoming(session_id, raw_message)
     # Keep the event parser's three fields. Never dump the request or its UI context.
     event = {'message': masked_message, 'session_id': data.get('session_id', 'default'),
              'tts_provider': data.get('tts_provider')}
     logger.info('Received conversation request: %s', event)
     # Text-only tools can carry filenames and opaque protocol IDs. Preserve their
     # in-flight payload while still sanitizing all storage and logging boundaries.
-    user_message = raw_message if data.get('skip_tts') else masked_message
+    text_tool = data.get('skip_tts') and not _personal_session(session_id)
+    user_message = raw_message if text_tool else masked_message
     tts_provider = data.get('tts_provider') or os.getenv('DEFAULT_TTS_PROVIDER', 'groq')
     voice = data.get('voice', 'M1')
     # Agent/API per-utterance override (optional): {"provider": "...", "voice": "..."}
@@ -1983,7 +2015,6 @@ def _conversation_inner():
             tts_provider, voice = _vt
     except Exception as _vt_err:  # noqa: BLE001 — never break a turn over this
         logger.warning(f"voice-tool sticky read failed: {_vt_err}")
-    session_id = data.get('session_id', 'default')
     ui_context = data.get('ui_context', {})
     identified_person = data.get('identified_person') or None
     # Capture Clerk user id from request middleware (set by app.py auth check)
@@ -2862,7 +2893,7 @@ def _conversation_inner():
             f"persona={bool(_grot_active)} style_hint={bool(_profile_greeting)}"
         )
     else:
-        _gateway_message = user_message if skip_tts else safe_turn(user_message)
+        _gateway_message = user_message if text_tool else safe_turn(user_message)
 
     # Suno completion → inject as [SYSTEM] prefix on the NEXT real user turn so
     # the agent sees the event in the same conversation turn as the user's reply.
@@ -5127,6 +5158,8 @@ def conversation_reset():
     body = request.get_json() or {}
     session_id = body.get('session_id', 'default')
     conversation_histories.pop(session_id, None)
+    with _login_lock:
+        _login_prompts.pop(session_id, None)
     return jsonify({'status': 'ok', 'message': 'Conversation history cleared'})
 
 
