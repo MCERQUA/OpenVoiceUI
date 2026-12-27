@@ -7,6 +7,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Music (Suno): new actions for extending your own audio, mashups, cover pictures, recovering audio links, removing effects,
+  MIDI, speech and a new voice check phrase, and `song_kit`, one answer with everything saved for a song. All stems of a
+  split are now kept, and so is the second take of each generation. The new actions are not yet run against the real API.
 - Voice: what the app says on its own (a song is ready or did not go through, work still running) is one sentence in the
   active assistant's own manner, asked from the quick model; with no answer only the screen says it. A reply that is only
   an action says nothing, and when no answer comes the screen offers "Try again" and the call keeps listening.

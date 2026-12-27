@@ -554,7 +554,7 @@ VALID = {
     'cover': {**_SRC, 'prompt': 'again'},
     'add_vocals': {**_SRC, 'prompt': 'sing'},
     'add_instrumental': {**_SRC},
-    'replace_section': {**_SRC, 'prompt': 'new bit', 'start_time': 1, 'end_time': 5},
+    'replace_section': {**_SRC, 'prompt': 'new bit', 'start_time': 1, 'end_time': 12},
 }
 READERS = {a: getattr(suno, f'_action_{a}') for a in VALID}
 
@@ -665,7 +665,7 @@ def test_r3_null_beside_real_words_still_makes_the_song(env):
 def test_r3_ordinary_numbers_and_yes_no_still_work(env):
     for body in ({'action': 'jingle', 'brand': 'Madeup Co', 'repeat': 3, 'bare': True, 'instrumental': False},
                  {'action': 'extend', **VALID['extend'], 'continue_at': 12.5},
-                 {'action': 'replace_section', **VALID['replace_section'], 'start_time': 2, 'end_time': 4.5}):
+                 {'action': 'replace_section', **VALID['replace_section'], 'start_time': 2, 'end_time': 14.5}):
         r, calls = _send(env, body)
         assert r.status_code == 200 and len(calls) == 1, r.get_json()
 
