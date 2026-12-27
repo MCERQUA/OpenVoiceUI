@@ -33,6 +33,7 @@ mimetypes.add_type('model/gltf+json', '.gltf')
 mimetypes.add_type('model/vnd.usdz+zip', '.usdz')
 mimetypes.add_type('model/obj', '.obj')
 mimetypes.add_type('model/stl', '.stl')
+mimetypes.add_type('image/webp', '.webp')      # missing in some systems' own list
 mimetypes.add_type('application/octet-stream', '.fbx')  # no registered model/* for FBX
 
 from services.canvas_versioning import (

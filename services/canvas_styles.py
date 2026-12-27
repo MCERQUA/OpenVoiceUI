@@ -463,9 +463,10 @@ def base_css_for(style_id: str | None) -> bytes:
         'html,body{'
         'padding:25px!important;'
         'box-sizing:border-box!important;}'
-        ':where(html,body){'
-        f"color:{tokens['text']};"
-        f"background:{tokens['bg']};}}"
+        f":where(html,body){{color:{tokens['text']};}}"
+        # On body only: a background on html, even at zero specificity, keeps the page's own body background from
+        # filling the frame, and the 25px around the page showed the style's colour (#665).
+        f":where(body){{background:{tokens['bg']};}}"
         f":where(a){{color:{tokens['brand']};}}"
         '*,html,body{scrollbar-width:thin;'
         f"scrollbar-color:{tokens['scrollbar']} transparent;}}"
