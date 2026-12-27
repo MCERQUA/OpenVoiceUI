@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026.12.27-start-menu-own-name -->
+<!-- openvoiceui-version: 2026.12.27-own-page-icons -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -2398,7 +2398,7 @@ async function createShortcut() {
   available.sort((a,b)=>a[1].name.localeCompare(b[1].name)).forEach(([id, p]) => {
     const onDesktop = desktopPages.includes(id);
     html += `<div style="padding:5px 8px;cursor:pointer;display:flex;align-items:center;gap:8px;border-bottom:1px solid #eee${onDesktop?' opacity:.5':''}" onclick="if(!${onDesktop})addShortcutToDesktop(${_jsArg(id)},this)">
-      <span class="pick-ic">${getIcon(getPageIconType(p.cat,id,p.name))}</span>
+      <span class="pick-ic">${ownIconHtml(p.iconUrl, getPageIconType(p.cat,id,p.name))}</span>
       <span style="flex:1">${_escHtml(p.name)}</span>
       ${onDesktop ? '<span style="color:#999;font-size:10px">on desktop</span>' : ''}
     </div>`;
@@ -2461,7 +2461,7 @@ function showProperties(item) {
   const content = `
     <div style="padding:16px;font-size:12px;display:flex;flex-direction:column;gap:12px">
       <div style="display:flex;align-items:center;gap:12px;padding-bottom:12px;border-bottom:1px solid #ccc">
-        <div style="width:48px;height:48px">${getIcon(item.icon)}</div>
+        <div style="width:48px;height:48px">${ownIconHtml(item.iconUrl, item.icon)}</div>
         <div>
           <div style="font-weight:bold;font-size:14px">${getIconName(item)}</div>
           <div style="color:#666;margin-top:2px">${type}</div>
@@ -2562,7 +2562,7 @@ function showStartCategoryFlyout(anchorEl, catId) {
     html += '<div class="ctx-item" style="opacity:.5;cursor:default">(empty)</div>';
   } else {
     pages.slice(0, 30).forEach(([pid, p]) => {
-      html += `<div class="ctx-item" onclick="openCanvasPage(${_jsArg(pid)});closeAllMenus()"><span style="display:inline-block;width:16px;height:16px;vertical-align:-3px;margin-right:6px">${getIcon(getPageIconType(catId, pid, p.name))}</span>${_escHtml(p.name)}</div>`;
+      html += `<div class="ctx-item" onclick="openCanvasPage(${_jsArg(pid)});closeAllMenus()"><span style="display:inline-block;width:16px;height:16px;vertical-align:-3px;margin-right:6px">${ownIconHtml(p.iconUrl, getPageIconType(catId, pid, p.name))}</span>${_escHtml(p.name)}</div>`;
     });
   }
   html += '<div class="ctx-separator"></div>';
@@ -2667,7 +2667,7 @@ function buildStartMenu() {
   const recent = recentPages.filter(pid => PAGES[pid] && !recycleBin.includes(pid)).slice(0, 2);
   recent.forEach(pid => {
     const p = PAGES[pid];
-    html += `<div class="sm-item" onclick="openCanvasPage(${_jsArg(pid)});closeAllMenus()"><div class="sm-icon">${getIcon(getPageIconType(p.cat, pid, p.name))}</div>${_escHtml(p.name)}</div>`;
+    html += `<div class="sm-item" onclick="openCanvasPage(${_jsArg(pid)});closeAllMenus()"><div class="sm-icon">${ownIconHtml(p.iconUrl, getPageIconType(p.cat, pid, p.name))}</div>${_escHtml(p.name)}</div>`;
   });
   html += '<div class="sm-separator"></div>';
   // All Programs submenu - show categories, hover expands a flyout of pages in it
@@ -3051,6 +3051,11 @@ const LOCKED_ICONS = {
   'image-splitter': 'split',   // Image Splitter — cut a grid into cells (2026-07-30)
 };
 
+// A page's or folder's own icon (manifest) first, the built-in glyph when it has none.
+function ownIconHtml(url, glyph) {
+  return url ? `<img src="${_escHtml(url)}" alt="" style="width:100%;height:100%;object-fit:contain;">` : getIcon(glyph);
+}
+
 function getPageIconType(cat, pageId, pageName) {
   const n = (pageName || pageId || '').toLowerCase();
   const pid = (pageId || '').toLowerCase();
@@ -3171,7 +3176,7 @@ function showPageProperties(pageId) {
   const content = `
     <div style="padding:16px;font-size:12px;display:flex;flex-direction:column;gap:12px">
       <div style="display:flex;align-items:center;gap:12px;padding-bottom:12px;border-bottom:1px solid #ccc">
-        <div style="width:32px;height:32px">${getIcon(getPageIconType(page.cat))}</div>
+        <div style="width:32px;height:32px">${ownIconHtml(page.iconUrl, getPageIconType(page.cat, pageId, page.name))}</div>
         <div>
           <div style="font-weight:bold;font-size:14px">${_escHtml(page.name)}</div>
           <div style="color:#666;margin-top:2px">Canvas Page</div>
@@ -3268,8 +3273,11 @@ function buildRecycleContent() {
     const page = PAGES[id];
     const sysItem = SYSTEM_ITEMS.find(s => s.pageId === id || s.id === id);
     const name = _escHtml(page ? page.name : sysItem ? sysItem.name : customFolders[id] ? customFolders[id].name : CATEGORIES[id.replace('cat-','')]?.name || id);
+    const folder = customFolders[id] || CATEGORIES[id.replace('cat-','')];
+    const binIconHtml = page ? ownIconHtml(page.iconUrl, getPageIconType(page.cat, page.id || id, page.name))
+      : sysItem ? getIcon(sysItem.icon) : folder ? ownIconHtml(folder.iconUrl, folder.icon || 'folder') : getIcon('document');
     html += `<div class="explorer-item" ondblclick="restoreItem('${id}')" oncontextmenu="event.preventDefault();event.stopPropagation();showRecycleItemMenu(event,'${id}')">
-      <div class="ei-icon">${getIcon('document')}</div>
+      <div class="ei-icon">${binIconHtml}</div>
       <div class="ei-name">${name}</div>
     </div>`;
   });

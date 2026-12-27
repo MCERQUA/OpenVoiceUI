@@ -282,8 +282,21 @@ const template = () => _templateBefore;`, '_persistReset, template');
     JSON.stringify(cleared.template()));
 }
 
+// the desktop draws a page's own icon in its menus and windows, the built-in glyph when it has none
+function ownIcons() {
+  const html = read('desktop.html');
+  const { ownIconHtml } = build({ getIcon: glyph => `<svg>${glyph}</svg>` },
+    `${fn(html, '_escHtml')}\n${fn(html, 'ownIconHtml')}`, 'ownIconHtml');
+  check('desktop: no own icon, the glyph', ownIconHtml(null, 'chart') === '<svg>chart</svg>', ownIconHtml(null, 'chart'));
+  check('desktop: the own icon', ownIconHtml('/icons/a.png', 'chart').startsWith('<img src="/icons/a.png"'), ownIconHtml('/icons/a.png', 'chart'));
+  const odd = ownIconHtml('/a" onerror="x', 'chart');
+  check('desktop: an odd icon address stays inside its quotes', !odd.includes('" onerror="'), odd);
+  const bare = html.split('\n').filter(l => l.includes('getIcon(getPageIconType(') && !/^\s*: getIcon/.test(l));
+  check('desktop: no place draws a page without looking at its own icon', bare.length === 0, bare.join('\n'));
+}
+
 (async () => {
-  for (const part of [gridOrder, imageStudio, albums, voices, names, explorer, clearForm, uploadRow, clearTwice]) {
+  for (const part of [ownIcons, gridOrder, imageStudio, albums, voices, names, explorer, clearForm, uploadRow, clearTwice]) {
     try { await part(); } catch (e) { check(`${part.name} ran`, false, e.stack); }
   }
   console.log(failed ? `${failed} failed` : 'all passed');
