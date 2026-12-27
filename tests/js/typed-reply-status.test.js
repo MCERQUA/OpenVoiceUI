@@ -36,7 +36,7 @@ function world(over = {}) {
   const classes = new Set();
   const timers = [];
   const ctx = {
-    console: { log() {}, warn() {} }, window: {}, document: { getElementById: () => ({ style: {}, classList: { add() {} } }) },
+    console: { log() {}, warn() {} }, window: {}, document: { getElementById: () => ({ style: {}, classList: { add() {} } }), addEventListener() {} },
     setTimeout: (fn, ms) => { const t = { fn, ms, on: true }; timers.push(t); return t; }, clearTimeout: (t) => { if (t) t.on = false; },
     MusicModule: { duck() {} }, WaveformModule: { setAmplitude() {} },
     FaceModule: { mood: 'neutral', setMood(m) { this.mood = m; } },
