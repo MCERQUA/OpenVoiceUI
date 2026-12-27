@@ -35,6 +35,7 @@ from flask import Blueprint, Response, current_app, g, has_app_context, has_requ
 
 from routes.canvas import canvas_context, update_canvas_context, CANVAS_PAGES_DIR
 from routes.transcripts import save_conversation_turn
+from services.spoken_privacy import _LOGIN, mask_spoken, safe_turn
 from routes.music import current_music_state as _music_state
 from services.gateway_manager import gateway_manager
 from services.gateways.compat import is_system_response
@@ -1281,12 +1282,42 @@ def _notify_brain(event_type: str, **data) -> None:
 # ---------------------------------------------------------------------------
 
 
+# Both voice frontends create a per-session ID with Date.now() and a random
+# suffix. A room name or the shared default must never supply this context.
+# Keep only a one-use flag in this worker. A restart or a different worker
+# loses the contextual hint; the ordinary format checks still run.
+_voice_session = re.compile(r'session_[0-9]{13}_[a-z0-9]{6}')
+_login_prompts = {}
+_login_lock = threading.Lock()
+
+
+def _personal_session(session_id):
+    return isinstance(session_id, str) and bool(_voice_session.fullmatch(session_id))
+
+
+def _mask_incoming(session_id, message):
+    previous_answer = ''
+    if _personal_session(session_id):
+        with _login_lock:
+            if _login_prompts.pop(session_id, False):
+                previous_answer = 'login'
+    return mask_spoken(message, previous_answer=previous_answer)
+
+
 def log_conversation(role: str, message: str, session_id: str = 'default',
                      tts_provider: str = None, voice: str = None) -> None:
     """Log a single conversation turn to the database (non-blocking).
 
     Write is queued to the background db-writer thread (FIND-01 fix).
     """
+    message = mask_spoken(message)
+    if _personal_session(session_id):
+        with _login_lock:
+            _login_prompts.pop(session_id, None)
+            if role == 'assistant' and _LOGIN.search(message):
+                if len(_login_prompts) >= 512:
+                    _login_prompts.pop(next(iter(_login_prompts)))
+                _login_prompts[session_id] = True
     _db_write_queue.put((
         str(DB_PATH),
         'INSERT INTO conversation_log '
@@ -1612,6 +1643,7 @@ def _stream_offline_relay(event_queue, done_evt, *, gateway_id, agent_id,
     if text is None:
         logger.info(f'### stream-offline-relay: final event not relayable ({run_id})')
         return
+    text = mask_spoken(text)
     _tools = _tool_start_count(evt.get('actions'))
     if gateway_reports_tools(gateway_id) and is_uncommitted_promise(text, _tools, llm_ms):
         logger.warning(
@@ -1728,6 +1760,8 @@ def clean_for_tts(text: str, keep_voice_tags: bool = False) -> str:
     # Strip [CANVAS_ACTION:{json}] BEFORE the regex chain — the JSON payload
     # nests ] and } so no regex below can match it (2026-07-02).
     text = strip_canvas_action_tags(text)
+
+    text = mask_spoken(text)
 
     # Strip GPT-OSS-120B reasoning tokens (but not if NO/YES is the full response)
     if text.strip().upper() not in ['NO', 'YES', 'NO.', 'YES.']:
@@ -1857,7 +1891,7 @@ def clean_for_tts(text: str, keep_voice_tags: bool = False) -> str:
     # Strip leading punctuation/spaces (e.g. from [MUSIC_STOP]\n\n → ". text")
     text = re.sub(r'^[.,;:\s]+', '', text)
 
-    return text
+    return mask_spoken(text)
 
 # ---------------------------------------------------------------------------
 # Helper: legacy Supertonic voice accessor
@@ -1972,9 +2006,17 @@ def _conversation_inner():
         logger.error('ERROR: No JSON data in request')
         return jsonify({'error': 'No JSON data provided'}), 400
 
-    logger.info(f'Received conversation request: {data}')
-
-    user_message = data.get('message', '').strip()
+    raw_message = data.get('message', '').strip()
+    session_id = data.get('session_id', 'default')
+    masked_message = _mask_incoming(session_id, raw_message)
+    # Keep the event parser's three fields. Never dump the request or its UI context.
+    event = {'message': masked_message, 'session_id': data.get('session_id', 'default'),
+             'tts_provider': data.get('tts_provider')}
+    logger.info('Received conversation request: %s', event)
+    # Text-only tools can carry filenames and opaque protocol IDs. Preserve their
+    # in-flight payload while still sanitizing all storage and logging boundaries.
+    text_tool = data.get('skip_tts') and not _personal_session(session_id)
+    user_message = raw_message if text_tool else masked_message
     tts_provider = data.get('tts_provider') or os.getenv('DEFAULT_TTS_PROVIDER', 'groq')
     voice = data.get('voice', 'M1')
     # Agent/API per-utterance override (optional): {"provider": "...", "voice": "..."}
@@ -2009,7 +2051,6 @@ def _conversation_inner():
             tts_provider, voice = _vt
     except Exception as _vt_err:  # noqa: BLE001 — never break a turn over this
         logger.warning(f"voice-tool sticky read failed: {_vt_err}")
-    session_id = data.get('session_id', 'default')
     ui_context = data.get('ui_context', {})
     identified_person = data.get('identified_person') or None
     # Capture Clerk user id from request middleware (set by app.py auth check)
@@ -2036,7 +2077,7 @@ def _conversation_inner():
     import re as _re
     _meaningful_chars = _re.sub(r'[^a-zA-Z0-9]', '', user_message)
     if len(_meaningful_chars) < 2:
-        logger.info(f'### FILTERED garbage STT: "{user_message}" ({len(_meaningful_chars)} meaningful chars)')
+        logger.info(f'### FILTERED garbage STT: "{masked_message}" ({len(_meaningful_chars)} meaningful chars)')
         # Return a no-op stream in NDJSON format (same wire format the rest of
         # this route uses — was previously SSE, which the client could not
         # parse, leaving the UI stuck in "thinking" state forever).
@@ -2057,7 +2098,7 @@ def _conversation_inner():
     # budget (GLM 204.8K-token context ≈ ~800K chars) — only an abusive multi-MB paste hits it.
     # Browser-extension messages carry page context too, so they get a generous cap as well.
     _max_msg_len = 200000 if ui_context and ui_context.get('source') == 'jambot_extension' else 500000
-    if len(user_message) > _max_msg_len:
+    if len(raw_message) > _max_msg_len:
         return jsonify({'error': f'Message too long (max {_max_msg_len} characters)'}), 400
 
     wants_stream = (
@@ -2888,7 +2929,7 @@ def _conversation_inner():
             f"persona={bool(_grot_active)} style_hint={bool(_profile_greeting)}"
         )
     else:
-        _gateway_message = user_message
+        _gateway_message = user_message if text_tool else safe_turn(user_message)
 
     # Suno completion → inject as [SYSTEM] prefix on the NEXT real user turn so
     # the agent sees the event in the same conversation turn as the user's reply.
@@ -3486,7 +3527,7 @@ def _conversation_inner():
                                 )
                                 sentence, _tts_buf = _extract_sentence(_tts_buf, min_len=_eff_min)
                                 if sentence:
-                                    logger.info(f"### TTS sentence (streaming): {sentence[:80]}")
+                                    logger.info(f"### TTS sentence (streaming): {mask_spoken(sentence)[:80]}")
                                     _tts_pending.extend(_fire_tts_multi(sentence))
                                     _answer_tts_fired = True
                             yield json.dumps({'type': 'delta', 'text': evt['text']}) + '\n'
@@ -3622,7 +3663,7 @@ def _conversation_inner():
                             _stream_state['done_q'] = event_queue
                             _stream_state['done_evt'] = evt
                             _stream_state['done_llm_ms'] = int((time.time() - t_llm_start) * 1000)
-                            logger.info(f"### TEXT_DONE received. response={len(evt.get('response', '') or '')} chars, _tts_pending={len(_tts_pending)}, _tts_buf={repr(_tts_buf[:80])}")
+                            logger.info(f"### TEXT_DONE received. response={len(evt.get('response', '') or '')} chars, _tts_pending={len(_tts_pending)}, _tts_buf={repr(mask_spoken(_tts_buf)[:80])}")
                             # ── DEFERRED turn: the gateway ended this turn on purpose ──
                             # A gateway sets deferred=True with an empty response when
                             # the agent is still holding the words and will answer later
@@ -3781,7 +3822,7 @@ def _conversation_inner():
                             _est_output = _resp_chars // 4
                             metrics['est_input_tokens'] = _est_input
                             metrics['est_output_tokens'] = _est_output
-                            logger.debug(f"[GW] Gateway response ({_resp_chars} chars): {repr((full_response or '')[:300])}")
+                            logger.debug(f"[GW] Gateway response ({_resp_chars} chars): {repr(mask_spoken(full_response or '')[:300])}")
                             logger.info(
                                 f"### LLM inference completed in "
                                 f"{metrics['llm_inference_ms']}ms "
@@ -3850,7 +3891,7 @@ def _conversation_inner():
                                         and not WORK_ACTION_TAG_RE.search(full_response or '')):
                                     logger.warning(
                                         f'### PROMISE STILL UNFULFILLED after auto-continue: '
-                                        f'{(full_response or "").strip()[:100]!r} '
+                                        f'{mask_spoken(full_response or "").strip()[:100]!r} '
                                         f'(tool_count=0, ms={metrics.get("llm_inference_ms")})'
                                     )
                                 else:
@@ -3871,7 +3912,7 @@ def _conversation_inner():
                                 stream_response._continue_pending = True
                                 logger.warning(
                                     f'### UNCOMMITTED PROMISE detected: '
-                                    f'{full_response.strip()[:100]!r} '
+                                    f'{mask_spoken(full_response).strip()[:100]!r} '
                                     f'(tool_count=0, ms={metrics.get("llm_inference_ms")}) '
                                     f'— auto-continuing'
                                 )
@@ -4889,7 +4930,7 @@ def conversation_abort():
     try:
         body = request.get_json(silent=True) or {}
         source = body.get('source', 'unknown')
-        source_text = body.get('text', '')
+        source_text = mask_spoken(body.get('text', ''))
     except Exception:
         pass
     # stream-offline-relay: a turn the user deliberately stopped is never
@@ -4933,7 +4974,7 @@ def conversation_steer():
         { ok: true, steered: true/false }
     """
     body = request.get_json(silent=True) or {}
-    message = (body.get('message') or '').strip()
+    message = safe_turn((body.get('message') or '').strip())
     source = body.get('source', 'unknown')
 
     if not message:
@@ -4992,7 +5033,7 @@ def conversation_interject():
     from routes.message_classifier import classify_message
 
     body = request.get_json(silent=True) or {}
-    message = (body.get('message') or '').strip()
+    message = safe_turn((body.get('message') or '').strip())
     source = body.get('source', 'unknown')
 
     if not message:
@@ -5089,6 +5130,7 @@ def conversation_interject():
 
             # No text and no tool run: nothing a second send could repeat, so say it was not
             # delivered, or the words are lost. After a tool run a second send could act twice.
+            _fast_text = mask_spoken(_fast_text)
             if not _fast_text.strip() and not _fast_acted:
                 logger.info(
                     f"### INTERJECT [fast_lane] session={fast_session_key} action=not_delivered "
@@ -5152,6 +5194,8 @@ def conversation_reset():
     body = request.get_json() or {}
     session_id = body.get('session_id', 'default')
     conversation_histories.pop(session_id, None)
+    with _login_lock:
+        _login_prompts.pop(session_id, None)
     return jsonify({'status': 'ok', 'message': 'Conversation history cleared'})
 
 
@@ -5417,6 +5461,7 @@ def tts_generate():
         if len(text) > 2000:
             return jsonify({'error': 'Text too long (max 2000 characters)'}), 400
 
+        text = mask_spoken(text)
         provider_id = data.get('provider', 'supertonic')
         voice = data.get('voice', None)
         lang = data.get('lang', 'en')
@@ -5456,6 +5501,7 @@ def tts_generate():
         if speed is not None:
             gen_params['speed'] = speed
         gen_params.update(options)
+        gen_params["text"] = text  # Provider options must not override sanitized speech.
 
         try:
             audio_bytes = provider.generate_speech(**gen_params)
@@ -5817,7 +5863,7 @@ def supertonic_tts_endpoint():
         if not data:
             return jsonify({'error': 'No JSON data provided'}), 400
 
-        text = data.get('text', '').strip()
+        text = mask_spoken(data.get('text', '').strip())
         if not text:
             return jsonify({'error': 'Text cannot be empty'}), 400
 
@@ -5896,7 +5942,7 @@ def tts_preview():
 
         provider_id = str(data.get('provider', 'supertonic')).strip()
         voice = data.get('voice', None)
-        text = str(data.get('text', _PREVIEW_TEXT)).strip()[:200] or _PREVIEW_TEXT
+        text = mask_spoken(str(data.get('text', _PREVIEW_TEXT)).strip())[:200] or _PREVIEW_TEXT
 
         # Validate provider exists
         try:
@@ -5941,7 +5987,7 @@ def stt_events():
     try:
         data = request.get_json(silent=True) or {}
         error_code = data.get('error', 'unknown')
-        message = data.get('message', '')
+        message = mask_spoken(data.get('message', ''))
         provider = data.get('provider', 'webspeech')
         source = data.get('source', 'stt')  # 'stt' or 'wake_word'
 
