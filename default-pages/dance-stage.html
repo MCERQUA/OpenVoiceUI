@@ -682,9 +682,9 @@ function renderBuy() {
   const row = $('buy-row'); row.textContent = '';
   const kit = app.kit;
   if (!kit) return;
-  const sung = app.song.lyrics ? !/^\s*\[instrumental\]/i.test(app.song.lyrics) : app.lines.length > 0;
+  const sung = kit.lyrics || (app.song.lyrics ? !/^\s*\[instrumental\]/i.test(app.song.lyrics) : app.lines.length > 0);
   const wants = [
-    ['lyrics', 'Word timing', 'Getting word timing', !kit.lyrics && sung && !['suno', 'manual', 'lrc', 'aligned'].includes(app.timing)],
+    ['words', 'Word timing', 'Getting word timing', !kit.has('words') && sung && app.timing !== 'suno'],
     ['stems', 'Separate voice', 'Separating the voice', !kit.has('stems')],
   ];
   for (const [part, label, busy, show] of wants) {
@@ -706,8 +706,9 @@ async function buy(part, event) {
     const fresh = await order;
     if (no !== app.loadNo) return;
     app.kit = fresh;
-    if (part === 'lyrics') {
-      const lines = fresh.lyrics && (fresh.lyrics.lines || linesFromWords(fresh.lyrics.words));
+    if (part === 'words') {
+      const ly = fresh.lyrics;
+      const lines = ly && (ly.words ? linesFromWords(ly.words) : ly.lines);
       if (lines && lines.length) { app.lines = tidyLines(lines, true); app.timing = 'suno'; app.offset = 0; shown.line = -2; }
     } else if (fresh.stems && fresh.stems.vocal) {
       const at = app.player.time, was = app.player.playing;

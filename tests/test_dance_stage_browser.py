@@ -436,9 +436,9 @@ def test_nothing_is_ordered_without_a_click_and_one_click_orders_once(make, stub
     p.page.wait_for_timeout(500)
     assert stub.posts == []
     p.open('Plain')
-    assert p.page.inner_text('#buy-lyrics') == 'Word timing: 0.5 credits'
-    p.page.click('#buy-lyrics')
-    p.page.wait_for_function("!document.querySelector('#buy-lyrics')", timeout=30000)
+    assert p.page.inner_text('#buy-words') == 'Word timing: 0.5 credits'
+    p.page.click('#buy-words')
+    p.page.wait_for_function("!document.querySelector('#buy-words')", timeout=30000)
     assert stub.posts == ['timestamped_lyrics']
     assert p.page.inner_text('#line-cur').startswith('bought')
     p.open('Long')
