@@ -4274,8 +4274,8 @@ def _action_file_upload(_q, body: dict):
 # The rest of the Suno API (2026-12-27): upload_extend, mashup, speech,
 # voice_regenerate, song_kit, and the "side results" made FROM a song:
 # cover pictures, recovered links, dry (effects removed) audio and MIDI.
-# Written from the docs.sunoapi.org pages of that day and tested against a stub
-# server only: NOT YET RUN FOR REAL.
+# Written from the docs.sunoapi.org pages of that day. Run for real since, except
+# upload_extend, mashup and voice_regenerate: those met only a stub server.
 # ---------------------------------------------------------------------------
 
 _SOUND_KEYS = ('Any',) + tuple(n + m for m in ('m', '') for n in

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 1.0.3 -->
+<!-- openvoiceui-version: 1.1.0 -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -38,7 +38,7 @@
     align-items:center; justify-content:center; text-align:center;
     /* stay clear of the HUD (top) and transport (bottom) so words never
        slide behind the UI; lyrics re-center in the visible band between them */
-    padding:calc(108px + env(safe-area-inset-top)) calc(var(--inset-x) + 2vw) calc(225px + env(safe-area-inset-bottom));
+    padding:calc(108px + env(safe-area-inset-top)) calc(var(--inset-x) + 2vw) calc(var(--tp-h, 225px) + 8px);
     pointer-events:none; gap:1.6vh;
     transition:padding .45s;
   }
@@ -49,14 +49,20 @@
   }
   /* phones: the button row wraps taller, so the words need more clearance */
   @media (max-width:560px){
-    #lyrics { padding-top:calc(130px + env(safe-area-inset-top)); padding-bottom:calc(330px + env(safe-area-inset-bottom)); }
+    #lyrics { padding-top:calc(96px + env(safe-area-inset-top)); }
     #btn-row { gap:8px; flex-wrap:wrap; }
     body.chrome-hidden #lyrics { padding-bottom:calc(32px + env(safe-area-inset-bottom)); }
   }
-  .lyr-line { max-width:94vw; line-height:1.22; transition:opacity .4s, transform .4s, filter .4s; }
+  .lyr-line { max-width:94vw; line-height:1.22; transition:opacity .4s, transform .4s, filter .4s; pointer-events:auto; cursor:pointer; }
+  .lyr-line:not(:empty) { min-height:44px; }
+  #pulse {
+    position:fixed; left:50%; top:45%; width:min(70vw, 520px); aspect-ratio:1; translate:-50% -50%;
+    border-radius:50%; border:3px solid var(--accent); box-shadow:0 0 40px var(--accent-dim);
+    z-index:3; opacity:0; pointer-events:none;
+  }
   #line-prev, #line-next {
     font-size:clamp(0.95rem, 4vw, 2rem); font-weight:600;
-    color:rgba(226,232,240,.34);
+    color:rgba(226,232,240,.5);
     text-shadow:0 2px 8px rgba(0,0,0,.9);
     display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;
   }
@@ -92,9 +98,9 @@
       0 0 10px rgba(255,64,64,.9), 0 0 26px rgba(255,32,32,.8), 0 0 60px rgba(255,0,0,.5);
   }
   #timing-badge {
-    position:fixed; bottom:calc(86px + env(safe-area-inset-bottom)); left:50%; transform:translateX(-50%);
+    position:fixed; bottom:calc(var(--tp-h, 86px) + 2px); left:50%; transform:translateX(-50%);
     z-index:6; font-size:11px; letter-spacing:.6px; text-transform:uppercase;
-    color:rgba(226,232,240,.5); background:rgba(8,12,20,.6); border:1px solid rgba(148,163,184,.18);
+    color:rgba(226,232,240,.75); background:rgba(8,12,20,.6); border:1px solid rgba(148,163,184,.18);
     padding:4px 10px; border-radius:999px; backdrop-filter:blur(6px);
     opacity:0; transition:opacity .3s; pointer-events:none; white-space:nowrap;
   }
@@ -109,7 +115,7 @@
     font-size:clamp(2rem, 6vw, 4rem); font-weight:800;
     color:#f0f6ff; text-shadow:0 0 24px var(--accent-dim), 0 2px 6px rgba(0,0,0,.9);
   }
-  #idle p { color:rgba(226,232,240,.55); font-size:15px; }
+  #idle p { color:rgba(226,232,240,.65); font-size:15px; }
   #idle .big-btn {
     pointer-events:auto; margin-top:10px; padding:14px 34px; border-radius:999px;
     background:var(--accent); color:#fff; font-size:17px; font-weight:700; border:none; cursor:pointer;
@@ -154,10 +160,25 @@
   }
   #tp-title:empty { display:none; }
   #seek-row { display:flex; align-items:center; gap:10px; font-size:11px; color:rgba(226,232,240,.6); font-variant-numeric:tabular-nums; }
-  #seek { flex:1; -webkit-appearance:none; appearance:none; height:5px; border-radius:3px;
-    background:rgba(148,163,184,.25); outline:none; cursor:pointer; }
-  #seek::-webkit-slider-thumb { -webkit-appearance:none; width:16px; height:16px; border-radius:50%;
-    background:var(--accent); box-shadow:0 0 10px var(--accent-glow); cursor:pointer; }
+  input[type=range] {
+    -webkit-appearance:none; appearance:none; height:44px; background:transparent; outline:none; cursor:pointer;
+  }
+  input[type=range]::-webkit-slider-runnable-track { height:5px; border-radius:3px; background:rgba(148,163,184,.3); }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance:none; width:18px; height:18px; margin-top:-6.5px; border-radius:50%;
+    background:var(--accent); box-shadow:0 0 10px var(--accent-glow); cursor:pointer;
+  }
+  input[type=range]:focus-visible { outline:2px solid var(--accent); }
+  #seek { flex:1; min-width:0; }
+  #practice-row { display:flex; align-items:center; justify-content:center; gap:6px 8px; flex-wrap:wrap; }
+  #voice-row { display:flex; align-items:center; gap:10px; flex:1 1 220px; max-width:420px; font-size:12.5px; font-weight:700; }
+  #voice { flex:1; min-width:0; }
+  #voice-val { min-width:34px; text-align:right; font-variant-numeric:tabular-nums; }
+  .pill {
+    min-height:44px; padding:0 12px; border-radius:999px; cursor:pointer; font-size:12.5px; font-weight:700;
+    background:rgba(10,14,22,.75); border:1px solid rgba(148,163,184,.3); color:#e2e8f0;
+  }
+  .pill.on { border-color:var(--accent); background:rgba(59,130,246,.22); }
   #btn-row { display:flex; align-items:center; justify-content:center; gap:12px; }
   #play {
     width:58px; height:58px; border-radius:50%; border:none; background:var(--accent); color:#fff;
@@ -173,11 +194,13 @@
     border:none; background:transparent; color:rgba(226,232,240,.6); padding:10px 16px;
     font-size:12.5px; font-weight:700; cursor:pointer; min-height:44px; letter-spacing:.3px;
   }
+  #mode-toggle small { display:block; font-size:10px; font-weight:600; }
+  #mode-toggle small:empty { display:none; }
   #mode-toggle button.on { background:var(--accent); color:#fff; }
   .nudge { display:none; align-items:center; gap:4px; }
   .nudge.show { display:flex; }
   .nudge button {
-    width:40px; height:40px; border-radius:10px; border:1px solid rgba(148,163,184,.25);
+    width:44px; height:44px; border-radius:10px; border:1px solid rgba(148,163,184,.25);
     background:rgba(10,14,22,.6); color:#e2e8f0; font-size:16px; font-weight:800; cursor:pointer;
   }
   .nudge span { font-size:11px; color:rgba(226,232,240,.55); min-width:44px; text-align:center; font-variant-numeric:tabular-nums; }
@@ -189,8 +212,8 @@
     background:rgba(8,11,18,.94); backdrop-filter:blur(16px);
     display:flex; flex-direction:column; overflow:hidden;
   }
-  .panel.right { left:auto; right:0; border-left:1px solid rgba(148,163,184,.15); transform:translateX(105%); transition:transform .32s cubic-bezier(.2,.9,.25,1); }
-  .panel.right.open { transform:translateX(0); }
+  .panel.right { left:auto; right:0; border-left:1px solid rgba(148,163,184,.15); transform:translateX(105%); visibility:hidden; transition:transform .32s cubic-bezier(.2,.9,.25,1), visibility .32s; }
+  .panel.right.open { transform:translateX(0); visibility:visible; }
   .panel header {
     display:flex; align-items:center; justify-content:space-between;
     padding:calc(14px + env(safe-area-inset-top)) 16px 12px; border-bottom:1px solid rgba(148,163,184,.12);
@@ -214,14 +237,14 @@
     display:flex; flex-direction:column; overflow:hidden;
   }
   #track-sheet.open { transform:translateX(-50%) translateY(0); }
-  #ts-grab { display:flex; justify-content:center; padding:10px 0 4px; cursor:pointer; flex:0 0 auto; }
+  #ts-grab { display:flex; justify-content:center; align-items:center; min-height:44px; margin-bottom:-10px; cursor:pointer; flex:0 0 auto; }
   #ts-grab span { width:44px; height:5px; border-radius:3px; background:rgba(148,163,184,.35); }
   #ts-head {
     display:flex; align-items:center; gap:10px; padding:2px 16px 10px; flex:0 0 auto;
   }
   #ts-head h2 { font-size:16px; font-weight:800; letter-spacing:.4px; flex:0 0 auto; }
   #ts-search {
-    flex:1; min-width:0; height:40px; border-radius:12px; padding:0 14px;
+    flex:1; min-width:0; height:44px; border-radius:12px; padding:0 14px;
     background:rgba(10,16,28,.9); border:1px solid rgba(148,163,184,.22);
     color:#e2e8f0; font-size:14px; outline:none;
   }
@@ -241,17 +264,10 @@
   #ts-now .s { font-size:11px; color:rgba(226,232,240,.5); margin-top:2px; font-variant-numeric:tabular-nums; }
   .vol-wrap { display:flex; align-items:center; gap:8px; flex:0 0 auto; }
   .vol-wrap svg { width:18px; height:18px; color:rgba(226,232,240,.6); flex:0 0 auto; }
-  input.vol {
-    -webkit-appearance:none; appearance:none; width:110px; height:5px; border-radius:3px;
-    background:rgba(148,163,184,.25); outline:none; cursor:pointer;
-  }
-  input.vol::-webkit-slider-thumb {
-    -webkit-appearance:none; width:15px; height:15px; border-radius:50%;
-    background:var(--accent); box-shadow:0 0 8px var(--accent-glow); cursor:pointer;
-  }
+  input.vol { width:110px; }
   #ts-tabs { display:flex; gap:8px; padding:0 16px 10px; flex:0 0 auto; }
   #ts-tabs button {
-    padding:9px 18px; min-height:40px; border-radius:999px; cursor:pointer;
+    padding:9px 18px; min-height:44px; border-radius:999px; cursor:pointer;
     background:rgba(10,16,28,.9); border:1px solid rgba(148,163,184,.22);
     color:rgba(226,232,240,.65); font-size:13px; font-weight:700; letter-spacing:.3px;
   }
@@ -284,7 +300,7 @@
   .track .art svg { width:20px; height:20px; }
   .track .info { flex:1; min-width:0; }
   .track .info .t { font-size:14px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .track .info .s { font-size:11.5px; color:rgba(226,232,240,.45); margin-top:3px; }
+  .track .info .s { font-size:11.5px; color:rgba(226,232,240,.6); margin-top:3px; }
   .badge {
     font-size:9.5px; font-weight:800; letter-spacing:.5px; text-transform:uppercase;
     padding:4px 8px; border-radius:7px; flex:0 0 auto;
@@ -300,6 +316,7 @@
   }
   .fx-row .lbl { font-size:14px; font-weight:600; }
   .switch { position:relative; width:46px; height:26px; flex:0 0 auto; cursor:pointer; }
+  .switch::after { content:''; position:absolute; inset:-9px 0; }
   .switch input { opacity:0; width:0; height:0; }
   .switch .sl {
     position:absolute; inset:0; border-radius:999px; background:rgba(148,163,184,.3); transition:.2s;
@@ -312,10 +329,18 @@
   .switch input:checked + .sl::before { transform:translateX(20px); }
   #glow-colors { display:flex; gap:10px; padding:14px 6px; flex-wrap:wrap; }
   .swatch {
-    width:38px; height:38px; border-radius:50%; cursor:pointer; border:2px solid transparent;
+    width:44px; height:44px; border-radius:50%; cursor:pointer; border:2px solid transparent;
     box-shadow:0 0 12px rgba(0,0,0,.5);
   }
   .swatch.on { border-color:#fff; box-shadow:0 0 14px currentColor; }
+
+  /* ── Practice panel ────────────────────────────────────── */
+  #speed-row { display:flex; align-items:center; gap:10px; padding:0 6px; font-weight:700; }
+  #speed { flex:1; min-width:0; }
+  .hint { font-size:12px; color:rgba(226,232,240,.65); padding:2px 6px 0; }
+  #sec-list { display:flex; flex-wrap:wrap; gap:8px; padding:0 6px; }
+  #line-list { display:flex; flex-direction:column; gap:4px; padding:0 6px; }
+  #line-list .pill { border-radius:12px; text-align:left; padding:8px 14px; font-weight:600; }
 
   /* ── Lyrics modal ──────────────────────────────────────── */
   #lyr-modal {
@@ -357,6 +382,7 @@
 
 <canvas id="fx"></canvas>
 <div id="beat-flash"></div>
+<div id="pulse"></div>
 
 <div id="idle">
   <h1>Sing Along</h1>
@@ -380,6 +406,9 @@
   <button class="icon-btn" id="btn-lyredit" title="Edit lyrics">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
   </button>
+  <button class="icon-btn" id="btn-practice" title="Practice: speed and repeat" aria-label="Practice: speed and repeat">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3h8l3 18H5z"/><path d="M12 15l6-9"/><path d="M7 16h10"/></svg>
+  </button>
   <button class="icon-btn" id="btn-fx" title="Effects">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3.5"/></svg>
   </button>
@@ -391,6 +420,15 @@
     <span id="t-cur">0:00</span>
     <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Song position">
     <span id="t-dur">0:00</span>
+  </div>
+  <div id="practice-row" class="hidden">
+    <div id="voice-row" class="hidden">
+      <label for="voice">Singer's voice</label>
+      <input type="range" id="voice" min="0" max="100" value="100">
+      <span id="voice-val">100</span>
+    </div>
+    <button class="pill" id="btn-repeat">Repeat: off</button>
+    <button class="pill hidden" id="btn-words">Word timing</button>
   </div>
   <div id="btn-row">
     <button class="icon-btn" id="btn-tracks2" title="Songs">
@@ -404,7 +442,7 @@
     </button>
     <div id="mode-toggle">
       <button id="mode-sing" class="on">SING ALONG</button>
-      <button id="mode-karaoke">KARAOKE</button>
+      <button id="mode-karaoke">KARAOKE<small id="kara-price"></small></button>
     </div>
     <button id="play" aria-label="Play song">
       <svg id="ic-play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
@@ -442,6 +480,19 @@
   <div id="ts-body"></div>
 </section>
 
+<aside class="panel right" id="practice">
+  <header><h2>Practice</h2><button class="icon-btn" id="practice-close" aria-label="Close practice panel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></button></header>
+  <div class="body">
+    <div class="sec-label">Speed</div>
+    <div id="speed-row"><input type="range" id="speed" min="70" max="100" step="5" value="100" aria-label="Practice speed"><span id="speed-val">100%</span></div>
+    <div class="hint">The pitch stays the same. A slowed song can sound a little rough.</div>
+    <div class="sec-label" id="sec-label">Sections</div>
+    <div id="sec-list"></div>
+    <div class="sec-label">Lines</div>
+    <div id="line-list"></div>
+  </div>
+</aside>
+
 <aside class="panel right" id="fxpanel">
   <header><h2>Effects</h2><button class="icon-btn" id="fx-close" aria-label="Close effects panel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></button></header>
   <div class="body">
@@ -466,6 +517,7 @@
 
 <div id="toast"></div>
 <audio id="audio" preload="auto"></audio>
+<script src="/pages/_shared/song-kit.js"></script>
 
 <script>
 'use strict';
@@ -496,8 +548,13 @@ const state = {
   lines: [],                  // [{t0,t1,words:[{w,t0,t1}]}]
   timingSource: '',           // suno | lrc | estimated | manual
   offset: 0,                  // per-track lyric offset (s)
-  stems: null,                // {vocal, instrumental} urls
-  stemTask: null,
+  kit: null,                  // song_kit answer of a generated track
+  stemUrls: null,             // saved voice + backing, {name: url}
+  onStems: false,             // the stems player has taken over from <audio>
+  stemsReady: null,
+  voice: 100, speed: 1,
+  repeat: 'off', loop: null,
+  stopBeat: null,
   lineIdx: -1, wordIdx: -1,
   settings: { glow:'#3b82f6', fx:{ bars:true, glow:true, flash:true, ripples:true, dots:true, particles:true, scope:false } },
   chromeTimer: null,
@@ -700,29 +757,18 @@ async function resolveLyrics(track){
   // real Suno word timestamps once the track has ids (task-id recovery can land
   // AFTER an alignment cache was written). Suno-quality sources win outright.
   const cached=await loadJSON(`singalong/lyrics-${slug(track.filename)}.json`);
+  if(state.current!==track) return;
   const cacheOK=cached && Array.isArray(cached.lines) && cached.lines.length;
   const cacheIsBest=cacheOK && (['suno','lrc','manual'].includes(cached.source) || !track.has_word_sync);
   if(cacheIsBest){
     state.lines=cached.lines; state.timingSource=cached.source||'cached';
     state.offset=Number(cached.offset)||0; return;
   }
-  // 2. Suno per-word timestamps
-  if(track.has_word_sync || track.playlist==='generated'){
-    try{
-      toast('Fetching word-by-word timing…', true, true);
-      const r=await fetch('/api/suno',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({action:'timestamped_lyrics', filename:track.filename})});
-      const d=await r.json(); toastHide();
-      if(d.action==='error' && /credit/i.test(d.response||''))
-        toast('Suno credits are empty — word sync unavailable until top-up. Using best local timing.');
-      const aligned=d?.data?.alignedWords||d?.data?.aligned_words;
-      if(d.action==='timestamped_lyrics' && Array.isArray(aligned) && aligned.length){
-        const lines=linesFromAligned(aligned, track.lyrics||'');
-        if(lines.length){
-          state.lines=lines; state.timingSource='suno'; saveTrackCache(); return;
-        }
-      }
-    }catch(e){ toastHide(); }
+  // 2. Suno per-word timestamps already saved for this song (ordering them is the "Word timing" button)
+  const aligned=state.kit&&state.kit.lyrics&&state.kit.lyrics.words;
+  if(aligned){
+    const lines=linesFromAligned(aligned);
+    if(lines.length){ state.lines=lines; state.timingSource='suno'; saveTrackCache(); return; }
   }
   // Suno unavailable — an existing aligned cache is still better than estimating.
   if(cacheOK){
@@ -738,25 +784,256 @@ async function resolveLyrics(track){
   // 4. nothing — user can paste
 }
 
+/* ═══ DECK: the full mix in <audio>, or the stems on one audio clock ═══ */
+let stems=null;
+const deck={
+  get time(){ return state.onStems? stems.time : audio.currentTime; },
+  get duration(){ return (state.onStems? stems.duration : audio.duration) || 0; },
+  get playing(){ return state.onStems? stems.playing : !audio.paused; },
+  get rate(){ return state.onStems? stems.rate : audio.playbackRate; },
+  get loop(){ return state.loop; },
+  get context(){ return audioCtx; },
+  play(){ ensureAudioGraph(); if(state.onStems){ stems.play(); updatePlayIcon(); } else audio.play().catch(()=>{}); },
+  pause(){ if(state.onStems){ stems.pause(); updatePlayIcon(); showChrome(); } else audio.pause(); },
+  seek(t){ if(state.onStems) stems.seek(t); else audio.currentTime=Math.max(0,t); },
+};
+function setLoop(loop){
+  state.loop=loop;
+  if(state.onStems) stems.setLoop(loop);
+}
+function wrapLoop(){     // <audio> has no loop between two points of its own
+  const l=state.loop;
+  if(l && !state.onStems && !audio.paused && audio.currentTime>=l.b) audio.currentTime=l.a;
+}
+
+function stemSet(all){
+  if(!state.kit || !state.kit.has('stems')) return null;
+  const names=all.instrumental? ['vocal','instrumental'] : Object.keys(all);
+  return Object.fromEntries(names.map(n=>[n,all[n]]));
+}
+function prepareStems(){
+  if(state.stemsReady) return state.stemsReady;
+  ensureAudioGraph();
+  if(!stems){
+    stems=new SongKit.Player({context:audioCtx, output:mixBus});
+    stems.volume=audio.volume;
+    stems.onended=()=>onEnded();
+  }
+  stems.setRate(state.speed, {keepPitch:true});
+  state.stemsReady=stems.load(state.stemUrls);
+  return state.stemsReady;
+}
+function applyVoice(){
+  for(const name of Object.keys(state.stemUrls||{}))
+    stems.setVolume(name, /vocal/.test(name)? state.voice/100 : 1);
+}
+async function useStems(){
+  const track=state.current;
+  if(state.onStems){ applyVoice(); return true; }
+  const slow=setTimeout(()=>toast('Loading the separate voice…', true, true), 400);
+  const res=await prepareStems();
+  clearTimeout(slow);
+  if(state.current!==track || res.stale) return false;
+  toastHide();
+  if(res.failed.length){
+    stems.unload(); state.stemsReady=null; state.stemUrls=null; state.voice=100; updateVoiceUI();
+    toast('Could not load the separate voice. Playing the full song.'); return false;
+  }
+  if(state.onStems){ applyVoice(); return true; }
+  await stems.setRate(state.speed, {keepPitch:true});
+  if(state.current!==track || state.onStems) return true;
+  const t=audio.currentTime, was=!audio.paused;
+  applyVoice(); stems.setLoop(state.loop);
+  state.onStems=true; audio.pause(); stems.seek(t);
+  if(was) stems.play();
+  updatePlayIcon();
+  return true;
+}
+
+function updateVoiceUI(){
+  const have=!!state.stemUrls, v=have? state.voice : 100;
+  $('voice-row').classList.toggle('hidden', !have);
+  $('voice').value=v; $('voice-val').textContent=v;
+  state.mode=v===0?'karaoke':'sing';
+  $('mode-sing').classList.toggle('on', state.mode==='sing');
+  $('mode-karaoke').classList.toggle('on', state.mode==='karaoke');
+  $('t-mode').textContent=state.mode==='karaoke'? 'karaoke · instrumental' : 'sing along';
+  const price=!have && state.kit && state.kit.price('stems');
+  $('kara-price').textContent=!price||price.free? '' : state.kit.buying('stems')? 'working' : price.label;
+}
+function setVoice(v){
+  state.voice=v;
+  if(v>0){ state.settings.voice=v; saveSettings(); }
+  updateVoiceUI();
+  if(state.onStems) applyVoice(); else if(v<100) useStems();
+}
+
+async function chooseKaraoke(event){
+  const track=state.current, kit=state.kit;
+  if(!track){ toast('Pick a track first'); return; }
+  if(state.stemUrls){ setVoice(0); return; }
+  if(!kit){ toast(track.playlist==='generated'? 'Still checking this song…' : 'Karaoke is only for songs made here'); return; }
+  if(!kit.ok){ toast('Karaoke is not available for this song right now'); return; }
+  if(kit.buying('stems')){ toast('Separating vocals — already ordered…', true); return; }
+  const order=kit.buy('stems', event);
+  updateVoiceUI();
+  toast('Separating vocals — this takes ~30-60s (one-time per song)…', true, true);
+  try{
+    const fresh=await order;
+    if(state.current!==track) return;
+    state.kit=fresh; state.stemUrls=stemSet(fresh.stems);
+    if(!state.stemUrls) return;
+    setVoice(0); toast('Karaoke mode — vocals removed');
+  }catch(e){
+    if(state.current!==track) return;
+    updateVoiceUI();
+    toast(e.code==='stem_ids_missing'
+      ? 'This song predates Suno task tracking — karaoke unavailable for it. Newly generated songs work.'
+      : e.message);
+  }
+}
+
+/* ═══ PRACTICE: jump, repeat, speed, beat pulse ═════════ */
+const sections=()=>(state.kit&&state.kit.cue&&state.kit.cue.sections)||[];
+const lineStart=i=>Math.max(0, state.lines[i].t0+state.offset-0.15);
+function loopAt(t){
+  const end=deck.duration? deck.duration-0.05 : Infinity;
+  if(state.repeat==='line'){
+    let i=0; while(i+1<state.lines.length && lineStart(i+1)<=t+0.01) i++;
+    if(!state.lines[i]) return null;
+    const sung=state.lines[i].t1+state.offset;
+    const next=state.lines[i+1]? state.lines[i+1].t0+state.offset-0.02 : Infinity;
+    return {a:lineStart(i), b:Math.min(end, Math.max(sung, Math.min(sung+0.35, next)))};
+  }
+  if(state.repeat==='section'){
+    const sec=SongKit.sectionAt(state.kit&&state.kit.cue, t);
+    return sec? {a:sec.t0, b:Math.min(end, sec.t1)} : null;
+  }
+  return null;
+}
+function updateRepeatUI(){
+  $('btn-repeat').textContent=`Repeat: ${state.repeat}`;
+  $('btn-repeat').classList.toggle('on', state.repeat!=='off');
+}
+$('btn-repeat').onclick=()=>{
+  const next=['off'];
+  if(state.lines.length) next.push('line');
+  if(sections().length) next.push('section');
+  state.repeat=next[(next.indexOf(state.repeat)+1)%next.length];
+  setLoop(loopAt(deck.time)); updateRepeatUI();
+};
+function jumpTo(t){
+  setLoop(null);
+  setLoop(loopAt(t));
+  deck.seek(t);
+  if(!deck.playing) deck.play();
+}
+const jumpLine=i=>{ if(state.lines[i]) jumpTo(lineStart(i)); };
+function renderPractice(){
+  const secs=$('sec-list'); secs.innerHTML='';
+  $('sec-label').classList.toggle('hidden', !sections().length);
+  for(const sec of sections()){
+    const b=document.createElement('button'); b.className='pill';
+    b.textContent=`${sec.kind||'part'} ${fmt(sec.t0)}`;
+    b.onclick=()=>{ jumpTo(sec.t0+0.01); closePanels(); };
+    secs.appendChild(b);
+  }
+  const lines=$('line-list'); lines.innerHTML='';
+  state.lines.forEach((l,i)=>{
+    const b=document.createElement('button'); b.className='pill';
+    b.textContent=lineTextEl(l);
+    b.onclick=()=>{ jumpLine(i); closePanels(); };
+    lines.appendChild(b);
+  });
+}
+for(const id of ['line-prev','line-cur','line-next'])
+  $(id).onclick=e=>{ if(e.currentTarget.dataset.line) jumpLine(+e.currentTarget.dataset.line); };
+
+$('speed').addEventListener('input', e=>{
+  state.speed=+e.target.value/100;
+  $('speed-val').textContent=`${e.target.value}%`;
+  audio.preservesPitch=true;
+  audio.defaultPlaybackRate=audio.playbackRate=state.speed;
+  if(stems) stems.setRate(state.speed, {keepPitch:true});
+});
+
+const calm=window.matchMedia('(prefers-reduced-motion: reduce)');
+function startPulse(){
+  if(state.stopBeat) state.stopBeat();
+  const sheet=state.kit&&state.kit.cue;
+  state.stopBeat=sheet? SongKit.onBeat(deck, sheet, beat=>{
+    if(calm.matches) return;
+    const el=$('pulse'), top=beat.inBar===0?.34:.2;
+    el.dataset.beat=beat.index;
+    el.animate([{opacity:top, transform:'scale(.94)'},{opacity:0, transform:'scale(1.05)'}], {duration:360, easing:'ease-out'});
+  }) : null;
+}
+
+function updateWordsUI(){
+  const t=state.current, kit=state.kit, btn=$('btn-words');
+  const price=kit&&kit.ok&&!kit.lyrics&&kit.price('lyrics');
+  const sung=t&&(t.has_word_sync || (t.lyrics && !/^\s*\[instrumental\]/i.test(t.lyrics)));
+  const show=!!(price && sung && !['suno','manual','lrc','aligned'].includes(state.timingSource));
+  btn.classList.toggle('hidden', !show);
+  if(show) btn.textContent=kit.buying('lyrics')? 'Getting word timing…' : `Word timing: ${price.label}`;
+}
+$('btn-words').onclick=async event=>{
+  const track=state.current, kit=state.kit;
+  if(!kit || kit.buying('lyrics')) return;
+  const order=kit.buy('lyrics', event);
+  updateWordsUI();
+  try{
+    const fresh=await order;
+    if(state.current!==track) return;
+    state.kit=fresh;
+    await resolveLyrics(track);
+  }catch(e){
+    if(state.current!==track) return;
+    toast(/credit/i.test(e.message)
+      ? 'Suno credits are empty — word sync unavailable until top-up. Using best local timing.' : e.message);
+  }
+  applyTimingBadge(); renderLine(0,-1,true); renderPractice(); updateWordsUI();
+};
+
 /* ═══ TRACK SELECT / PLAYBACK ═══════════════════════════ */
 async function selectTrack(track){
   // Stop the OVU music player — it floats at z200 ABOVE canvas iframes (z150),
   // so its bottom-center panel overlaps our transport, and two players at once
   // is double audio anyway. Stopping it also closes that panel.
   fetch('/api/music?action=stop').catch(()=>{});
-  state.current=track; state.stems=null; state.stemTask=null;
-  state.lineIdx=-1; state.wordIdx=-1;
+  state.current=track; state.lineIdx=-1; state.wordIdx=-1;
+  audio.pause();
+  if(stems) stems.unload();
+  if(state.stopBeat) state.stopBeat();
+  Object.assign(state, {kit:null, stemUrls:null, stemsReady:null, onStems:false, loop:null, repeat:'off',
+    stopBeat:null, lines:[], timingSource:'', offset:0, voice:100});
+  updateVoiceUI(); updateRepeatUI(); updateWordsUI(); renderPractice();
+  $('practice-row').classList.remove('hidden');
   $('t-title').textContent=track.title||track.filename;
   $('ts-now').querySelector('.t').textContent=track.title||track.filename;
   $('tp-title').textContent=track.title||track.filename;
   $('idle').classList.add('hidden'); $('lyrics').classList.remove('hidden');
   renderTrackList();
   audio.src=track.url; audio.load();
+  ensureAudioGraph();
+  if(track.playlist==='generated'){
+    const kit=await SongKit.load(track.filename);
+    if(state.current!==track) return;
+    state.kit=kit;
+  }
   await resolveLyrics(track);
+  if(state.current!==track) return;
   applyTimingBadge();
   renderLine(0,-1,true);
-  setMode('sing', true);
-  try{ await audio.play(); }catch(e){ /* needs user gesture */ }
+  renderPractice(); updateWordsUI();
+  state.stemUrls=state.kit? stemSet(state.kit.stems) : null;
+  if(state.stemUrls) state.voice=state.settings.voice ?? 100;
+  updateVoiceUI();
+  startPulse();
+  // saved stems are decoded now so the slider answers at once
+  if(state.stemUrls){ if(state.voice<100) await useStems(); else prepareStems(); }
+  if(state.current!==track) return;
+  deck.play();
   updatePlayIcon();
 }
 
@@ -774,72 +1051,6 @@ function applyTimingBadge(){
   $('nudge-val').textContent=(state.offset>=0?'+':'')+state.offset.toFixed(1)+'s';
 }
 
-function setMode(mode, silent){
-  if(mode==='karaoke' && state.mode!=='karaoke'){ enterKaraoke(); return; }
-  state.mode=mode;
-  $('mode-sing').classList.toggle('on', mode==='sing');
-  $('mode-karaoke').classList.toggle('on', mode==='karaoke');
-  $('t-mode').textContent = mode==='karaoke' ? 'karaoke · instrumental' : 'sing along';
-  if(mode==='sing' && state.current && !silent) swapAudio(state.current.url);
-}
-
-function swapAudio(url){
-  const t=audio.currentTime, playing=!audio.paused;
-  audio.src=url; audio.load();
-  audio.addEventListener('loadedmetadata', function once(){
-    audio.removeEventListener('loadedmetadata', once);
-    audio.currentTime=Math.min(t, audio.duration||t);
-    if(playing) audio.play().catch(()=>{});
-  });
-}
-
-/* Karaoke: get instrumental stem (server caches; separation is billed once). */
-async function enterKaraoke(){
-  const track=state.current;
-  if(!track){ toast('Pick a track first'); return; }
-  if(state.stems?.instrumental){ state.mode='karaoke'; setMode('karaoke', true); swapAudio(state.stems.instrumental); return; }
-  toast('Preparing karaoke track…', true, true);
-  try{
-    const r=await fetch('/api/suno',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({action:'stem_separate', filename:track.filename})});
-    const d=await r.json();
-    if(d.action==='complete'){
-      state.stems={vocal:d.vocal_url, instrumental:d.instrumental_url};
-      toastHide(); state.mode='karaoke'; setMode('karaoke', true); swapAudio(state.stems.instrumental);
-      toast('Karaoke mode — vocals removed'); return;
-    }
-    if(d.action==='generating' && d.task_id){
-      state.stemTask=d.task_id;
-      toast('Separating vocals — this takes ~30-60s (one-time per song)…', true, true);
-      pollStems(track, d.task_id, 0); return;
-    }
-    toastHide();
-    toast(d.code==='stem_ids_missing'
-      ? 'This song predates Suno task tracking — karaoke unavailable for it. Newly generated songs work.'
-      : (d.response||'Stem separation failed'));
-  }catch(e){ toastHide(); toast('Stem separation failed — network error'); }
-}
-
-function pollStems(track, taskId, n){
-  if(state.current!==track) return;                      // switched away
-  if(n>40){ toastHide(); toast('Separation timed out — try Karaoke again in a minute (not re-billed).'); return; }
-  setTimeout(async ()=>{
-    try{
-      const r=await fetch('/api/suno',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({action:'stem_result', task_id:taskId, filename:track.filename})});
-      const d=await r.json();
-      if(d.action==='complete'){
-        state.stems={vocal:d.vocal_url, instrumental:d.instrumental_url};
-        toastHide();
-        if(state.current===track){ state.mode='karaoke'; setMode('karaoke', true); swapAudio(state.stems.instrumental); toast('Karaoke mode — vocals removed'); }
-        return;
-      }
-      if(d.action==='error'){ toastHide(); toast(d.response||'Separation failed'); return; }
-    }catch(e){}
-    pollStems(track, taskId, n+1);
-  }, 5000);
-}
-
 /* ═══ LYRIC RENDER LOOP ═════════════════════════════════ */
 function lineTextEl(line){
   return line ? line.words.map(w=>w.w).join(' ') : '';
@@ -850,6 +1061,9 @@ function renderLine(lineIdx, wordIdx, force){
     const prev=state.lines[lineIdx-1], cur=state.lines[lineIdx], next=state.lines[lineIdx+1];
     $('line-prev').textContent=lineTextEl(prev);
     $('line-next').textContent=lineTextEl(next);
+    [['line-prev',lineIdx-1],['line-cur',lineIdx],['line-next',lineIdx+1]].forEach(([id,i])=>{
+      $(id).dataset.line=state.lines[i]? i : '';
+    });
     const curEl=$('line-cur'); curEl.innerHTML='';
     if(cur){
       // retrigger entrance animation
@@ -872,7 +1086,7 @@ function renderLine(lineIdx, wordIdx, force){
 
 function lyricTick(){
   if(!state.lines.length) return;
-  const t=audio.currentTime - state.offset;
+  const t=deck.time - state.offset;
   let li=-1;
   for(let i=0;i<state.lines.length;i++){
     if(t>=state.lines[i].t0-0.15){ li=i; } else break;
@@ -899,7 +1113,7 @@ function resize(){
 }
 window.addEventListener('resize', resize); resize();
 
-let audioCtx=null, analyser=null, beatAnalyser=null, freq=null, freqBeat=null, wave=null, srcNode=null;
+let audioCtx=null, analyser=null, beatAnalyser=null, freq=null, freqBeat=null, wave=null, srcNode=null, mixBus=null;
 function ensureAudioGraph(){
   if(audioCtx) { audioCtx.resume().catch(()=>{}); return; }
   audioCtx=new (window.AudioContext||window.webkitAudioContext)();
@@ -907,8 +1121,10 @@ function ensureAudioGraph(){
   analyser=audioCtx.createAnalyser(); analyser.fftSize=2048; analyser.smoothingTimeConstant=0.8;
   // beat detection: RAW (no smoothing) so kick transients arrive intact
   beatAnalyser=audioCtx.createAnalyser(); beatAnalyser.fftSize=2048; beatAnalyser.smoothingTimeConstant=0;
+  mixBus=audioCtx.createGain();
+  mixBus.connect(analyser); mixBus.connect(beatAnalyser); analyser.connect(audioCtx.destination);
   srcNode=audioCtx.createMediaElementSource(audio);
-  srcNode.connect(analyser); srcNode.connect(beatAnalyser); analyser.connect(audioCtx.destination);
+  srcNode.connect(mixBus);
   freq=new Uint8Array(analyser.frequencyBinCount);
   freqBeat=new Uint8Array(beatAnalyser.frequencyBinCount);
   wave=new Uint8Array(analyser.fftSize);
@@ -941,7 +1157,7 @@ function hexToRgb(h){ const n=parseInt(h.slice(1),16); return [(n>>16)&255,(n>>8
 
 function fxFrame(now){
   requestAnimationFrame(fxFrame);
-  lyricTick(); updateSeek();
+  wrapLoop(); lyricTick(); updateSeek();
   ctx.clearRect(0,0,W,H);
   if(!analyser) return;
   analyser.getByteFrequencyData(freq);
@@ -1025,17 +1241,19 @@ requestAnimationFrame(fxFrame);
 
 /* ═══ TRANSPORT / UI WIRING ═════════════════════════════ */
 function updatePlayIcon(){
-  $('ic-play').classList.toggle('hidden', !audio.paused);
-  $('ic-pause').classList.toggle('hidden', audio.paused);
-  $('ts-ic-play').classList.toggle('hidden', !audio.paused);
-  $('ts-ic-pause').classList.toggle('hidden', audio.paused);
-  $('play').setAttribute('aria-label', audio.paused ? 'Play song' : 'Pause song');
-  $('ts-play').setAttribute('aria-label', audio.paused ? 'Play track' : 'Pause track');
+  const paused=!deck.playing;
+  $('ic-play').classList.toggle('hidden', !paused);
+  $('ic-pause').classList.toggle('hidden', paused);
+  $('ts-ic-play').classList.toggle('hidden', !paused);
+  $('ts-ic-pause').classList.toggle('hidden', paused);
+  $('play').setAttribute('aria-label', paused ? 'Play song' : 'Pause song');
+  $('ts-play').setAttribute('aria-label', paused ? 'Play track' : 'Pause track');
 }
 /* volume — persisted, both sliders stay in sync */
 function setVolume(v, save=true){
   v=Math.max(0, Math.min(100, v|0));
   audio.volume=v/100;
+  if(stems) stems.volume=v/100;
   $('main-vol').value=v;
   state.settings.volume=v;
   if(save) saveSettings();
@@ -1043,27 +1261,36 @@ function setVolume(v, save=true){
 $('main-vol').addEventListener('input', e=>setVolume(+e.target.value));
 let seeking=false;
 function updateSeek(){
-  if(seeking || !audio.duration) return;
-  $('seek').value=(audio.currentTime/audio.duration*1000)|0;
-  $('t-cur').textContent=fmt(audio.currentTime);
-  $('t-dur').textContent=fmt(audio.duration);
+  if(seeking || !deck.duration) return;
+  const t=deck.time;
+  $('seek').value=(t/deck.duration*1000)|0;
+  $('t-cur').textContent=fmt(t);
+  $('t-dur').textContent=fmt(deck.duration);
   if(state.current)
-    $('ts-now').querySelector('.s').textContent=`${fmt(audio.currentTime)} / ${fmt(audio.duration)}`;
+    $('ts-now').querySelector('.s').textContent=`${fmt(t)} / ${fmt(deck.duration)}`;
 }
 $('ts-play').onclick=()=>$('play').click();
-$('seek').addEventListener('input', ()=>{ seeking=true; $('t-cur').textContent=fmt($('seek').value/1000*(audio.duration||0)); });
-$('seek').addEventListener('change', ()=>{ if(audio.duration) audio.currentTime=$('seek').value/1000*audio.duration; seeking=false; });
+$('seek').addEventListener('input', ()=>{ seeking=true; $('t-cur').textContent=fmt($('seek').value/1000*deck.duration); });
+$('seek').addEventListener('change', ()=>{
+  if(deck.duration){
+    const t=$('seek').value/1000*deck.duration;
+    setLoop(null); setLoop(loopAt(t)); deck.seek(t);
+  }
+  seeking=false;
+});
 $('play').onclick=()=>{
-  if(!state.current){ openPanel('drawer'); return; }
-  ensureAudioGraph();
-  audio.paused? audio.play().catch(()=>{}) : audio.pause();
+  if(!state.current){ openPanel('track-sheet'); return; }
+  deck.playing? deck.pause() : deck.play();
 };
 audio.addEventListener('play', ()=>{ ensureAudioGraph(); updatePlayIcon(); });
 audio.addEventListener('pause', updatePlayIcon);
-audio.addEventListener('ended', ()=>{
+audio.addEventListener('timeupdate', wrapLoop);
+audio.addEventListener('ended', ()=>{ if(!state.onStems) onEnded(); });
+function onEnded(){
+  if(state.loop){ deck.seek(state.loop.a); deck.play(); return; }
   updatePlayIcon(); showChrome();
   if(state.settings.autoplay) playRandomLyricTrack();
-});
+}
 
 /* shuffle-autoplay: on song end, keep playing random tracks that have lyrics */
 function playRandomLyricTrack(){
@@ -1079,7 +1306,7 @@ function setAutoplay(on, save=true){
   $('btn-shuffle').classList.toggle('on', !!on);
   if(save){ saveSettings(); toast(on?'Shuffle on — random lyric songs will keep playing':'Shuffle off'); }
   // flipping it on while nothing is playing kicks things off immediately
-  if(on && save && (!state.current || audio.ended)) playRandomLyricTrack();
+  if(on && save && (!state.current || (!deck.playing && deck.time>=deck.duration-0.1))) playRandomLyricTrack();
 }
 $('btn-shuffle').onclick=()=>setAutoplay(!state.settings.autoplay);
 $('btn-skip').onclick=()=>{ ensureAudioGraph(); playRandomLyricTrack(); };
@@ -1087,15 +1314,16 @@ $('btn-skip').onclick=()=>{ ensureAudioGraph(); playRandomLyricTrack(); };
 audio.addEventListener('loadedmetadata', ()=>{
   if(state.current && !state.lines.length && state.current.lyrics){
     const l=linesFromEstimate(state.current.lyrics, audio.duration);
-    if(l.length){ state.lines=l; state.timingSource='estimated'; applyTimingBadge(); }
+    if(l.length){ state.lines=l; state.timingSource='estimated'; applyTimingBadge(); renderPractice(); }
   }
 });
 
-$('mode-sing').onclick=()=>setMode('sing');
-$('mode-karaoke').onclick=()=>setMode('karaoke');
+$('mode-sing').onclick=()=>{ if(state.stemUrls && state.voice===0) setVoice(state.settings.voice || 100); };
+$('mode-karaoke').onclick=chooseKaraoke;
+$('voice').addEventListener('input', e=>setVoice(+e.target.value));
 
 const nudgeBy=d=>{ state.offset=Math.round((state.offset+d)*10)/10;
-  $('nudge-val').textContent=(state.offset>=0?'+':'')+state.offset.toFixed(1)+'s'; saveTrackCache(); };
+  $('nudge-val').textContent=(state.offset>=0?'+':'')+state.offset.toFixed(1)+'s'; saveTrackCache(); setLoop(loopAt(deck.time)); };
 $('nudge-back').onclick=()=>nudgeBy(-0.5);
 $('nudge-fwd').onclick=()=>nudgeBy(0.5);
 
@@ -1107,11 +1335,13 @@ function openPanel(id){
     if(window.innerWidth>700) setTimeout(()=>$('ts-search').focus({preventScroll:true}), 350);
   }
 }
-function closePanels(){ ['track-sheet','fxpanel'].forEach(i=>$(i).classList.remove('open')); document.body.classList.remove('panel-open'); }
+function closePanels(){ ['track-sheet','fxpanel','practice'].forEach(i=>$(i).classList.remove('open')); document.body.classList.remove('panel-open'); }
 $('btn-tracks').onclick=()=>openPanel('track-sheet');
 $('btn-tracks2').onclick=()=>openPanel('track-sheet');
 $('idle-pick').onclick=()=>openPanel('track-sheet');
 $('btn-fx').onclick=()=>openPanel('fxpanel');
+$('btn-practice').onclick=()=>openPanel('practice');
+$('practice-close').onclick=closePanels;
 $('drawer-close').onclick=closePanels;
 $('ts-grab').onclick=closePanels;
 $('fx-close').onclick=closePanels;
@@ -1161,7 +1391,7 @@ $('lyr-save').onclick=async ()=>{
   state.lines=lines; state.timingSource=looksLikeLRC(text)?'lrc':'manual';
   state.current.lyrics=text;
   state.lineIdx=-1; renderLine(0,-1,true);
-  applyTimingBadge(); saveTrackCache();
+  applyTimingBadge(); saveTrackCache(); renderPractice(); updateWordsUI();
   toast('Lyrics saved to server for this track');
 };
 
@@ -1170,7 +1400,7 @@ function showChrome(){
   document.body.classList.remove('chrome-hidden');
   clearTimeout(state.chromeTimer);
   state.chromeTimer=setTimeout(()=>{
-    if(!audio.paused && !document.body.classList.contains('panel-open'))
+    if(deck.playing && !document.body.classList.contains('panel-open'))
       document.body.classList.add('chrome-hidden');
   }, 3500);
 }
@@ -1183,6 +1413,9 @@ document.addEventListener('keydown', e=>{
   if(/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
   if(e.code==='Space' && !$('lyr-modal').classList.contains('open')){ e.preventDefault(); $('play').click(); }
 });
+
+new ResizeObserver(()=>document.documentElement.style.setProperty('--tp-h', `${$('transport').offsetHeight}px`))
+  .observe($('transport'));
 
 /* ═══ INIT ══════════════════════════════════════════════ */
 (async function init(){
