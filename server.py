@@ -1895,7 +1895,8 @@ def push_app_control(user_id, push_id, text, speak=True, timeout=5.0):
     Tags in `text` run in the browser (src/core/appControl.js); the words around them are shown and
     spoken once the tags have worked. The newest window in view gets it, else the newest one open.
     -> {"result": "delivered" | "app not open" | "cannot tell" | "failed", "note": ..., "why": ...}
-    "delivered" comes from the browser alone, never from having put a frame on a socket."""
+    "delivered" comes from the browser alone, never from having put a frame on a socket.
+    With tags and words, "result" is the command's and "note" also says what became of the words."""
     now = time.monotonic()
     with _push_clients_lock:
         mine = [(ws, q) for ws, q in _push_clients.items() if user_id and _push_client_user.get(ws) == user_id]
@@ -1909,19 +1910,22 @@ def push_app_control(user_id, push_id, text, speak=True, timeout=5.0):
     # what is left is shown and spoken, so nothing in it may look like a tag to the window, in any spelling
     words = re.sub(r"\s+", " ", re.sub(r"(?i)\[[a-z_]+(?::[^\]]*)?\]", " ", text)).strip()
 
-    def ask(frame):
+    def stamped(frame, frame_id):
+        return json.dumps({**frame, "id": frame_id, "ts": time.time()})
+
+    def ask(frame, frame_id=push_id, wait=None):
         answers = queue.Queue()
         with _push_clients_lock:
-            _push_ack_waiters[push_id] = (user_id, answers)
+            _push_ack_waiters[frame_id] = (user_id, answers)
         try:
-            window.put_nowait(json.dumps({**frame, "id": push_id, "ts": time.time()}))
+            window.put_nowait(stamped(frame, frame_id))
             # making the voice may have used the time up already: the window still gets a moment to answer
-            got = answers.get(timeout=max(1.5, timeout - (time.monotonic() - now)))
+            got = answers.get(timeout=max(1.5, timeout - (time.monotonic() - now)) if wait is None else wait)
         except queue.Empty:
             return {"result": "cannot tell"}
         finally:
             with _push_clients_lock:
-                _push_ack_waiters.pop(push_id, None)
+                _push_ack_waiters.pop(frame_id, None)
         out = {k: str(got[k])[:300] for k in ("note", "why") if got.get(k)}
         return {"result": "delivered" if got.get("ok") is True else "failed", **out}
 
@@ -1938,15 +1942,57 @@ def push_app_control(user_id, push_id, text, speak=True, timeout=5.0):
             return {"result": "failed", "why": "another agent is chosen in the app, so the words were left out"
                     if words else "nothing to do"}
         return ask(say(ack=True))
+    # The voice is made while the command runs, and thrown away if the command does not work.
+    voice = queue.Queue()
+    if words and speak:
+        threading.Thread(target=lambda: voice.put(say(ack=True)), daemon=True).start()
+
+    def send_words():
+        """Send the words and say what became of them, inside the time the caller already waits."""
+        words_id, end = f"{push_id}-words", now + timeout
+        try:
+            frame = voice.get(timeout=max(0, end - time.monotonic()))
+        except queue.Empty:
+            threading.Thread(target=lambda: window.put_nowait(stamped(voice.get(), words_id)), daemon=True).start()
+            return "the words are on their way, not confirmed"
+        got = ask(frame, words_id, wait=max(0, end - time.monotonic()))
+        if got["result"] == "delivered":
+            return "the words were heard"
+        if got["result"] == "failed":
+            return f"words not heard: {got.get('why', 'the app did not say why')}"
+        return "cannot tell whether the words were heard"
+
     out = ask({"type": "app_control", "text": tags})
     if words and out["result"] == "delivered":
-        if speak:
-            threading.Thread(target=lambda: window.put_nowait(json.dumps(
-                {**say(), "id": f"{push_id}-words", "ts": time.time()})), daemon=True).start()
-        else:
-            out["note"] = f"{out.get('note', '')}; the words were left out, another agent is chosen in the app".lstrip("; ")
+        told = send_words() if speak else "the words were left out, another agent is chosen in the app"
+        out["note"] = "; ".join(filter(None, (out.get("note"), told)))
     logger.info(f"App control {push_id}: {out['result']} ({len(mine)} windows, {len(seen)} in view)")
     return out
+
+
+# Pushed words a window says it will not speak after all. Only these codes are taken, and the log
+# line is written here: a window's own text is never logged.
+_PUSH_DROP_REASONS = {"old": "they waited too long", "newer": "newer words were waiting",
+                      "stopped": "stopped or hung up first"}
+_PUSH_DROP_MAX = 30        # lines per user in ten minutes
+_push_drop_times: dict = {}
+
+
+def _log_push_drop(ws, data):
+    push_id, reason = data.get("id"), data.get("reason")
+    if not (isinstance(push_id, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", push_id)
+            and isinstance(reason, str) and reason in _PUSH_DROP_REASONS):
+        return
+    now = time.monotonic()
+    with _push_clients_lock:
+        user_id = _push_client_user.get(ws)
+        if not user_id or ws not in _push_clients:
+            return
+        times = [t for t in _push_drop_times.get(user_id, []) if now - t < 600]
+        if len(times) >= _PUSH_DROP_MAX:
+            return
+        _push_drop_times[user_id] = times + [now]
+    logger.info(f"Pushed words {push_id} not spoken: {_PUSH_DROP_REASONS[reason]}")
 
 
 def _handle_push_client_frame(ws, msg):
@@ -1963,6 +2009,9 @@ def _handle_push_client_frame(ws, msg):
             user_id, answers = _push_ack_waiters.get(str(data.get("id"))) or (None, None)
             if answers is not None and _push_client_user.get(ws) == user_id:
                 answers.put_nowait(data)
+        return True
+    if isinstance(data, dict) and data.get("type") == "push_drop":
+        _log_push_drop(ws, data)
         return True
     return False
 

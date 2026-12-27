@@ -10,6 +10,8 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - Sing-along: with saved stems a "Singer's voice" slider (0 to 100), practice speed 70 to 100 % at the same pitch, tap a
   line to jump, repeat a line or section, and a gentle beat pulse. Ordering stems or word timing now shows the credits
   before the click. New shared script `/pages/_shared/song-kit.js` for music pages.
+- Voice: words pushed with a command are answered for too, and words waiting for a touch end: after 10 minutes, or when
+  more than three pushed messages wait, they stay on the screen unspoken, and the page and the server log say so.
 - Voice: words the browser will not play on an untouched page are tried once and play after a touch, instead of being
   retried thousands of times; a sender that pushes words hears "delivered" only when their voice started.
 - Voice: an agent can put the open app to sleep (wake-word mode) and wake it, without a turn that started in the app:
