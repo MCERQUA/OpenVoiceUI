@@ -10,10 +10,15 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - Voice: an agent can put the open app to sleep (wake-word mode) and wake it, without a turn that started in the app:
   `[SLEEP]` and `[WAKE]`. An outside command never opens a microphone that was switched off: `[WAKE]` works only out of
   wake-word mode. A heard wake word no longer hangs up a call that began during the camera check. The answer to `[SLEEP]`
-  waits until the wake word has really started.
+  waits until the wake word has really started. `[SLEEP]` no longer cuts off an answer that is still on its way, and
+  push-to-talk switched on during the camera check keeps the microphone off.
 - Music (Suno): new actions for extending your own audio, mashups, cover pictures, recovering audio links, removing effects,
   MIDI, speech and a new voice check phrase, and `song_kit`, one answer with everything saved for a song. All stems of a
-  split are now kept, and so is the second take of each generation. The new actions are not yet run against the real API.
+  split are now kept, and so is the second take of each generation. Run against the real API: `song_kit`, `recover_audio`,
+  `cover_image`, `midi`, `stem_separate`, `remove_fx`, `speech`, `extend` and `cover`. `upload_extend`, `mashup`,
+  `voice_regenerate`, `file_upload` of a local file and the new `generate` fields have only run against a stub.
+- Skills: the Suno music guide covers the whole API, with a table from what you want to make to the exact call, and
+  detail files under `skills/suno-music/reference/`.
 - Voice: what the app says on its own (a song is ready or did not go through, work still running) is one sentence in the
   active assistant's own manner, asked from the quick model; with no answer only the screen says it. A reply that is only
   an action says nothing, and when no answer comes the screen offers "Try again" and the call keeps listening.

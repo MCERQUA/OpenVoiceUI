@@ -93,6 +93,10 @@ async function goToSleepNow(d) {
         v.sleepLater();
         return yes('the app is still speaking, it goes to sleep when the voice has finished');
     }
+    if (v.answering()) {                                         // nor before his question is answered
+        v.sleepLater();
+        return yes('an answer is on its way, the app goes to sleep when it is finished');
+    }
     const how = await within(v.sleep(), d.waitMs ?? WAIT_MS);
     if (v.open()) return no('the conversation did not end');
     // A detector may call itself listening while the browser still asks for the microphone.
@@ -113,6 +117,7 @@ async function wakeNow(d) {
     const how = await within(v.wake(), until - Date.now());
     if (how === 'late') return no('the conversation is not open yet, it may still open');
     if (how === 'blocked') return no('the camera did not recognize the person, so the app stays asleep');
+    if (how === 'talk button') return no('push-to-talk was switched on meanwhile, so the microphone stays off');
     if (how === 'off') return no('listen mode was switched off meanwhile, so the microphone stays off');
     while (!v.open() && Date.now() < until) await new Promise((r) => setTimeout(r, 100));     // a mode that opens later
     return v.open() ? yes('awake, the conversation is open') : no('the conversation did not open');
