@@ -37,10 +37,11 @@
   #stage { grid-area:stage; position:relative; min-height:0; overflow:hidden; background:radial-gradient(120% 90% at 50% 30%, var(--sky,#16324a) 0%, #0b1422 55%, #070b12 100%); }
   #gl { position:absolute; inset:0; width:100%; height:100%; display:block; touch-action:none; }
   #bigplay {
-    position:absolute; left:50%; top:50%; translate:-50% -50%; width:86px; height:86px; border-radius:50%; border:none;
+    position:absolute; left:50%; bottom:1%; translate:-50% 0; width:72px; height:72px; border-radius:50%; border:none;
     background:var(--accent); color:#04141a; display:flex; align-items:center; justify-content:center; box-shadow:0 0 0 8px rgba(34,184,207,.22), 0 12px 40px rgba(0,0,0,.55);
   }
-  #bigplay svg { width:38px; height:38px; fill:currentColor; stroke:none; }
+  #bigplay svg { width:32px; height:32px; fill:currentColor; stroke:none; }
+  @media (max-height:700px) { #bigplay { width:60px; height:60px; bottom:1%; } #bigplay svg { width:28px; height:28px; } }
   #stage-note {
     position:absolute; left:50%; bottom:10px; translate:-50% 0; width:max-content; max-width:calc(100% - 2*var(--inset-x)); text-align:center;
     background:rgba(7,11,18,.82); border:1px solid rgba(160,190,220,.22); border-radius:12px; padding:8px 14px; font-size:13px; font-weight:600; pointer-events:none;
