@@ -8913,6 +8913,7 @@ connectAiradio();
             if (identifyOnWake && camOn) {
                 StatusModule.update('thinking', 'IDENTIFYING...');
                 await camera.identifyFace().catch(() => {});
+                if (conversationOpen()) return 'open';      // a call began meanwhile: this face decides nothing about it
                 if (camAuth) {
                     const identity = camera.currentIdentity;
                     if (!identity || identity.name === 'unknown' || identity.confidence < 50) {

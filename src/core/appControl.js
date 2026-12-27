@@ -93,8 +93,10 @@ async function goToSleepNow(d) {
         v.sleepLater();
         return yes('the app is still speaking, it goes to sleep when the voice has finished');
     }
-    await within(v.sleep(), d.waitMs ?? WAIT_MS);
+    const how = await within(v.sleep(), d.waitMs ?? WAIT_MS);
     if (v.open()) return no('the conversation did not end');
+    // A detector may call itself listening while the browser still asks for the microphone.
+    if (how === 'late') return no('the conversation ended, but the wake word has not started yet, it may still start');
     return v.listening() ? yes('asleep, the conversation ended and the app waits for the wake word')
         : no('the conversation ended, but the wake word did not start');
 }
