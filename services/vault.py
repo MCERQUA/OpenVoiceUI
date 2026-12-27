@@ -1114,6 +1114,34 @@ def get_credentials_status(username: str) -> list[dict]:
     return result
 
 
+# Keys that run the assistant itself: the installation's business, not an app the owner connects.
+_NOT_AN_APP = frozenset({'LLM Providers', 'Voice'})
+
+
+def owner_logins(username: str, status: Optional[list] = None) -> list[dict]:
+    """The logins and keys the owner can type in themselves under Connections on this account, with what is true
+    about each. `saved`: the owner saved it. `used`: something reads it once it is saved.
+
+    Left out: the model and voice keys, keys the platform provides (its own default, or a value the server
+    already holds that the owner never saved) and credentials the owner named themselves."""
+    catalog = {c['id']: c for c in get_merged_catalog()}
+    entries = read_vault(username).get('credentials', {})
+    rows = []
+    for item in (get_credentials_status(username) if status is None else status):
+        cat, entry = catalog.get(item['id']), entries.get(item['id']) or {}
+        if not cat or item['type'] not in ('api_key', 'multi_field', 'basic_auth'):
+            continue
+        if cat.get('platform_default') or item['group'] in _NOT_AN_APP:
+            continue
+        saved = bool(entry.get('value') or any((entry.get('fields') or {}).values()))
+        secrets = [f.get('env_var') for f in cat.get('fields', []) if f.get('secret') is not False] \
+            if item['type'] != 'api_key' else [cat.get('env_var')]
+        if not saved and any(os.environ.get(name) for name in secrets if name):
+            continue
+        rows.append({'id': item['id'], 'name': item['name'], 'saved': saved, 'used': bool(item['consumers'])})
+    return rows
+
+
 # ---------------------------------------------------------------------------
 # Sync engine — push credentials to consumers
 #

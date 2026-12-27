@@ -1228,7 +1228,7 @@ def guide(base_url: str) -> dict:
         'what': 'Walk the owner through connecting any app that takes an API key. You save a draft; the owner '
                 'types the key into the app and confirms. You never see the key.',
         'steps': [
-            '1. Ask which app, and what they want you to do with it. If that app is already in the connector list, use that one.',
+            '1. Ask which app, and what they want you to do with it. If that app is already in "connectors" in this answer, use that one; if it is named under CONNECTIONS in your instructions, send the owner there.',
             '2. Look up in the app\'s own API documentation: the API host, how the key is sent, one harmless GET that '
             'needs the key (such as "who am I"), and the few actions the owner asked for.',
             '3. Tell the owner in plain words where they get the key. Suggest a read-only key when the app has one.',
