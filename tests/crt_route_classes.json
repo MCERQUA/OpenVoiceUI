@@ -356,6 +356,8 @@
  "health_ready": "no-fs",
  "hub.hub_appearance": "fs-caller-path",
  "hub.hub_appearance_save": "fs-caller-path",
+ "hub.hub_hotkey": "fs-caller-path",
+ "hub.hub_hotkey_save": "fs-caller-path",
  "hub.hub_bare": "no-fs",
  "hub.hub_client_log": "no-fs",
  "hub.hub_file": "fs-caller-path",
