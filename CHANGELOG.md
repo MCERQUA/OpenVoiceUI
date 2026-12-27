@@ -16,6 +16,7 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - The main screen has its earlier look again: icon buttons at the sides, the call button on the left and the transcript
   button at the lower right. The call and microphone changes that came with the other look are out with it for now.
 - A page that is not there says which one is missing and offers a way on.
+- Saving a profile keeps every setting in its file, also those the profile page does not know (greeting persona, own voice).
 - Hub light and dark: the server now keeps each signed-in person's choice (System, Light or Dark) at `/hub/appearance`,
   so it follows them to another device, and the Hub page arrives already in it. The button in the Hub's top bar uses it.
 - Several windows behind one address can open the app at the same time: its own files have a limit of their own
