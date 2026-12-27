@@ -655,7 +655,7 @@ function nearest(from) {
   return pool.sort((a, b) => far(a) - far(b))[0] || null;
 }
 /* Choosing by tempo needs the tempos. What is not read yet is asked for now, for as long as the music can spare:
-   0.8 s with more than 12 s of the song left, not at all otherwise. */
+   with more than 12 s of the song left 2 s for the first choice and 0.8 s after it, not at all otherwise. */
 async function readTempos(from) {
   if (!from || !from.player.playing || !from.grid) return;          // nothing to compare with, or silence: no waiting
   if ((from.player.duration - pos(from)) / from.player.rate < 12) return;
@@ -663,7 +663,9 @@ async function readTempos(from) {
     .sort((a, b) => booth.kits.has(a.filename) - booth.kits.has(b.filename));       // the ones nobody waits for yet
   let late = false;
   const worker = async () => { while (!late && missing.length) await kitOf(missing.shift()); };
-  await Promise.race([Promise.all([worker(), worker(), worker(), worker()]), new Promise(r => setTimeout(r, 800))]);
+  const wait = booth.chosen ? 800 : 2000;                           // right after opening, little is read yet
+  booth.chosen = true;
+  await Promise.race([Promise.all([worker(), worker(), worker(), worker()]), new Promise(r => setTimeout(r, wait))]);
   late = true;
 }
 async function loadNext(d, from) {

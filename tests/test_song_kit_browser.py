@@ -227,12 +227,13 @@ OFFLINE = """async keepPitch => {
 
 
 def plan(keep_pitch):
-    """What was asked of the player (start delay 50 ms, live rate change 20 ms): the stretches it should play."""
+    """What was asked of the player (start delay 50 ms, live rate change 20 ms, other buffers 30 ms): the stretches it
+    should play."""
     segments = [(0.05, 0.0, 1.0), (5.05, 20.0, 1.0)]                       # (from context time, song time, rate)
     at = lambda t: segments[-1][1] + (t - segments[-1][0]) * segments[-1][2]
     for moment, rate in ((10, 0.7), (20, 1.0)):
         if keep_pitch:
-            segments.append((moment + 0.05, at(moment), rate))             # other buffers: started again
+            segments.append((moment + 0.03, at(moment + 0.03), rate))      # other buffers: the old ones run till then
         else:
             segments.append((moment + 0.02, at(moment + 0.02), rate))      # same buffers: rate set live
     return segments
@@ -250,7 +251,7 @@ def expected_clicks(keep_pitch):
     out = []
     for i, (start, song, rate) in enumerate(segments):
         end = segments[i + 1][0] if i + 1 < len(segments) else 40
-        stop = {0: 5.0, 1: 10.05 if keep_pitch else 10.02}.get(i, 20.05 if keep_pitch and i == 2 else end)
+        stop = {0: 5.0, 1: 10.03 if keep_pitch else 10.02}.get(i, 20.03 if keep_pitch and i == 2 else end)
         t = start
         while t < stop:
             pos = song + (t - start) * rate
@@ -277,7 +278,7 @@ def test_stems_stay_together_and_where_the_clock_says(browser, stub, keep_pitch)
     apart = max(abs(a - b) for a, b in zip(left, right))
     want = expected_clicks(keep_pitch)
     # a click cut by a seek, or met twice where the loop turns, has no single right answer
-    inner = [t for t in want if all(abs(t - edge) > 0.08 for edge in (5, 5.05, 10, 10.05, 20, 20.05, 40))]
+    inner = [t for t in want if all(abs(t - edge) > 0.08 for edge in (5, 5.05, 10, 10.03, 20, 20.03, 40))]
     error = [min(abs(t - x) for x in left) for t in inner]
     print(f'\n  offset between stems: {apart * 1000:.2f} ms over {len(left)} clicks; '
           f'click against the plan: worst {max(error) * 1000:.1f} ms, {len(inner)} checked; player.time: worst {clock * 1000:.2f} ms')
@@ -682,6 +683,35 @@ def test_braking_cut_short(browser, stub, keep_pitch):
     assert got['paused'][0] is False and 0.8 < got['paused'][1] < 1.3
     assert got['on'] is True
     assert got['ended'] == [75] and got['end'] == [False, 75]
+
+
+SPEEDS = """async name => {
+  const changes = { 1: [0.8, true], 2: [0.9, true], 3: [0.9, false], 4: [0.8, true], 5: [1, true] }, said = [];
+  const { player, run } = await offline(6, async (p, now, t) => {
+    if (changes[t]) { said.push(p.time); await p.setRate(changes[t][0], { keepPitch: changes[t][1] }); said.push(p.time); }
+  });
+  await player.load({ x: '/stems/' + name });
+  player.play();
+  const sound = (await run()).getChannelData(0);
+  let quiet = 0, longest = 0, step = 0;
+  for (let i = 4800; i < sound.length; i++) {
+    quiet = Math.abs(sound[i]) < 0.02 ? quiet + 1 : 0;
+    longest = Math.max(longest, quiet);
+    step = Math.max(step, Math.abs(sound[i] - sound[i - 1]));
+  }
+  return { longest: longest / 48, step, said };
+}"""
+
+
+@pytest.mark.parametrize('signal,step', [('sine.wav', 0.036), ('noise.wav', 0.62)])
+def test_a_change_of_speed_leaves_no_hole(browser, stub, signal, step):
+    page = blank(browser, stub)
+    page.evaluate(HELP)
+    got = page.evaluate(SPEEDS, signal)
+    page.close()
+    print(f"\n  {signal}: five changes of speed, longest near-silence {got['longest']:.2f} ms, largest sample step {got['step']:.3f}")
+    assert got['longest'] < 5 and got['step'] <= step
+    assert got['said'][::2] == got['said'][1::2], 'the position does not move by the change itself'
 
 
 # ── the page ────────────────────────────────────────────────────────────────
