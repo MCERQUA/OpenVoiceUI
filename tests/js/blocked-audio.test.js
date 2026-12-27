@@ -7,6 +7,9 @@
 // attempts in seconds: the refusal revoked the chunk's blob URL and put the chunk back in the
 // queue, the revoked element then fired onerror, and onerror played the queue again.
 //
+// It also covers the answer to a sender that asked (push_app_control): "delivered" only when the
+// voice started; blocked, it says that the words wait and must not be sent again.
+//
 // Runs the REAL queue methods of ClawdbotMode, sliced out of src/app.js, against a fake
 // <audio> that behaves as Chromium does: refused play() rejects, and revoking the URL of an
 // element that is still loading fires its error event.
@@ -23,7 +26,7 @@ function method(name) {
   const m = new RegExp('\\n {12}(async )?' + name + '\\([^\\n]*\\{\\n[\\s\\S]*?\\n {12}\\}\\n').exec(SRC);
   return m ? m[0] : '';        // absent on an app.js without the change
 }
-const METHODS = ['playAudio', 'playNextAudio', 'stopAudio', '_showAudioBlockedBanner',
+const METHODS = ['_blockedWhy', '_handleProactiveMessage', 'handleMessage', 'playAudio', 'playNextAudio', 'stopAudio', '_showAudioBlockedBanner',
   '_playBlockedAudio', '_forgetBlockedAudio'].map(method).join('');
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -62,8 +65,12 @@ function world() {
       addEventListener: (type, fn) => { (w.listeners[type] = w.listeners[type] || new Set()).add(fn); },
       removeEventListener: (type, fn) => { w.listeners[type]?.delete(fn); },
     },
-    navigator: {}, window: {}, AgentActivityChip: { show() {} }, WaveformModule: { setAmplitude() {} },
+    navigator: {}, AgentActivityChip: { show() {}, handleTag() {} }, WaveformModule: { setAmplitude() {} },
+    window: { _pushChannel: { ack: (id, r) => w.acks.push(r) } }, ActionConsole: { addEntry() {} },
+    isNewProactivePush: () => true, isNewMusicPush: () => false,
+    openCanvasUrlTag() {}, openBrowseTag() {}, runBrowseActionTags() {},
   };
+  w.acks = [];
   w.elements = [];
   ctx.Audio = class extends FakeAudio { constructor(u) { super(u); w.elements.push(this); } };
   vm.createContext(ctx);
@@ -73,10 +80,17 @@ function world() {
     base64ToBlob: (b64) => b64,
     _holding: () => false, _quickEar: () => false, _voiceEnds() {}, _voiceLasts() {},
     _settleAfterReply() {}, _unlockAudio() {},
+    config: {}, displayMessage() {}, _pushWakeGuard: () => ({ pause: () => false }),
     _showTTSErrorBanner(msg, label, action) { w.banner = { msg, label, action }; },
     _clearTTSErrorBanner() { w.banner = null; },
   });
-  w.cm = cm;
+  w.cm = cm; w.ctx = ctx;
+  cm.callbacks.onMessage = () => {};
+  // Words pushed by a sender that waits for the answer.
+  w.push = async (audio) => {
+    cm.handleMessage({ type: 'proactive_message', id: 'p' + w.acks.length, ack: true, text: 'words', audio });
+    await settle();
+  };
   // The person touches the page somewhere else than the banner.
   w.touch = async () => {
     w.allowed = true;
@@ -133,6 +147,29 @@ async function blockedPair() {
     same(w.banner, null, 'banner');
     w.cm.playAudio('three'); await settle();
     same(w.played, ['three'], 'the next voice');
+  });
+  await check('the answer is ok only once the voice has started', async () => {
+    const w = world(); w.allowed = true;
+    await w.push('one');
+    same(w.acks, [{ ok: true }], 'answer');
+  });
+  await check('blocked: the answer is not ok and says the words wait', async () => {
+    const w = world();
+    await w.push('one'); await w.push('two');
+    same(w.acks.map((a) => a.ok), [false, false], 'answers');
+    for (const a of w.acks) {
+      if (!/touches the screen.*do not send them again/.test(a.why)) throw new Error('why: ' + a.why);
+    }
+    await w.touch();
+    same(w.acks.length, 2, 'one answer each, also after the touch');
+  });
+  await check('a voice that cannot be played, or none, is not delivered', async () => {
+    const w = world(); w.allowed = true;
+    await w.push('broken'); await w.push(null);
+    same(w.acks.map((a) => a.ok), [false, false], 'answers');
+    w.ctx.window.TranscriptPanel = { textMode: true, addMessage() {} };
+    await w.push('one');
+    same(w.acks.map((a) => a.ok), [false, false, false], 'answers in text mode');
   });
   process.exit(failed ? 1 : 0);
 })();
