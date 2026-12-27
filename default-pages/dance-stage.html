@@ -94,6 +94,7 @@
   /* a wide screen: position and buttons share one line, so the stage is taller */
   @media (min-width:900px) and (min-height:561px) {
     #words { height:112px; }
+    #words.one { height:72px; }
     #line-cur { font-size:40px; }
     #line-next { font-size:18px; }
     #ctl { display:grid; grid-template-columns:auto minmax(0,1fr) auto; grid-template-areas:"parts parts parts" "buttons seek buy"; align-items:center; column-gap:16px; }
@@ -189,7 +190,7 @@ const SETTINGS = '/api/canvas/data/dancestage/settings.json';
 const app = {
   songs: [], tab: 'generated', query: '', song: null, loadNo: 0,
   player: null, context: null, analyser: null, mouthData: null,
-  kit: null, sheet: null, map: null, mapped: false, lines: [], timing: '', offset: 0,
+  kit: null, sheet: null, map: null, mapped: false, loading: false, lines: [], timing: '', offset: 0,
   routine: null, stage: null, stageError: '', stageReady: null,
   count: 0, calm: reduced.matches, along: false, behind: false, repeat: false,
   quiet: !reduced.matches,
@@ -318,6 +319,7 @@ function drawWords(t) {
     } else cur.textContent = app.kit || app.song ? 'No words for this song' : '';
     const next = L[Math.max(0, i) + 1];
     $('line-next').textContent = next ? next.text : '';
+    $('words').classList.toggle('one', !next);
     fitLine();
   }
   const line = L[i];
@@ -561,6 +563,7 @@ async function openSong(song) {
   ensureAudio();
   quietTheApp();
   app.player.unload();
+  app.loading = true;
   Object.assign(app, { song, kit: null, sheet: null, mapped: false, routine: null, lines: [], timing: '', mouthData: null, repeat: false });
   shown.line = -2;
   $('list').classList.add('hidden');
@@ -578,7 +581,7 @@ async function openSong(song) {
   app.kit = kit && kit.ok ? kit : null;
   const ok = await loadAudio(song, app.kit);
   if (no !== app.loadNo) return;
-  if (!ok) { note('This song could not be loaded. Go back and try another one.'); return; }
+  if (!ok) { app.loading = false; note('This song could not be loaded. Go back and try another one.'); return; }
   const cue = app.kit && app.kit.cue;
   app.sheet = cue || null;
   app.mapped = !!(cue && cue.beats && cue.beats.length >= 8 && (app.kit.bpm || cue.bpm));
@@ -591,6 +594,7 @@ async function openSong(song) {
   drawWords(0);
   updateButtons();
   $('bigplay').classList.remove('hidden');
+  app.loading = false;
   baseNote();
 }
 function baseNote() {
@@ -712,7 +716,9 @@ async function buy(part, event) {
       if (lines && lines.length) { app.lines = tidyLines(lines, true); app.timing = 'suno'; app.offset = 0; shown.line = -2; }
     } else if (fresh.stems && fresh.stems.vocal) {
       const at = app.player.time, was = app.player.playing;
+      app.loading = true;
       await loadAudio(app.song, fresh);
+      app.loading = false;
       if (no !== app.loadNo) return;
       app.player.seek(at);
       if (was) app.player.play();
@@ -814,8 +820,8 @@ window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); }
 
 /* ═══ the 3D stage ══════════════════════════════════════ */
 const MASCOT = '/src/face/mascot/';
-const LOOKS = [     // suit, tie, monitor case, floor ring: told apart at a glance
-  { suit: '#c9ced9', tie: '#ffa51f', box: '#ffffff', ring: '#ffb02e' },
+const LOOKS = [     // suit, tie, monitor case, floor ring: told apart at a glance. The lead is the character as he is.
+  { suit: null, tie: null, box: null, ring: '#ffb02e' },
   { suit: '#12a5a0', tie: '#ffe8c2', box: '#9fe3dc', ring: '#2ee0d0' },
   { suit: '#d4503c', tie: '#ffd9a0', box: '#ffb9a6', ring: '#ff6b57' },
   { suit: '#4c9a3c', tie: '#eaffc2', box: '#cdeea8', ring: '#8fdc5a' },
@@ -826,8 +832,9 @@ const PALETTES = {      // sky, two side lights
   build: ['#3a3014', '#ffd23f', '#ff7a3c'], bridge: ['#0f3a2a', '#35d68a', '#2fb4e0'], breakdown: ['#101f3a', '#3d6ee8', '#2ec4c4'],
   solo: ['#44171c', '#ff5a5f', '#ffb02e'], instrumental: ['#0f3340', '#2ee0d0', '#ffb02e'], outro: ['#10283e', '#2f8fd0', '#1fb6a6'], end: ['#453416', '#ffc247', '#ff7a59'],
 };
-const FADE = 0.3;           // seconds: one move into the next
-const NARROW_GAP = 0.55, WIDE_GAP = 0.8;
+const FADE = 0.4;           // seconds: one move into the next, made in a small hop so that no shoe drags
+const STRIDE = 0.82;        // ground covered in one turn of the walk clip
+const NARROW_GAP = 0.5, WIDE_GAP = 0.74;
 
 async function createStage(canvas, count) {
   const probe = document.createElement('canvas');
@@ -835,10 +842,10 @@ async function createStage(canvas, count) {
   const [T, look, dances] = await Promise.all([
     import(MASCOT + 'three-lite.min.js?v=2'), import(MASCOT + 'look.js?v=5'), import(MASCOT + 'dances.js?v=2'),
   ]);
-  const renderer = new T.WebGLRenderer({ canvas, antialias: !coarse.matches, alpha: true, stencil: false, powerPreference: 'default' });
+  const renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true, stencil: false, powerPreference: 'default' });
   renderer.outputColorSpace = T.SRGBColorSpace;
   renderer.toneMapping = T.NeutralToneMapping;
-  const scene = new T.Scene(), camera = new T.PerspectiveCamera(30, 1, 0.1, 40);
+  const scene = new T.Scene(), camera = new T.PerspectiveCamera(24, 1, 0.1, 40);
   const own = [];       // everything made here that holds GPU memory
   const keep = x => { own.push(x); return x; };
   const loader = new T.GLTFLoader();
@@ -895,9 +902,9 @@ async function createStage(canvas, count) {
     const name = src.name || '';
     const owned = m => { mine.push(m); return m; };
     if (/screenface/i.test(name)) return owned(new T.MeshBasicMaterial({ map: face }));
-    if (/plastic/i.test(name)) return owned(new T.MeshStandardMaterial({ color: new T.Color(style.box), map: src.map, roughnessMap: src.roughnessMap, roughness: 1, metalness: 0, vertexColors: true, envMap: env.texture, envMapIntensity: 0.6 }));
+    if (/plastic/i.test(name)) return owned(new T.MeshStandardMaterial({ color: style.box ? new T.Color(style.box) : src.color.clone(), map: src.map, roughnessMap: src.roughnessMap, roughness: 1, metalness: 0, vertexColors: true, envMap: env.texture, envMapIntensity: 0.6 }));
     const base = shared.get(src);
-    if (/^accent$/i.test(name)) return owned(new T.MeshStandardMaterial({ color: new T.Color(style.tie), roughness: 0.38, vertexColors: true, envMap: env.texture, envMapIntensity: 0.9 }));
+    if (/^accent$/i.test(name) && style.tie) return owned(new T.MeshStandardMaterial({ color: new T.Color(style.tie), roughness: 0.38, vertexColors: true, envMap: env.texture, envMapIntensity: 0.9 }));
     if (/^body$/i.test(name) && style.suit && base.map) return owned(tintSuit(base, style.suit));
     return base;
   }
@@ -907,22 +914,22 @@ async function createStage(canvas, count) {
     const tex = new T.CanvasTexture(c); tex.flipY = false; tex.colorSpace = T.SRGBColorSpace;
     return { x: c.getContext('2d'), tex, drawn: '' };
   }
-  function drawFace(face, mouth, shut, happy) {
-    const level = Math.round(clamp(mouth, 0, 1) * 8), key = `${level}|${shut}|${happy}`;
+  // the character's face: round white eyes with pupils, and a straight line for a mouth that opens to sing. Never a smile.
+  function drawFace(face, mouth, shut) {
+    const level = Math.round(clamp(mouth, 0, 1) * 8), key = `${level}|${shut}`;
     if (face.drawn === key) return;
     face.drawn = key;
     const x = face.x;
     x.fillStyle = '#06131f'; x.fillRect(0, 0, 256, 192);
     for (const cx of [82, 174]) {
-      x.fillStyle = '#e9f6ff';
-      x.beginPath();
-      if (shut) x.rect(cx - 30, 70, 60, 8); else x.ellipse(cx, 72, 30, 34, 0, 0, Math.PI * 2);
-      x.fill();
-      if (!shut) { x.fillStyle = '#05070b'; x.beginPath(); x.arc(cx, 76, 14, 0, 7); x.fill(); x.fillStyle = '#fff'; x.beginPath(); x.arc(cx - 5, 70, 5, 0, 7); x.fill(); }
+      x.fillStyle = '#ffffff';
+      if (shut) { x.fillRect(cx - 30, 70, 60, 8); continue; }
+      x.beginPath(); x.arc(cx, 72, 32, 0, Math.PI * 2); x.fill();
+      x.fillStyle = '#05070b'; x.beginPath(); x.arc(cx, 75, 14, 0, Math.PI * 2); x.fill();
+      x.fillStyle = '#fff'; x.beginPath(); x.arc(cx - 5, 69, 5, 0, Math.PI * 2); x.fill();
     }
-    x.strokeStyle = '#35e6ff'; x.lineWidth = 6; x.lineCap = 'round'; x.beginPath();
-    if (level < 1) { x.moveTo(98, 142); x.quadraticCurveTo(128, happy ? 162 : 146, 158, 142); x.stroke(); }
-    else { x.fillStyle = '#35e6ff'; x.ellipse(128, 148, 22 + level, 3 + level * 3.2, 0, 0, Math.PI * 2); x.fill(); }
+    const tall = 8 + level * 5;
+    x.fillStyle = '#35e6ff'; x.fillRect(94, 146 - tall / 2, 68, tall);
     face.tex.needsUpdate = true;
   }
 
@@ -955,10 +962,11 @@ async function createStage(canvas, count) {
     source.traverse(o => from.push(o));
     model.traverse(o => to.push(o));
     from.forEach((o, i) => map.set(o, to[i]));
-    const skeletons = [];
+    const skeletons = [], names = new Map();
     from.forEach((o, i) => {
       const copy = to[i];
       if (!o.isMesh) return;
+      names.set(copy, o.material.name);
       copy.frustumCulled = false;
       copy.material = materialFor(o.material, style, face.tex, mine);
       if (!o.isSkinnedMesh) return;
@@ -981,7 +989,7 @@ async function createStage(canvas, count) {
     const mixer = new T.AnimationMixer(model);
     const toeRest = bones.LeftToeBase ? (model.updateMatrixWorld(true), Math.min(bones.LeftToeBase.matrixWorld.elements[13], bones.RightToeBase.matrixWorld.elements[13])) : 0;
     const d = {
-      index, holder, model, bones, mixer, actions: new Map(), face, toeRest, baseY: model.position.y,
+      index, holder, model, bones, names, mixer, actions: new Map(), face, toeRest, baseY: model.position.y,
       shadow: decal(shadowMap, 0.6, 0.42, 0.004),
       feet: [decal(shadowMap, 0.15, 0.24, 0.005), decal(shadowMap, 0.15, 0.24, 0.005)],
       ring: decal(ringMap, 0.62, 0.62, 0.006, { color: new T.Color(style.ring), opacity: 0.85 }),
@@ -1023,15 +1031,18 @@ async function createStage(canvas, count) {
   const key = new T.DirectionalLight(new T.Color('#fff2e2'), 2.4); key.position.set(-1.4, 2.6, 3);
   const sideA = new T.DirectionalLight(new T.Color('#22c7c0'), 2.2); sideA.position.set(-3, 1.6, -1.6);
   const sideB = new T.DirectionalLight(new T.Color('#3f7fe0'), 2.2); sideB.position.set(3, 1.6, -1.6);
-  scene.add(hemi, key, sideA, sideB);
+  const back = new T.DirectionalLight(new T.Color('#dbe8ff'), 1.6); back.position.set(0.4, 2.6, -2.6);
+  // two lamps of the lead's own: one in front of him, one behind for the bright edge that lifts his dark suit off the room
+  const leadKey = new T.PointLight(new T.Color('#fff1de'), 2.6, 2.4, 2), leadRim = new T.PointLight(new T.Color('#bfe0ff'), 5, 2, 2);
+  scene.add(hemi, key, sideA, sideB, back, leadKey, leadRim);
 
   const paint = (w, h, draw) => { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); const t = keep(new T.CanvasTexture(c)); t.colorSpace = T.SRGBColorSpace; return t; };
   const floorTex = paint(512, 512, (x, w) => {
-    x.fillStyle = '#121a28'; x.fillRect(0, 0, w, w);
+    x.fillStyle = '#233149'; x.fillRect(0, 0, w, w);
     x.strokeStyle = 'rgba(150,200,255,.13)'; x.lineWidth = 2;
     for (let i = 0; i <= 16; i++) { x.beginPath(); x.moveTo(i * 32, 0); x.lineTo(i * 32, w); x.moveTo(0, i * 32); x.lineTo(w, i * 32); x.stroke(); }
     const g = x.createRadialGradient(w / 2, w / 2, 20, w / 2, w / 2, w / 2);
-    g.addColorStop(0, 'rgba(150,190,240,.22)'); g.addColorStop(0.45, 'rgba(60,90,140,.06)'); g.addColorStop(0.75, 'rgba(7,11,18,.85)'); g.addColorStop(1, 'rgba(7,11,18,1)');
+    g.addColorStop(0, 'rgba(180,215,255,.34)'); g.addColorStop(0.45, 'rgba(90,130,190,.10)'); g.addColorStop(0.75, 'rgba(7,11,18,.85)'); g.addColorStop(1, 'rgba(7,11,18,1)');
     x.fillStyle = g; x.fillRect(0, 0, w, w);
   });
   const floor = new T.Mesh(keep(new T.PlaneGeometry(11, 11)), keep(new T.MeshBasicMaterial({ map: floorTex, toneMapped: false })));
@@ -1075,10 +1086,67 @@ async function createStage(canvas, count) {
   const beams = [-2.2, -0.9, 0.9, 2.2].map((x, i) => {
     const m = keep(new T.MeshBasicMaterial({ map: beamTex, transparent: true, opacity: 0.14, depthWrite: false, blending: 2, side: T.BackSide, toneMapped: false }));
     const b = new T.Mesh(cone, m);
-    b.position.set(x, 3.0, -1.2 + (i % 2) * 0.3);
+    b.position.set(x, 3.0, -1.6);
     scene.add(b);
     return b;
   });
+  // a round screen behind the stage, in the colour of the part: it gives the dark suits something light to stand before
+  const discCanvas = document.createElement('canvas'); discCanvas.width = discCanvas.height = 256;
+  const discTex = keep(new T.CanvasTexture(discCanvas)); discTex.colorSpace = T.SRGBColorSpace;
+  const screen = new T.Mesh(plane, keep(new T.MeshBasicMaterial({ map: discTex, transparent: true, depthWrite: false, toneMapped: false })));
+  screen.position.set(0, 1, -1.95);
+  scene.add(screen);
+  function paintScreen(main, other) {
+    const x = discCanvas.getContext('2d');
+    x.clearRect(0, 0, 256, 256);
+    const g = x.createRadialGradient(128, 128, 10, 128, 128, 124);
+    g.addColorStop(0, '#d6e6f2'); g.addColorStop(0.3, main); g.addColorStop(1, '#0d1626');
+    x.globalAlpha = 0.9; x.fillStyle = g; x.beginPath(); x.arc(128, 128, 124, 0, Math.PI * 2); x.fill();
+    x.globalAlpha = 1;
+    x.strokeStyle = main; x.lineWidth = 5; x.beginPath(); x.arc(128, 128, 122, 0, Math.PI * 2); x.stroke();
+    x.strokeStyle = other; x.lineWidth = 4;
+    for (let i = 0; i < 12; i++) { x.beginPath(); x.arc(128, 128, 106, i * Math.PI / 6, i * Math.PI / 6 + 0.3); x.stroke(); }
+    x.globalAlpha = 0.5;
+    for (let i = 0; i < 8; i++) { x.beginPath(); x.arc(128, 128, 84, i * Math.PI / 4 + 0.2, i * Math.PI / 4 + 0.55); x.stroke(); }
+    x.globalAlpha = 1;
+    discTex.needsUpdate = true;
+  }
+  // the truss above, with its lamps
+  const truss = new T.Group();
+  const bar = keep(new T.BoxGeometry(1, 1, 1));
+  const steel = keep(new T.MeshStandardMaterial({ color: new T.Color('#8d9bb0'), roughness: 0.45, metalness: 0.2 }));
+  const piece = (w, h, x, y, turn) => { const m = new T.Mesh(bar, steel); m.scale.set(w, h, 0.04); m.position.set(x, y, 0); m.rotation.z = turn || 0; truss.add(m); };
+  const rails = new T.Group();
+  piece(9, 0.035, 0, 0.09); piece(9, 0.035, 0, -0.09);
+  for (let i = -18; i <= 18; i++) piece(0.02, 0.3, i * 0.24, 0, i % 2 ? 0.93 : -0.93);
+  scene.add(truss, rails);
+  const lamps = Array.from({ length: 5 }, () => {
+    const lamp = new T.Group();
+    const can = new T.Mesh(bar, steel); can.scale.set(0.12, 0.13, 0.12);
+    const glow = new T.Mesh(plane, keep(new T.MeshBasicMaterial({ map: glowMap, transparent: true, depthWrite: false, blending: 2, toneMapped: false })));
+    glow.position.set(0, -0.09, 0.08); glow.scale.setScalar(0.34);
+    lamp.add(can, glow);
+    rails.add(lamp);
+    return { lamp, glow };
+  });
+  // the truss hangs just under the top of the picture, the screen under it, whatever the shape of the screen
+  const ray = new T.Vector3();
+  function reach(nx, ny, z) {
+    ray.set(nx, ny, 0.5).unproject(camera).sub(camera.position);
+    return ray.multiplyScalar((z - camera.position.z) / ray.z).add(camera.position);
+  }
+  function hang() {
+    camera.updateMatrixWorld(true);
+    const z = -1.6, top = clamp(reach(0, 0.84, z).y, 1.35, 3.4), wide = Math.abs(reach(0.86, 0.84, z).x - reach(-0.86, 0.84, z).x) / 2;
+    truss.position.set(0, top, z);
+    rails.position.set(0, top - 0.15, z);
+    lamps.forEach((l, i) => { l.lamp.position.x = (i - 2) / 2 * clamp(wide, 0.5, 3.6); });
+    beams.forEach((b, i) => { b.position.set(lamps[i < 2 ? i : i + 1].lamp.position.x, top - 0.2, z); b.scale.y = (top - 0.2) / 3.1; });
+    const r = clamp(Math.min((top - 0.25) / 2, wide * 0.95), 0.55, 1.25);
+    screen.scale.set(r * 2, r * 2, 1);
+    screen.position.y = Math.max(r * 0.8, top - 0.2 - r);
+  }
+
   const sparks = Array.from({ length: 26 }, (_, i) => {
     const m = keep(new T.MeshBasicMaterial({ map: glowMap, transparent: true, depthWrite: false, blending: 2, toneMapped: false }));
     const s = new T.Mesh(plane, m);
@@ -1090,7 +1158,7 @@ async function createStage(canvas, count) {
   });
 
   /* ── where everyone stands ── */
-  const state = { count: 0, routine: null, map: null, quality: 0, wide: 0, az: 0, el: 0, last: 0, frames: [], slow: 0, raf: 0, dead: false, level: 0, walk: 0 };
+  const state = { count: 0, routine: null, map: null, quality: 0, wide: 0, az: 0, el: 0, last: 0, work: [], held: false, skip: 45, hot: 0, cool: 0, drops: 0, raf: 0, dead: false, level: 0, walk: 0 };
   let viewW = 1, viewH = 1;
   const gap = () => (viewW / viewH > 1.15 ? WIDE_GAP : NARROW_GAP);
   function place(formation, d, n) {
@@ -1131,21 +1199,27 @@ async function createStage(canvas, count) {
       }
     }
     // the moves, and the blend into each on its beat
-    const track = R.tracks[d];
+    const track = R.tracks[d], lead = Math.min(FADE / spb, 0.9);
     let k = -1;
-    while (k + 1 < track.length && track[k + 1].beat <= beat) k++;
+    while (k + 1 < track.length && track[k + 1].beat - lead <= beat) k++;      // the new move is all there on its beat
     const layer = c => {
       if (!c) return { clip: 'idle_breathe', time: (map.time(beat) / clips.get('idle_breathe').duration % 1 + 1) % 1 };
       const name = c.mirror ? mirrored(c.clip) : c.clip;
       const length = clips.get(c.clip).duration;
-      if (c.pose) return { clip: name, time: Math.min(length * 0.45, Math.max(0, (beat - c.beat) * spb)) / length };
+      if (c.pose) return { clip: name, time: Math.min(length * 0.45, Math.max(0, (beat - c.beat + lead) * spb)) / length };
       const info = dances.CLIPS[c.clip], fold = dances.tempoOf(c.clip, R.bpm).fold;
       const turns = (beat - (c.anchor ?? c.beat)) * fold / info.beats;
       return { clip: name, time: turns - Math.floor(turns) };
     };
-    const fade = k >= 0 ? smooth((beat - track[k].beat) * spb / FADE) : 1;
-    out.layers.push({ ...layer(track[k]), weight: fade });
-    if (fade < 1) out.layers.push({ ...layer(track[k - 1]), weight: 1 - fade });
+    const now = layer(track[k]);
+    const u = k >= 0 ? clamp((beat - track[k].beat) / lead + 1, 0, 1) : 1;
+    const fade = smooth((u - 0.15) / 0.7);
+    out.layers.push({ ...now, weight: fade });
+    if (u < 1) {
+      const before = layer(track[k - 1]);
+      out.layers.push({ ...before, weight: 1 - fade });
+      if (before.clip !== now.clip || Math.abs(before.time - now.time) > 0.001) out.y += 0.045 * Math.sin(Math.PI * u);
+    }
     // turns, spins and jumps
     for (const a of R.accents) {
       const u = beat - a.beat;
@@ -1153,7 +1227,7 @@ async function createStage(canvas, count) {
         const from = u + 0.5;
         if (from > 0 && from < 0.95) out.y += (a.kind === 'hit' ? 0.2 : 0.14) * Math.sin(Math.PI * from / 0.95);
       } else if (u >= 0 && u < a.dur) {
-        if (a.kind === 'spin') { out.yaw += Math.PI * 2 * smooth(u / a.dur); out.y += 0.07 * (hopArc(u) + hopArc(u - 1)); }
+        if (a.kind === 'spin') { out.yaw += Math.PI * (smooth((u - 0.15) / 0.7) + smooth((u - 1.15) / 0.7)); out.y += 0.07 * (hopArc(u) + hopArc(u - 1)); }
         else {
           const turned = u < 1 ? smooth((u - 0.15) / 0.7) : 1 - smooth((u - 1.15) / 0.7);
           const side = a.kind === 'left' ? -1 : 1;
@@ -1166,7 +1240,6 @@ async function createStage(canvas, count) {
   }
 
   /* the walk on: from the wings (the lead from the back), arriving on a downbeat. Steps are tied to the ground covered. */
-  const STRIDE = 0.82;      // ground covered in one turn of the walk clip
   function walkOn() {
     const R = state.routine, map = state.map;
     state.walk = 0;
@@ -1183,10 +1256,11 @@ async function createStage(canvas, count) {
     const left = Math.min(far, seconds * speed);
     if (side) out.x += side * left; else out.z -= left;
     const facing = side ? -side * Math.PI / 2 : 0;
-    out.yaw = facing * smooth(left / 0.35);
-    out.y = 0;
+    // the last bit is a hop out of the walk and round to the front
+    const u = clamp(left / 0.3, 0, 1), blend = smooth((u - 0.15) / 0.7);
+    out.yaw = facing * blend;
+    out.y = 0.045 * Math.sin(Math.PI * u);
     const phase = -left / STRIDE;
-    const blend = smooth(left / 0.25);
     const walk = { clip: 'walk', time: phase - Math.floor(phase), weight: blend };
     out.layers = [walk, ...out.layers.map(l => ({ ...l, weight: l.weight * (1 - blend) }))];
     return out;
@@ -1195,7 +1269,7 @@ async function createStage(canvas, count) {
   /* ── camera ── */
   const view = { yaw: 0, pitch: 0 };
   const target = new T.Vector3(0, 0.55, 0), at = { az: 0, el: 0.12, dist: 4, cut: -1 };
-  const SHOTS = [[0, 0.11], [-0.3, 0.07], [0.28, 0.16], [0, 0.3], [-0.18, 0.2], [0.34, 0.06]];
+  const SHOTS = [[0, 0.1], [-0.3, 0.07], [0.28, 0.13], [0, 0.2], [-0.18, 0.15], [0.34, 0.06]];
   function frame(dt, seconds, beat) {
     const R = state.routine, n = state.count;
     let shot = SHOTS[0], cut = 0, formation = 'line', zSpan = [-0.3, 0.3];
@@ -1205,32 +1279,35 @@ async function createStage(canvas, count) {
       shot = seg.kind === 'end' ? [0, 0.1] : SHOTS[i % SHOTS.length];
     }
     const spots = Array.from({ length: n }, (_, d) => place(formation, d, n));
-    zSpan = [Math.min(...spots.map(s => s.z)) - 0.1, Math.max(...spots.map(s => s.z)) + 0.15];
-    const half = Math.max(...spots.map(s => Math.abs(s.x))) + (camera.aspect < 1.15 ? 0.29 : 0.36);
+    zSpan = [Math.min(...spots.map(s => s.z)), Math.max(...spots.map(s => s.z))];
+    const upright = camera.aspect < 1.15;
+    const half = Math.max(...spots.map(s => Math.abs(s.x))) + (upright ? (n > 3 ? 0.23 : 0.18) : 0.3);
     const fixed = app.along || app.calm;
     let az = app.along ? 0 : shot[0] * (app.calm ? 0.4 : 1) + (fixed ? 0 : 0.08 * Math.sin(seconds * 0.17));
-    let el = app.along ? 0.16 : shot[1];
-    if (camera.aspect < 1.15) { az *= 0.6; el += 0.05; }      // upright: less turning, so the width goes to the dancers
+    let el = app.along ? 0.14 : shot[1];
+    if (upright) az *= 0.5;      // upright: less turning, so the width goes to the dancers
+    else az *= 0.8;
     az += view.yaw; el = clamp(el + view.pitch, 0.02, 0.85);
-    // far enough that every head and foot is inside the picture, a little air above and below
+    // near enough that a dancer stands about half as tall as the picture, far enough that they all fit side by side
     const tan = Math.tan(camera.fov * Math.PI / 360), aspect = camera.aspect;
-    const look = new T.Vector3(0, 0.56, (zSpan[0] + zSpan[1]) / 2);
+    const look = new T.Vector3(0, 0, (zSpan[0] + zSpan[1]) / 2);
     const back = new T.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
     const right = new T.Vector3(Math.cos(az), 0, -Math.sin(az));
-    const up = new T.Vector3().crossVectors(back, right);
-    let dist = 1;
+    let dist = 1 / ((n > 3 ? 0.47 : 0.525) * 2 * tan);
     const v = new T.Vector3();
-    for (const x of [-half, half]) for (const y of [-0.06, 1.2]) for (const z of zSpan) {
-      v.set(x, y, z).sub(look);
-      const depth = v.dot(back);
-      dist = Math.max(dist, depth + Math.abs(v.dot(up)) / (tan * 0.94), depth + Math.abs(v.dot(right)) / (tan * aspect * 0.97));
+    for (const x of [-half, half]) for (const z of zSpan) {
+      v.set(x, 0, z).sub(look);
+      dist = Math.max(dist, v.dot(back) + Math.abs(v.dot(right)) / (tan * aspect * 0.98));
     }
+    // the floor sits low in the picture: the room above is for the screen and the lamps
+    look.y = clamp(0.33 * dist * 2 * tan, 0.5, 0.86);
     const jump = cut !== at.cut && !fixed;
     at.cut = cut;
     const k = jump ? 1 : 1 - Math.exp(-dt * 4);
     at.az += (az - at.az) * k; at.el += (el - at.el) * k; at.dist += (dist - at.dist) * k; target.lerp(look, k);
     camera.position.set(Math.sin(at.az) * Math.cos(at.el), Math.sin(at.el), Math.cos(at.az) * Math.cos(at.el)).multiplyScalar(at.dist).add(target);
     camera.lookAt(target);
+    hang();
   }
 
   /* ── drag to look round ── */
@@ -1252,8 +1329,9 @@ async function createStage(canvas, count) {
   canvas.addEventListener('pointerup', up);
   canvas.addEventListener('pointercancel', up);
 
-  /* ── quality: steps down by itself when frames run long ── */
-  const DPR = [Math.min(2, window.devicePixelRatio || 1), Math.min(1.5, window.devicePixelRatio || 1), 1, 0.75];
+  /* ── quality: by what a frame costs this page (script and drawing), not by how often the browser asks for one ── */
+  const ratio = window.devicePixelRatio || 1, one = Math.min(1, ratio);
+  const DPR = [Math.min(2, ratio), Math.max(one, Math.min(1.5, ratio)), one, one];
   function resize() {
     const w = canvas.clientWidth, h = canvas.clientHeight;
     if (!w || !h) return false;
@@ -1268,14 +1346,20 @@ async function createStage(canvas, count) {
     }
     return true;
   }
+  const rest = () => { state.work.length = 0; state.skip = 45; state.hot = state.cool = 0; };
   function judge(ms) {
-    if (ms > 250) return;      // a tab that was away, not a slow device
-    state.frames.push(ms);
-    if (state.frames.length < 90) return;
-    const sorted = [...state.frames].sort((a, b) => a - b), middle = sorted[45];
-    state.frames.length = 0;
-    state.slow = middle > (coarse.matches ? 36 : 24) ? state.slow + 1 : 0;
-    if (state.slow >= 2 && state.quality < 3) { state.quality++; state.slow = 0; if (state.quality >= 2) wall.userData.still = true; }
+    if (state.held) return;
+    if (document.hidden || app.loading) { rest(); return; }      // neither says anything about the device
+    if (state.skip > 0) { state.skip--; return; }
+    state.work.push(ms);
+    if (state.work.length < 90) return;
+    const middle = [...state.work].sort((a, b) => a - b)[45], budget = coarse.matches ? 33 : 16.7;
+    state.work.length = 0;
+    state.hot = middle > budget * 0.6 ? state.hot + 1 : 0;
+    state.cool = middle < budget * 0.3 ? state.cool + 1 : 0;
+    if (state.hot >= 2 && state.quality < 3) { state.quality++; state.drops++; state.hot = state.cool = 0; }
+    // back up when there is room, more slowly each time it had to come down, so it does not swing
+    else if (state.cool >= 3 * state.drops && state.quality > 0) { state.quality--; state.cool = 0; }
   }
 
   /* a dancer put on the floor as solve() says, with the shadows under him */
@@ -1336,19 +1420,20 @@ async function createStage(canvas, count) {
         s = { x: spot.x, z: spot.z, y: 0, yaw: 0, layers: [
           { clip: 'idle_breathe', time: ((seconds + i * 1.3) / idle) % 1, weight: 1 - mix },
           { clip: 'weight_shift', time: ((seconds * 0.7 + i * 0.9) / shift) % 1, weight: mix }] };
-        if (!R && playing) s.yaw = Math.sin(seconds * 0.9 + i * 0.6) * (0.08 + 0.25 * state.level);
+        if (!R && playing) s.yaw = Math.sin(seconds * 0.9 + i * 0.6) * (0.05 + 0.14 * state.level);
       }
       if (app.along && app.behind) { s.yaw += Math.PI; }
       stand(d, s);
       d.ring.position.set(s.x, d.ring.position.y, s.z);
       d.pool.position.set(s.x, d.pool.position.y, s.z);
       const sings = i === 0 ? mouthAt(t) : 0;
-      drawFace(d.face, sings, (seconds + i * 1.7) % 4.3 < 0.12, !!R && playing);
+      drawFace(d.face, sings, (seconds + i * 1.7) % 4.3 < 0.12);
     });
     // lights
     const seg = R ? R.segments[segmentAt(beat)] : null;
     const palette = PALETTES[seg ? seg.kind : 'intro'] || PALETTES.verse;
-    if (colours.sky !== palette[0]) { colours.sky = palette[0]; $('stage').style.setProperty('--sky', palette[0]); }
+    if (colours.sky !== palette[0]) { colours.sky = palette[0]; $('stage').style.setProperty('--sky', palette[0]); paintScreen(palette[1], palette[2]); }
+    screen.rotation.z = app.calm || !R || !playing ? 0 : beat * 0.06;
     const blend = 1 - Math.exp(-dt * 3);
     sideA.color.lerp(colours.a.set(palette[1]), blend);
     sideB.color.lerp(colours.b.set(palette[2]), blend);
@@ -1361,6 +1446,12 @@ async function createStage(canvas, count) {
     }
     sideA.intensity = 2 + pulse * 1.3;
     sideB.intensity = 2 + pulse * 1.3;
+    lamps.forEach((l, i) => { l.glow.material.color.copy(i % 2 ? sideB.color : sideA.color); l.glow.material.opacity = 0.75 + pulse * 0.25; l.glow.quaternion.copy(camera.quaternion); });
+    if (dancers[0]) {
+      const p = dancers[0].holder.position;
+      leadKey.position.set(p.x - 0.35, 1.35, p.z + 0.85);
+      leadRim.position.set(p.x + 0.3, 1.3, p.z - 0.6);
+    }
     dancers.forEach(d => { d.pool.material.opacity = 0.3 + pulse * 0.3; d.ring.material.opacity = 0.75 + pulse * 0.25; });
     beams.forEach((b, i) => {
       b.visible = state.quality < 2;
@@ -1369,7 +1460,7 @@ async function createStage(canvas, count) {
       const sway = app.calm ? 0 : Math.sin(seconds * 0.45 + i * 1.9) * 0.3;
       b.rotation.set(0.12, 0, sway - b.position.x * 0.12);
     });
-    const step = wall.userData.still || app.calm || !playing ? 0 : R ? Math.floor(beat) : Math.floor(seconds * 2);
+    const step = state.quality >= 2 || app.calm || !playing ? 0 : R ? Math.floor(beat) : Math.floor(seconds * 2);
     const wallNow = `${step}|${palette[1]}|${playing}`;
     if (wallNow !== wallKey) { wallKey = wallNow; paintWall(step, !playing ? 0.35 : R ? (seg.kind === 'hook' || seg.kind === 'end' ? 0.95 : 0.55) : state.level, [palette[1], palette[2]]); }
     // a burst of light on a big hit and on the last pose
@@ -1401,11 +1492,12 @@ async function createStage(canvas, count) {
     state.last = now;
     if (document.hidden || !app.song || !resize()) return;
     drawFrame(Math.min(0.1, ms / 1000), now);
-    judge(ms);
+    judge(stats.ms);
   }
   const visibility = () => {
     cancelAnimationFrame(state.raf);
     state.last = 0;
+    rest();
     if (!document.hidden && !state.dead) state.raf = requestAnimationFrame(loop);
   };
   document.addEventListener('visibilitychange', visibility);
@@ -1418,7 +1510,7 @@ async function createStage(canvas, count) {
     dances,
     get count() { return state.count; },
     setCount,
-    setSong(routine, map) { state.routine = routine; state.map = map; at.cut = -1; view.yaw = view.pitch = 0; walkOn(); },
+    setSong(routine, map) { state.routine = routine; state.map = map; rest(); at.cut = -1; view.yaw = view.pitch = 0; walkOn(); },
     run() { visibility(); },
     dispose() {
       state.dead = true;
@@ -1441,6 +1533,30 @@ async function createStage(canvas, count) {
       state: () => ({ ...stats, heard: state.heard, light: sideA.intensity, quality: state.quality, count: state.count, walk: state.walk, memory: { ...renderer.info.memory }, frameNo: renderer.info.render.frame, az: at.az, el: at.el }),
       solve: (d, beat) => (state.walk && beat < state.walk ? walking(d, beat, solve(d, beat)) : solve(d, beat)),
       place,
+      stride: STRIDE,
+      judge(ms) { const held = state.held; state.held = false; judge(ms); state.held = held; },
+      hold(on) { state.held = on; rest(); state.skip = 0; },
+      // what each part of a dancer is coloured, and what the file itself says
+      colours(i) {
+        const out = { own: {}, tinted: false };
+        source.traverse(o => { if (o.isMesh) out.own[o.material.name] = o.material.color.getHexString(); });
+        dancers[i].model.traverse(o => {
+          if (!o.isMesh) return;
+          out[dancers[i].names.get(o)] = o.material.color.getHexString();
+          if (o.material.customProgramCacheKey() === 'dance-suit') out.tinted = true;
+        });
+        return out;
+      },
+      // the mouth as drawn: at three places across it, the top and bottom row of the line
+      face(i) {
+        const data = dancers[i].face.x.getImageData(0, 100, 256, 92).data;
+        return [96, 128, 159].map(x => {
+          let top = -1, bottom = -1;
+          for (let y = 0; y < 92; y++) { const k = (y * 256 + x) * 4; if (data[k] < 120 && data[k + 1] > 170 && data[k + 2] > 200) { if (top < 0) top = y + 100; bottom = y + 100; } }
+          return [top, bottom];
+        });
+      },
+      drawFace: (i, mouth) => drawFace(dancers[i].face, mouth, false),
       // the whole cost of one frame in ms, the graphics chip included (reading a dot back waits for it)
       cost(frames) {
         const gl = renderer.getContext(), dot = new Uint8Array(4), from = performance.now();
@@ -1462,7 +1578,8 @@ async function createStage(canvas, count) {
           const v = new T.Vector3(e[12], e[13], e[14]).project(camera);
           screen[n] = [(v.x + 1) / 2 * viewW, (1 - v.y) / 2 * viewH];
         }
-        return { bones, screen, floor: d.toeRest, size: [viewW, viewH], lift: d.lift, yaw: d.holder.rotation.y, layers: d.layers.map(l => ({ clip: l.clip, weight: l.weight, time: d.actions.get(l.clip).time / d.actions.get(l.clip).getClip().duration })) };
+        const foot = d.holder.position, up = new T.Vector3(foot.x, 0, foot.z).project(camera).y, over = new T.Vector3(foot.x, 1, foot.z).project(camera).y;
+        return { bones, screen, tall: (over - up) / 2, floor: d.toeRest, size: [viewW, viewH], lift: d.lift, yaw: d.holder.rotation.y, layers: d.layers.map(l => ({ clip: l.clip, weight: l.weight, time: d.actions.get(l.clip).time / d.actions.get(l.clip).getClip().duration })) };
       }),
       pose: (d, layers) => { pose(dancers[d], layers); dancers[d].holder.position.set(0, 0, 0); dancers[d].holder.rotation.y = 0; dancers[d].holder.updateMatrixWorld(true); return Object.fromEntries(Object.entries(dancers[d].bones).map(([k, b]) => [k, [b.matrixWorld.elements[12], b.matrixWorld.elements[13], b.matrixWorld.elements[14]]])); },
       mirrored,

@@ -294,6 +294,133 @@ def test_no_dancer_walks_into_another_feet_stay_on_the_floor_and_nothing_snaps(m
         assert got['jump'][0] < 0.13
 
 
+# how far the shoe that carries the weight goes over the floor while it is down, at most, as a share of a dancer's height.
+# Down: the ball of the foot within 4 mm (of 1) of the floor. Carrying: the other foot is up, or this ankle is nearer the
+# hips. A shoe turning on its ball or its heel stays put there, so the nearer to still of the two points counts.
+SLIDE = """() => { window.slide = frames => {
+  let worst = 0, when = null;
+  for (let i = 0; i < frames[0].all.length; i++) for (const s of ['Left', 'Right']) {
+    const o = s === 'Left' ? 'Right' : 'Left';
+    let run = [];
+    const close = at => {
+      if (run.length > 3) {
+        const far = k => { let m = 0; for (const a of run) for (let j = 0; j < run.length; j += 3) m = Math.max(m, Math.hypot(a[k][0] - run[j][k][0], a[k][2] - run[j][k][2])); return m; };
+        const gone = Math.min(far(0), far(1));
+        if (gone > worst) { worst = gone; when = [at, i, s]; }
+      }
+      run = [];
+    };
+    for (const { at, all } of frames) {
+      const d = all[i], b = d.bones, far = n => Math.hypot(b[n + 'Foot'][0] - b.Hips[0], b[n + 'Foot'][2] - b.Hips[2]);
+      const down = n => b[n + 'ToeBase'][1] - d.floor < 0.004;
+      if (down(s) && (!down(o) || far(s) < far(o) - 0.01)) run.push([b[s + 'ToeBase'], b[s + 'Foot']]); else close(at);
+    }
+    close('end');
+  }
+  return { worst, when };
+}; }"""
+
+
+def test_the_shoe_that_carries_the_weight_does_not_slide(make):
+    p = make()
+    p.open('Clicks', count=1, play=False)
+    p.js(SLIDE)
+    worst = p.js("""() => Object.fromEntries(['dance_lock_1', 'dance_hiphop_1', 'dance_hiphop_2', 'dance_hiphop_3', 'dance_hiphop_4',
+        'dance_hiphop_5', 'dance_hiphop_6', 'dance_funk_1', 'dance_groove_1', 'dance_jazz_1', 'dance_slow_1', 'dance_slow_2',
+        'idle_breathe', 'weight_shift', 'walk'].map(clip => {
+      const P = app.stage.probe, frames = [];
+      for (let i = 0; i <= 960; i++) {
+        const b = P.pose(0, [{ clip, time: (i / 960) % 1, weight: 1 }]);
+        if (clip === 'walk') for (const q of Object.values(b)) q[2] += i / 960 * P.stride;     // it goes forward as it steps
+        const floor = Math.min(b.LeftToeBase[1], b.RightToeBase[1]);
+        frames.push({ at: i / 960, all: [{ bones: b, floor }] });
+      }
+      return [clip, slide(frames).worst];
+    }))""")
+    print('\nslide per clip, % of height: ' + ', '.join(f'{k} {v * 100:.1f}' for k, v in worst.items()))
+    assert max(worst.values()) < 0.03
+    # and through whole routines: moves changing, turns, spins, hops to new places, the walk on
+    for title, count in (('Clicks', 3), ('Long', 5)):
+        p.open(title, count=count, play=False)
+        got = p.js("""() => { const frames = [];
+            for (let beat = 0; beat < 150; beat += 1 / 30) frames.push({ at: beat, all: app.stage.probe.at(beat) });
+            return slide(frames); }""")
+        print(f'{title} x{count}: worst slide {got["worst"] * 100:.1f} % at {got["when"]}')
+        assert got['worst'] < 0.03, got
+    # swaying, with no beat map
+    p.open('Bare', count=3)
+    frames = p.js("""() => new Promise(done => { const got = [], from = performance.now(); const look = now => {
+        got.push({ at: now - from, all: app.stage.probe.dancers() });
+        if (now - from < 6000) requestAnimationFrame(look); else done(slide(got)); }; requestAnimationFrame(look); })""")
+    assert frames['worst'] < 0.03, frames
+
+
+def test_the_mouth_is_a_straight_line_that_opens_and_never_smiles(make):
+    p = make()
+    p.open('Clicks', count=5)
+    p.page.click('#play')
+    p.page.wait_for_timeout(300)
+    for i in range(5):
+        rest = p.js(f'app.stage.probe.face({i})')
+        assert rest[0] == rest[1] == rest[2] and 4 <= rest[0][1] - rest[0][0] <= 12, (i, rest)
+    p.js('app.stage.probe.drawFace(0, 1)')
+    sung = p.js('app.stage.probe.face(0)')
+    assert sung[0] == sung[1] == sung[2] and sung[0][1] - sung[0][0] > 35
+    assert abs(sum(sung[0]) - sum(rest[0])) <= 2
+
+
+@pytest.mark.parametrize('size', list(VIEWS))
+def test_the_dancers_are_big_in_the_picture(make, size):
+    p = make(size)
+    for title, count, least, most in (('Clicks', 3, 0.45, 0.60), ('Long', 5, 0.35 if size == 'desktop' else 0.27, 0.60)):
+        p.open(title, count=count, play=False)
+        tall = p.js("""() => { const got = []; for (let beat = 9; beat < 148; beat += 3.7)
+            for (const d of app.stage.probe.at(beat, true)) got.push(d.tall); return got; }""")
+        print(f'\n{size} x{count}: dancers {min(tall) * 100:.0f} to {max(tall) * 100:.0f} % of the picture height')
+        assert least <= min(tall) and max(tall) <= most
+
+
+def test_only_the_backing_dancers_are_recoloured(make):
+    p = make()
+    p.open('Clicks', count=3, play=False)
+    got = p.js('[0, 1, 2].map(i => app.stage.probe.colours(i))')
+    lead, one, two = got
+    assert lead['tinted'] is False and lead['Accent'] == lead['own']['Accent'] and lead['M_CRT_Plastic'] == lead['own']['M_CRT_Plastic']
+    assert one['tinted'] and two['tinted'] and one['M_CRT_Plastic'] != lead['M_CRT_Plastic'] != two['M_CRT_Plastic']
+
+
+def test_quality_follows_the_pages_own_work_and_comes_back(make):
+    p = make('lying')
+    p.open('Clicks', count=3, play=False)
+    feed = lambda ms, n: p.js(f'for (let i = 0; i < {n}; i++) app.stage.probe.judge({ms})')
+    level = lambda: p.js('app.stage.probe.state().quality')
+    p.js('app.stage.probe.hold(true)')       # only the numbers fed here are judged
+    feed(2, 400)
+    assert level() == 0
+    p.js("Object.defineProperty(document, 'hidden', { get: () => true, configurable: true })")
+    feed(60, 600)
+    p.js('delete document.hidden')
+    p.js('app.loading = true')
+    feed(60, 600)
+    p.js('app.loading = false')
+    assert level() == 0, 'a hidden tab or a loading song says nothing about the device'
+    feed(30, 235)
+    assert level() == 1
+    assert p.js("document.getElementById('gl').width / document.getElementById('gl').clientWidth") >= 1
+    feed(3, 600)
+    assert level() == 0
+    feed(30, 1000)
+    assert level() == 3
+    assert p.js("document.getElementById('gl').width / document.getElementById('gl').clientWidth") >= 1
+
+
+def test_a_browser_that_gives_few_frames_keeps_full_quality(make):
+    p = make(init="""(() => { window.requestAnimationFrame = f => setTimeout(() => f(performance.now()), 50); })()""")
+    p.open('Clicks', count=3)
+    p.page.wait_for_timeout(14000)
+    assert p.js('app.stage.probe.state().quality') == 0
+
+
 def test_a_mirrored_move_is_the_move_seen_in_a_mirror(make):
     p = make()
     p.open('Clicks', count=1, play=False)
