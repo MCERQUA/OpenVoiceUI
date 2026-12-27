@@ -5,6 +5,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Desktop</title>
+<script>/* in the app's canvas the app's own buttons lie over the page (the class and variables of _shared/song-kit.js) */
+try{if(window.frameElement&&frameElement.id==='canvas-iframe')document.documentElement.classList.add('in-app')}catch(e){}</script>
 <style>
 /* ══════════════════════════════════════════════════════════════
    BASE STYLES
@@ -794,6 +796,15 @@ html,body{width:100%!important;height:100%!important;overflow:hidden!important;b
 .theme-ubuntu .desktop-icon .icon-label{font-size:11px;max-width:82px;font-family:'Ubuntu','Segoe UI',sans-serif}
 .theme-ubuntu .explorer-sidebar{background:#f5f5f5}
 .theme-ubuntu .window.maximized{height:calc(100% - 25px)!important;top:25px!important}
+
+/* In the app: the start button and the clock stay clear of the app's corner buttons; the bar still spans. */
+:root.in-app{--app-side:52px}
+@media (orientation:portrait) and (max-width:768px){:root.in-app{--app-side:50px}}
+:root.in-app #taskbar{padding:0 calc(var(--app-side) - 40px)} /* 40px: the #os-container inset */
+/* the start menu fits the box it opens in, short of the side tabs (narrow phones) */
+:root.in-app #start-menu{max-width:calc(100% - var(--app-side) + 40px)}
+:root.in-app .sm-left{min-width:0}
+@media (max-width:420px){:root.in-app .theme-xp .sm-right{width:auto}:root.in-app .sm-left .sm-item{white-space:normal}}
 </style>
 </head>
 <body>

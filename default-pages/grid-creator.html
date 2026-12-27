@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026-12-24-small-repairs -->
+<!-- openvoiceui-version: 2026-12-27-clear-of-app-buttons -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -7,6 +7,8 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta name="page-icon" content="grid">
 <title>Grid Creator</title>
+<script>/* in the app's canvas the app's own buttons lie over the page (the class and variables of _shared/song-kit.js) */
+try{if(window.frameElement&&frameElement.id==='canvas-iframe')document.documentElement.classList.add('in-app')}catch(e){}</script>
 <style>
 * { margin: 0; padding: 0; box-sizing: border-box; }
 html, body { max-width: 100vw; overflow-x: hidden; }
@@ -95,6 +97,12 @@ svg.ic { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-wid
 .ref-thumb .x { top: 0; right: 0; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; border-radius: 0 0 0 10px; }
 .err-line { display: none; margin-top: 10px; padding: 10px 12px; border-radius: 8px; border: 1px solid rgba(239,68,68,0.4); background: rgba(239,68,68,0.1); color: #fca5a5; font-size: 14px; }
 .err-line.on { display: block; }
+
+/* In the app: Back beside the app's corner button, below its top buttons. */
+:root.in-app{--app-top:40px;--app-side:52px}
+@media (orientation:portrait) and (max-width:768px){:root.in-app{--app-side:50px}}
+:root.in-app .back-btn { top:var(--app-top); left:var(--app-side); }
+:root.in-app .picker { padding:var(--app-top) var(--app-side) 12px; }
 </style>
 </head>
 <body>

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026-12-27-quiet-when-closed -->
+<!-- openvoiceui-version: 2026-12-27-clear-of-app-buttons -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -301,6 +301,9 @@ html,body{background:#111!important}
   #preview-wrap{position:absolute;inset:0;height:auto;z-index:15;background:#fff}
   #right-pane{position:relative}
 }
+
+/* In the app (song-kit.js gives the class and variables): the window stands clear of the app's side tabs and buttons. */
+:root.in-app #os-container{top:var(--app-top);left:var(--app-side);right:var(--app-side)}
 </style>
 </head>
 <body>
