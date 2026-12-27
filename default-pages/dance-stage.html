@@ -1,0 +1,1447 @@
+<!DOCTYPE html>
+<!-- openvoiceui-version: 1.0.0 -->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Dance Stage</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { height:100%; overflow:hidden; }
+  body {
+    font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;
+    background:#070b12; color:#e8eef7; user-select:none; -webkit-user-select:none;
+  }
+  /* the app's own side tabs sit over the outer edges: buttons and words stay inside them */
+  :root { --inset-x:56px; --accent:#22b8cf; }
+  button { font:inherit; color:inherit; cursor:pointer; }
+  button:focus-visible, input:focus-visible { outline:2px solid #fff; outline-offset:2px; }
+  .hidden { display:none !important; }
+  svg { width:22px; height:22px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+  .btn {
+    min-height:44px; min-width:44px; padding:0 14px; border-radius:999px; border:1px solid rgba(160,190,220,.28);
+    background:rgba(14,20,32,.82); font-size:13px; font-weight:700; display:inline-flex; align-items:center; justify-content:center; gap:7px;
+  }
+  .btn.on { border-color:var(--accent); background:rgba(34,184,207,.24); }
+  .btn.buy { border-color:#d9a441; color:#ffd98a; }
+  .btn:disabled { opacity:.55; cursor:default; }
+
+  /* ── the show: the picture, the words and the buttons each have their own room ── */
+  #show {
+    position:fixed; inset:0; display:grid; overflow:hidden;
+    grid-template-columns:100%; grid-template-rows:auto minmax(0,1fr) auto auto;
+    grid-template-areas:"top" "stage" "words" "ctl";
+  }
+  #top { grid-area:top; display:flex; align-items:center; gap:8px; padding:calc(8px + env(safe-area-inset-top)) var(--inset-x) 6px; min-width:0; }
+  #title { flex:1; min-width:0; font-weight:800; font-size:15px; text-align:center; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #stage { grid-area:stage; position:relative; min-height:0; overflow:hidden; background:radial-gradient(120% 90% at 50% 30%, var(--sky,#16324a) 0%, #0b1422 55%, #070b12 100%); }
+  #gl { position:absolute; inset:0; width:100%; height:100%; display:block; touch-action:none; }
+  #bigplay {
+    position:absolute; left:50%; top:50%; translate:-50% -50%; width:86px; height:86px; border-radius:50%; border:none;
+    background:var(--accent); color:#04141a; display:flex; align-items:center; justify-content:center; box-shadow:0 0 0 8px rgba(34,184,207,.22), 0 12px 40px rgba(0,0,0,.55);
+  }
+  #bigplay svg { width:38px; height:38px; fill:currentColor; stroke:none; }
+  #stage-note {
+    position:absolute; left:50%; bottom:10px; translate:-50% 0; width:max-content; max-width:calc(100% - 2*var(--inset-x)); text-align:center;
+    background:rgba(7,11,18,.82); border:1px solid rgba(160,190,220,.22); border-radius:12px; padding:8px 14px; font-size:13px; font-weight:600; pointer-events:none;
+  }
+  #stage-note:empty { display:none; }
+  #cue {
+    position:absolute; left:50%; top:8px; translate:-50% 0; white-space:nowrap; pointer-events:none;
+    background:rgba(7,11,18,.86); border:1px solid var(--accent); border-radius:999px; padding:6px 16px; font-size:15px; font-weight:800;
+  }
+  #cue:empty { display:none; }
+  #along-view { position:absolute; left:var(--inset-x); bottom:10px; }
+  #words { grid-area:words; padding:8px var(--inset-x) 4px; height:128px; display:flex; flex-direction:column; justify-content:center; text-align:center; overflow:hidden; min-width:0; background:#070b12; }
+  #line-cur { font-size:30px; line-height:1.18; font-weight:800; overflow-wrap:anywhere; }
+  #line-cur .w { display:inline-block; margin:0 .14em; color:#e8eef7; }
+  #line-cur .w.done { color:var(--accent); }
+  #line-cur .w.active { color:#ffd166; text-shadow:0 0 14px rgba(255,209,102,.55); }
+  #line-next { margin-top:6px; font-size:15px; font-weight:600; color:rgba(232,238,247,.55); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:0 0 auto; }
+  #ctl { grid-area:ctl; padding:4px var(--inset-x) calc(10px + env(safe-area-inset-bottom)); display:flex; flex-direction:column; gap:6px; min-width:0; background:#070b12; }
+  #parts { display:flex; gap:6px; overflow-x:auto; scrollbar-width:none; }
+  #parts:empty { display:none; }
+  #parts .btn { flex:0 0 auto; padding:0 12px; font-size:12px; }
+  #seek-row { display:flex; align-items:center; gap:8px; font-size:11px; color:rgba(232,238,247,.65); font-variant-numeric:tabular-nums; }
+  #seek { flex:1; min-width:0; height:32px; accent-color:var(--accent); }
+  #buttons { display:flex; align-items:center; justify-content:center; gap:8px; flex-wrap:wrap; }
+  #play { width:56px; height:56px; padding:0; border:none; background:var(--accent); color:#04141a; }
+  #play svg { width:26px; height:26px; fill:currentColor; stroke:none; }
+  #buy-row { display:flex; justify-content:center; gap:8px; flex-wrap:wrap; }
+  #buy-row:empty { display:none; }
+
+  /* lying down: the picture on the left, words and buttons beside it */
+  @media (orientation:landscape) and (max-height:560px) {
+    #show { grid-template-columns:minmax(0,1fr) minmax(300px,42%); grid-template-rows:auto minmax(0,1fr) auto; grid-template-areas:"stage top" "stage words" "stage ctl"; }
+    #top { padding-left:8px; }
+    #words { height:auto; min-height:0; padding:4px var(--inset-x) 4px 8px; }
+    #ctl { padding-left:8px; }
+    #line-cur { font-size:26px; }
+    #stage-note { max-width:calc(100% - 20px); }
+  }
+  @media (min-width:900px) and (min-height:561px) {
+    #words { height:150px; }
+    #line-cur { font-size:44px; }
+    #line-next { font-size:20px; }
+  }
+
+  /* ── settings: lies over the picture only, never over the words ── */
+  #settings { position:absolute; inset:0; overflow-y:auto; background:rgba(7,11,18,.96); padding:12px var(--inset-x); display:flex; flex-direction:column; gap:12px; }
+  #settings h2 { font-size:15px; }
+  #settings .row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:13px; font-weight:700; }
+  #settings .row span { min-width:74px; }
+  #settings p { font-size:12px; color:rgba(232,238,247,.65); line-height:1.45; }
+
+  /* ── the song list ── */
+  #list { position:fixed; inset:0; z-index:5; display:flex; flex-direction:column; background:radial-gradient(120% 70% at 50% 0%, #15354a 0%, #070b12 60%); padding:calc(14px + env(safe-area-inset-top)) var(--inset-x) 0; }
+  #list h1 { font-size:26px; font-weight:800; text-align:center; }
+  #list > p { font-size:13px; color:rgba(232,238,247,.7); text-align:center; margin:4px 0 12px; }
+  #search { width:100%; max-width:640px; align-self:center; min-height:44px; border-radius:12px; padding:0 14px; font-size:15px; color:inherit; background:#0d1524; border:1px solid rgba(160,190,220,.28); }
+  #tabs { display:flex; gap:8px; justify-content:center; padding:10px 0; flex-wrap:wrap; }
+  #songs { flex:1; min-height:0; overflow-y:auto; display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr)); gap:8px; align-content:start; padding-bottom:calc(20px + env(safe-area-inset-bottom)); }
+  .track { display:flex; align-items:center; gap:12px; min-height:60px; padding:10px 14px; text-align:left; border-radius:14px; border:1px solid rgba(160,190,220,.16); background:rgba(14,22,36,.85); }
+  .track b { display:block; font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .track small { font-size:11.5px; color:rgba(232,238,247,.6); }
+  .track div { min-width:0; }
+  .track svg { flex:0 0 auto; color:var(--accent); }
+  #empty { grid-column:1/-1; text-align:center; padding:30px 0; color:rgba(232,238,247,.6); font-size:14px; }
+</style>
+</head>
+<body>
+
+<div id="show">
+  <div id="top">
+    <button class="btn" id="back" aria-label="Back to songs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <div id="title"></div>
+    <button class="btn" id="gear" aria-label="Stage settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
+  </div>
+  <div id="stage">
+    <canvas id="gl" aria-label="The dancers on stage. Drag to look round."></canvas>
+    <div id="cue" aria-live="polite"></div>
+    <button class="btn hidden" id="along-view">Facing you</button>
+    <button id="bigplay" aria-label="Start the show"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></button>
+    <div id="stage-note" role="status"></div>
+    <div id="settings" class="hidden">
+      <h2>Stage settings</h2>
+      <div class="row" id="count-row"><span>Dancers</span></div>
+      <div class="row"><span>Lights</span><button class="btn" id="calm" aria-pressed="false">Calm lights</button></div>
+      <div class="row"><span>Repeat</span><button class="btn" id="repeat">Repeat this part: off</button></div>
+      <p>Drag the picture to look round. Double tap puts the camera back.</p>
+      <p>Dancers: recorded movement from the DeepDance data set by Wallace, Nymoen, Martin and Torresen, University of Oslo, CC BY 4.0.</p>
+      <div class="row"><button class="btn" id="settings-close">Done</button></div>
+    </div>
+  </div>
+  <div id="words">
+    <div id="line-cur"></div>
+    <div id="line-next"></div>
+  </div>
+  <div id="ctl">
+    <div id="parts"></div>
+    <div id="seek-row"><span id="t-cur">0:00</span><input type="range" id="seek" min="0" max="1000" value="0" aria-label="Song position"><span id="t-dur">0:00</span></div>
+    <div id="buttons">
+      <button class="btn" id="songs-btn">Songs</button>
+      <button class="btn" id="play" aria-label="Play song"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="play-path" d="M8 5v14l11-7z"/></svg></button>
+      <button class="btn" id="along" aria-pressed="false">Dance along</button>
+    </div>
+    <div id="buy-row"></div>
+  </div>
+</div>
+
+<div id="list">
+  <h1>Dance Stage</h1>
+  <p>Pick one of your songs and watch it danced, with the words to sing along.</p>
+  <input type="search" id="search" placeholder="Search songs" aria-label="Search songs" autocomplete="off">
+  <div id="tabs"></div>
+  <div id="songs"></div>
+</div>
+
+<script src="/pages/_shared/song-kit.js"></script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const smooth = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
+const fmt = s => { s = Math.max(0, s | 0); return `${(s / 60) | 0}:${String(s % 60).padStart(2, '0')}`; };
+const slug = f => String(f || '').replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9-_]/g, '_').slice(0, 80);
+const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+const coarse = window.matchMedia('(pointer: coarse)');
+const weak = (navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 3;
+const SETTINGS = '/api/canvas/data/dancestage/settings.json';
+
+const app = {
+  songs: [], tab: 'generated', query: '', song: null, loadNo: 0,
+  player: null, context: null, analyser: null, mouthData: null,
+  kit: null, sheet: null, mapped: false, lines: [], timing: '', offset: 0,
+  routine: null, stage: null, stageError: '', stageReady: null,
+  count: 0, calm: reduced.matches, along: false, behind: false, repeat: false,
+  quiet: !reduced.matches,
+};
+const dancerCount = () => app.count || (weak ? 2 : 3);
+
+async function getJSON(url) {
+  try { const r = await fetch(url, { cache: 'no-store', credentials: 'same-origin' }); return r.ok ? await r.json() : null; } catch (e) { return null; }
+}
+function saveSettings() {
+  fetch(SETTINGS, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ count: app.count, calm: app.calm }) }).catch(() => {});
+}
+const quietTheApp = () => fetch('/api/music?action=stop', { credentials: 'same-origin' }).catch(() => {});
+function note(text) { $('stage-note').textContent = text || ''; }
+
+/* ═══ songs ═════════════════════════════════════════════ */
+async function loadSongs() {
+  const [made, lib] = await Promise.all([getJSON('/api/suno?action=list'), getJSON('/api/music?action=list&playlist=library')]);
+  const out = ((made && made.songs) || []).map(s => ({ ...s, list: 'generated' }));
+  for (const s of (lib && (lib.tracks || lib.files)) || []) {
+    out.push({ filename: s.filename, title: s.title || s.name, list: 'library', url: (s.url_prefix || '/music/') + encodeURIComponent(s.filename),
+      duration_seconds: s.duration_seconds || 0, lyrics: '' });
+  }
+  app.songs = out;
+  if (!out.some(s => s.list === app.tab) && out.length) app.tab = out[0].list;
+  renderSongs();
+}
+function renderSongs() {
+  const tabs = $('tabs'); tabs.textContent = '';
+  for (const [key, label] of [['generated', 'My songs'], ['library', 'Library']]) {
+    const b = document.createElement('button');
+    b.className = 'btn' + (app.tab === key ? ' on' : '');
+    b.textContent = `${label} (${app.songs.filter(s => s.list === key).length})`;
+    b.onclick = () => { app.tab = key; renderSongs(); };
+    tabs.appendChild(b);
+  }
+  const el = $('songs'); el.textContent = '';
+  const q = app.query.trim().toLowerCase();
+  const found = app.songs.filter(s => s.list === app.tab && (!q || String(s.title || s.filename).toLowerCase().includes(q)));
+  for (const s of found) {
+    const b = document.createElement('button'); b.className = 'track';
+    b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg><div><b></b><small></small></div>';
+    b.querySelector('b').textContent = s.title || s.filename;
+    b.querySelector('small').textContent = s.duration_seconds ? fmt(s.duration_seconds) : '';
+    b.onclick = () => openSong(s);
+    el.appendChild(b);
+  }
+  if (!found.length) {
+    const d = document.createElement('div'); d.id = 'empty';
+    d.textContent = q ? 'No song matches your search.' : 'No songs here yet. Make one first, then come back.';
+    el.appendChild(d);
+  }
+}
+$('search').addEventListener('input', e => { app.query = e.target.value; renderSongs(); });
+
+/* ═══ words ═════════════════════════════════════════════ */
+function linesFromWords(words) {
+  let text = ''; const spans = [];
+  for (const a of words || []) {
+    const w = String(a.word ?? a.w ?? a.text ?? '');
+    const t0 = Number(a.startS ?? a.start_s ?? a.start ?? a.t0 ?? 0);
+    spans.push({ from: text.length, to: text.length + w.length, t0, t1: Number(a.endS ?? a.end_s ?? a.end ?? a.t1 ?? t0) });
+    text += w;
+  }
+  text = text.replace(/\[[^\]\n]*\]/g, m => '\n' + ' '.repeat(m.length - 1));
+  const at = p => { const s = spans.find(x => p < x.to) || spans[spans.length - 1]; return s.t0 + (s.t1 - s.t0) * clamp((p - s.from) / Math.max(1, s.to - s.from), 0, 1); };
+  const lines = []; let pos = 0;
+  for (const row of text.split('\n')) {
+    const found = [...row.matchAll(/\S+/g)].map(m => ({ w: m[0], t0: at(pos + m.index), t1: at(pos + m.index + m[0].length - 1) }));
+    if (found.length) lines.push({ words: found });
+    pos += row.length + 1;
+  }
+  return lines;
+}
+// lines as the page uses them: {t0, t1, text, words | null}. words only when each word has a time of its own.
+function tidyLines(raw, perWord) {
+  const out = [];
+  for (const l of raw || []) {
+    const words = (l.words || []).map(w => ({ w: String(w.w ?? w.word ?? '').trim(), t0: Number(w.t0), t1: Number(w.t1) }))
+      .filter(w => w.w && !/^\[.*\]$/.test(w.w) && isFinite(w.t0));
+    const text = words.length ? words.map(w => w.w).join(' ') : String(l.text || '').trim();
+    const t0 = Number(l.t0 ?? (words[0] && words[0].t0));
+    if (!text || !isFinite(t0)) continue;
+    const t1 = Number(l.t1 ?? (words.length && words[words.length - 1].t1));
+    out.push({ t0, t1: t1 > t0 ? t1 : t0 + 3, text, words: perWord && words.length ? words : null });
+  }
+  return out;
+}
+function estimateLines(lyrics, seconds) {
+  const rows = String(lyrics || '').split('\n').map(l => l.replace(/\[[^\]]*\]/g, '').trim()).filter(Boolean);
+  if (!rows.length || !seconds) return [];
+  const intro = Math.min(8, seconds * 0.07), span = seconds * 0.95 - intro, weight = rows.map(r => r.length + 14), total = weight.reduce((a, b) => a + b, 0);
+  let t = intro;
+  return rows.map((text, i) => { const d = span * weight[i] / total, line = { t0: t, t1: t + d * 0.85, text, words: null }; t += d; return line; });
+}
+function resolveWords(saved) {
+  const song = app.song, kit = app.kit, ly = kit && kit.lyrics;
+  const fromKit = ly ? (ly.lines || (ly.words ? linesFromWords(ly.words) : null)) : null;
+  const good = saved && Array.isArray(saved.lines) && saved.lines.length;
+  app.offset = 0; app.lines = []; app.timing = '';
+  const useSaved = () => {
+    app.timing = saved.source || 'saved'; app.offset = Number(saved.offset) || 0;
+    app.lines = tidyLines(saved.lines, ['suno', 'aligned'].includes(saved.source));
+  };
+  if (good && ['suno', 'lrc', 'manual'].includes(saved.source)) useSaved();
+  else if (fromKit && fromKit.length) { app.lines = tidyLines(fromKit, true); app.timing = 'suno'; app.offset = ly.offset || 0; }
+  else if (good) useSaved();
+  else if (song.lyrics) { app.lines = estimateLines(song.lyrics, app.player.duration || song.duration_seconds); app.timing = 'estimated'; }
+  shown.line = -2;
+}
+const shown = { line: -2, word: -2 };
+function drawWords(t) {
+  const L = app.lines, at = t - app.offset;
+  let i = -1;
+  while (i + 1 < L.length && at >= L[i + 1].t0 - 0.15) i++;
+  if (i >= 0 && at > L[i].t1 + 1.2 && i + 1 < L.length) i++;
+  if (!L.length) i = -1;
+  if (i !== shown.line) {
+    shown.line = i; shown.word = -2;
+    const cur = $('line-cur'); cur.textContent = '';
+    const line = L[Math.max(0, i)];
+    if (line) {
+      if (line.words) for (const w of line.words) { const s = document.createElement('span'); s.className = 'w'; s.textContent = w.w; cur.appendChild(s); cur.appendChild(document.createTextNode(' ')); }
+      else cur.textContent = line.text;
+    } else cur.textContent = app.kit || app.song ? 'No words for this song' : '';
+    const next = L[Math.max(0, i) + 1];
+    $('line-next').textContent = next ? next.text : '';
+    fitLine();
+  }
+  const line = L[i];
+  if (!line || !line.words) return;
+  let w = -1;
+  while (w + 1 < line.words.length && at >= line.words[w + 1].t0) w++;
+  if (w >= 0 && at > line.words[w].t1 + 0.4) w++;
+  if (w !== shown.word) {
+    shown.word = w;
+    $('line-cur').querySelectorAll('.w').forEach((s, k) => { s.classList.toggle('done', k < w); s.classList.toggle('active', k === w); });
+  }
+}
+// a long line is set smaller until the whole of it shows
+function fitLine() {
+  const cur = $('line-cur'), box = $('words'), next = $('line-next');
+  cur.style.fontSize = '';
+  let size = parseFloat(getComputedStyle(cur).fontSize);
+  while (size > 14 && cur.offsetHeight + next.offsetHeight + 16 > box.clientHeight) cur.style.fontSize = `${size -= 2}px`;
+}
+
+/* ═══ the routine: made once from the cue sheet, the same every time ═══ */
+function beatMap(sheet) {
+  const b = sheet.beats, n = b.length, first = b[1] - b[0], last = b[n - 1] - b[n - 2];
+  return {
+    spb: (b[n - 1] - b[0]) / (n - 1), down: sheet.downbeat || 0,
+    at(t) {
+      if (t < b[0]) return (t - b[0]) / first;
+      if (t >= b[n - 1]) return n - 1 + (t - b[n - 1]) / last;
+      const i = SongKit.beatAt(sheet, t);
+      return i + (t - b[i]) / (b[i + 1] - b[i]);
+    },
+    time(beat) {
+      if (beat < 0) return b[0] + beat * first;
+      if (beat >= n - 1) return b[n - 1] + (beat - n + 1) * last;
+      const i = Math.floor(beat);
+      return b[i] + (beat - i) * (b[i + 1] - b[i]);
+    },
+  };
+}
+function seeded(text) {
+  let h = 2166136261;
+  for (const c of text) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  return () => { h = Math.imul(h ^ (h >>> 15), 2246822507); h = Math.imul(h ^ (h >>> 13), 3266489909); return ((h ^= h >>> 16) >>> 0) / 4294967296; };
+}
+const MOVE_NAMES = {
+  dance_lock_1: 'lock and reach', dance_hiphop_1: 'low bounce', dance_hiphop_2: 'arms up', dance_hiphop_3: 'side reach', dance_hiphop_4: 'big lunge',
+  dance_hiphop_5: 'cross step', dance_hiphop_6: 'easy dip', dance_funk_1: 'funk bounce', dance_groove_1: 'easy groove', dance_jazz_1: 'wide swing',
+  dance_slow_1: 'slow step', dance_slow_2: 'slow sway',
+};
+const TIERS = {
+  calm: ['dance_groove_1', 'dance_hiphop_6', 'dance_hiphop_1', 'dance_slow_2'],
+  mid: ['dance_funk_1', 'dance_hiphop_4', 'dance_hiphop_5', 'dance_hiphop_3', 'dance_slow_1', 'dance_jazz_1'],
+  big: ['dance_hiphop_2', 'dance_lock_1', 'dance_jazz_1', 'dance_hiphop_4', 'dance_hiphop_5', 'dance_funk_1'],
+};
+const CHORUS = ['unison-triangle', 'mirror', 'unison-line', 'canon', 'unison-circle'];
+
+/* dances: {CLIPS, tempoOf} of dances.js. Nothing here depends on the clock, the screen or chance. */
+function buildRoutine(sheet, duration, count, name, dances) {
+  const map = beatMap(sheet), bpm = 60 / map.spb, down = map.down;
+  const barBeat = bar => down + bar * 4;
+  const nearestBar = beat => Math.round((beat - down) / 4);
+  const endBeat = map.at(Math.max(1, duration));
+  const curve = sheet.energy || [], perSecond = curve.length && duration ? curve.length / duration : 2;
+  const energyOf = (a, b) => {
+    const part = curve.slice(Math.max(0, Math.floor(a * perSecond)), Math.max(1, Math.ceil(b * perSecond)));
+    return part.length ? part.reduce((x, y) => x + y, 0) / part.length / 100 : 0.5;
+  };
+  const whole = energyOf(0, duration);
+  const firstBar = nearestBar(0) < 0 ? nearestBar(0) : 0, lastBar = Math.max(firstBar + 2, Math.floor((endBeat - down) / 4));
+
+  // the parts of the song, on whole bars
+  let parts = (sheet.sections || []).filter(s => s.t1 > s.t0 && s.t0 < duration)
+    .map(s => ({ bar: clamp(nearestBar(map.at(s.t0)), firstBar, lastBar), kind: s.kind || '' }));
+  if (!parts.length) for (let bar = firstBar; bar < lastBar; bar += 8) parts.push({ bar, kind: '' });
+  parts.sort((a, b) => a.bar - b.bar);
+  parts[0].bar = firstBar;
+  parts = parts.filter((p, i) => i === 0 || p.bar - parts[i - 1].bar >= 2);
+  parts.forEach((p, i) => {
+    p.end = i + 1 < parts.length ? parts[i + 1].bar : lastBar + 1;
+    p.energy = energyOf(map.time(barBeat(p.bar)), map.time(barBeat(p.end)));
+    if (!p.kind) p.kind = p.energy > whole * 1.12 ? 'hook' : p.energy < whole * 0.6 ? (i ? 'breakdown' : 'intro') : 'verse';
+  });
+
+  const pick = (rand, tier, not) => {
+    let fit = TIERS[tier].filter(c => dances.tempoOf(c, bpm).fits);
+    if (!fit.length) fit = TIERS[tier];
+    const rest = fit.filter(c => !not.includes(c));
+    const from = rest.length ? rest : fit;
+    return from[Math.floor(rand() * from.length)];
+  };
+  // one plan for a block of up to 8 bars. The same key gives the same plan, so a chorus comes back as it was.
+  const plans = new Map();
+  const plan = (key, kind, block, energy, turn) => {
+    if (plans.has(key)) return plans.get(key);
+    const rand = seeded(`${name}|${key}`);
+    let p;
+    if (kind === 'hook') {
+      const style = CHORUS[(block + turn) % CHORUS.length];
+      const tierClips = [pick(rand, 'big', [])];
+      p = { style: style.split('-')[0], formation: style === 'mirror' ? 'triangle' : style === 'canon' ? 'line' : style.split('-')[1], lead: tierClips[0], others: tierClips[0] };
+    } else if (kind === 'intro' || kind === 'breakdown' || kind === 'outro' || energy < whole * 0.6) {
+      const a = pick(rand, 'calm', []);
+      p = { style: 'unison', formation: block % 2 ? 'circle' : 'line', lead: a, others: a };
+    } else if (kind === 'build' || kind === 'bridge') {
+      p = { style: 'canon', formation: block % 2 ? 'circle' : 'line', lead: pick(rand, 'mid', []) };
+      p.others = p.lead;
+    } else {
+      const lead = pick(rand, 'mid', []);
+      p = { style: 'lead', formation: block % 2 ? 'wedge' : 'front', lead, others: pick(rand, 'calm', [lead]) };
+    }
+    const moves = ['left', 'right', 'jump', 'spin'];
+    p.accent = kind === 'intro' || kind === 'outro' || reducedMoves(kind, energy) ? null : moves[Math.floor(rand() * moves.length)];
+    plans.set(key, p);
+    return p;
+  };
+  const reducedMoves = (kind, energy) => kind !== 'hook' && energy < whole * 0.7;
+
+  const segments = [];
+  const seen = {};
+  for (const part of parts) {
+    const n = seen[part.kind] = (seen[part.kind] || 0) + 1;
+    for (let bar = part.bar, block = 0; bar < part.end; block++) {
+      let end = Math.min(part.end, bar + 8);
+      if (part.end - end < 2) end = part.end;
+      const key = part.kind === 'hook' ? `hook:${block}` : `${part.kind}:${n}:${block}`;
+      segments.push({ beat: barBeat(bar), end: barBeat(end), kind: part.kind, energy: part.energy, block, ...plan(key, part.kind, block, part.energy, 0), key });
+      bar = end;
+    }
+  }
+
+  // the last pose: on a downbeat, about two bars before the song ends
+  const finalBeat = barBeat(Math.max(firstBar + 1, Math.floor((endBeat - down - 6) / 4)));
+  const kept = segments.filter(s => s.beat < finalBeat);
+  if (kept.length) kept[kept.length - 1].end = finalBeat;
+  kept.push({ beat: finalBeat, end: Math.ceil(endBeat) + 8, kind: 'end', energy: 0.6, block: 0, style: 'final', formation: 'triangle', key: 'end', accent: null });
+
+  const accents = [];
+  for (const s of kept) {
+    if (!s.accent || s.end - s.beat < 12) continue;
+    const at = s.beat + Math.floor((s.end - s.beat) / 8) * 4;
+    accents.push({ beat: at, dur: s.accent === 'jump' ? 1 : 2, kind: s.accent });
+  }
+  let lastHit = -99;
+  for (const t of sheet.hits || []) {
+    const beat = Math.round(map.at(t));
+    if (beat < 4 || beat >= finalBeat - 4 || beat - lastHit < 8) continue;
+    lastHit = beat;
+    accents.push({ beat, dur: 2, kind: 'hit' });
+  }
+  accents.sort((a, b) => a.beat - b.beat);
+  const clear = accents.filter((a, i) => a.kind === 'hit' || !accents.some(h => h.kind === 'hit' && Math.abs(h.beat - a.beat) < 4));
+
+  // what each dancer plays from which beat on
+  const tracks = Array.from({ length: count }, () => []);
+  const posed = ['point_up', 'proud', 'pose_logo', 'proud', 'pose_logo'];
+  const order = slotOrder(count);
+  for (const s of kept) {
+    for (let d = 0; d < count; d++) {
+      const slot = order.indexOf(d), rightSide = slot > order.indexOf(0);
+      const late = s.style === 'canon' ? Math.min(slot, 4) : 0;
+      if (s.style === 'final') { tracks[d].push({ beat: s.beat, clip: posed[d], mirror: rightSide, pose: true }); continue; }
+      const clip = d === 0 ? s.lead : s.others;
+      tracks[d].push({ beat: s.beat + late, clip, mirror: s.style === 'mirror' && rightSide });
+    }
+  }
+  for (const a of clear) {
+    if (a.kind !== 'hit') continue;
+    for (let d = 0; d < count; d++) {
+      const track = tracks[d];
+      let i = track.length - 1;
+      while (i >= 0 && track[i].beat > a.beat) i--;
+      if (i < 0) continue;
+      const back = { ...track[i], beat: a.beat + a.dur, anchor: track[i].anchor ?? track[i].beat };
+      const pose = { beat: a.beat, clip: d ? 'finger_guns' : 'point_up', mirror: order.indexOf(d) > order.indexOf(0), pose: true };
+      track.splice(i + 1, 0, pose, back);
+    }
+  }
+  return { bpm, segments: kept, accents: clear, tracks, finalBeat, endBeat, count };
+}
+// who stands where, left to right. The lead (0) is in the middle.
+function slotOrder(count) {
+  return [[0], [0, 1], [1, 0, 2], [2, 0, 1, 3], [3, 1, 0, 2, 4]][count - 1];
+}
+
+/* ═══ audio ═════════════════════════════════════════════ */
+function ensureAudio() {
+  if (!app.context) {
+    app.context = new (window.AudioContext || window.webkitAudioContext)();
+    app.analyser = app.context.createAnalyser();
+    app.analyser.fftSize = 512;
+    app.analyser.connect(app.context.destination);
+    app.player = new SongKit.Player({ context: app.context, output: app.analyser });
+    app.player.onended = () => { updateButtons(); };
+  }
+  if (app.context.state === 'suspended') app.context.resume().catch(() => {});
+}
+// how loud the saved voice is, fifty times a second: the lead's mouth follows it
+function voiceCurve(buffer) {
+  const data = buffer.getChannelData(0), step = Math.floor(buffer.sampleRate / 50), out = new Float32Array(Math.ceil(data.length / step));
+  let top = 0.02;
+  for (let i = 0; i < out.length; i++) {
+    let sum = 0;
+    for (let k = i * step, end = Math.min(data.length, k + step); k < end; k += 4) sum += data[k] * data[k];
+    out[i] = Math.sqrt(sum * 4 / step);
+    top = Math.max(top, out[i]);
+  }
+  for (let i = 0; i < out.length; i++) out[i] = clamp(out[i] / top * 1.5 - 0.06, 0, 1);
+  return out;
+}
+function mouthAt(t) {
+  if (!app.player || !app.player.playing) return 0;
+  if (app.mouthData) return app.mouthData[Math.floor(t * 50)] || 0;
+  const at = t - app.offset;
+  for (const line of app.lines) {
+    if (at < line.t0) break;
+    if (at > line.t1) continue;
+    if (!line.words) return 0.25 + 0.35 * Math.abs(Math.sin(at * 9));
+    for (const w of line.words) if (at >= w.t0 && at <= w.t1) return 0.25 + 0.7 * Math.sin(Math.PI * clamp((at - w.t0) / Math.max(0.08, w.t1 - w.t0), 0, 1));
+  }
+  return 0;
+}
+async function loadAudio(song, kit) {
+  const stems = kit && kit.stems;
+  const urls = { mix: song.url };
+  if (stems && stems.vocal) urls.vocal = stems.vocal;
+  app.player.setVolume('vocal', 0);      // the saved voice is only listened to by the page, not heard twice
+  app.player.setVolume('mix', 1);
+  const res = await app.player.load(urls);
+  if (res.stale) return false;
+  app.mouthData = app.player.buffers.vocal ? voiceCurve(app.player.buffers.vocal) : null;
+  return res.loaded.includes('mix');
+}
+
+/* ═══ opening a song ════════════════════════════════════ */
+async function openSong(song) {
+  const no = ++app.loadNo;
+  ensureAudio();
+  quietTheApp();
+  app.player.unload();
+  Object.assign(app, { song, kit: null, sheet: null, mapped: false, routine: null, lines: [], timing: '', mouthData: null, repeat: false });
+  shown.line = -2;
+  $('list').classList.add('hidden');
+  $('settings').classList.add('hidden');
+  $('title').textContent = song.title || song.filename;
+  $('line-cur').textContent = ''; $('line-next').textContent = ''; $('parts').textContent = ''; $('buy-row').textContent = '';
+  $('bigplay').classList.add('hidden');
+  note('Getting the song ready');
+  startStage();
+  const [kit, saved] = await Promise.all([
+    song.list === 'generated' ? SongKit.load(song.filename) : Promise.resolve(null),
+    getJSON(`/api/canvas/data/singalong/lyrics-${slug(song.filename)}.json`),
+  ]);
+  if (no !== app.loadNo) return;
+  app.kit = kit && kit.ok ? kit : null;
+  const ok = await loadAudio(song, app.kit);
+  if (no !== app.loadNo) return;
+  if (!ok) { note('This song could not be loaded. Go back and try another one.'); return; }
+  const cue = app.kit && app.kit.cue;
+  app.sheet = cue || null;
+  app.mapped = !!(cue && cue.beats && cue.beats.length >= 8 && (app.kit.bpm || cue.bpm));
+  app.saved = saved;
+  resolveWords(saved);
+  await app.stageReady;
+  if (no !== app.loadNo) return;
+  makeRoutine();
+  renderParts();
+  renderBuy();
+  drawWords(0);
+  updateButtons();
+  $('bigplay').classList.remove('hidden');
+  baseNote();
+}
+function baseNote() {
+  if (app.stageError) note(app.stageError);
+  else if (app.song && !app.mapped) note('This song has no beat map yet, so the dancers just sway to the sound.');
+  else note('');
+}
+function makeRoutine() {
+  app.routine = app.mapped && app.stage ? buildRoutine(app.sheet, app.player.duration, app.stage.count, app.song.filename, app.stage.dances) : null;
+  if (app.stage) app.stage.setSong(app.routine, app.mapped ? beatMap(app.sheet) : null);
+}
+function startStage() {
+  if (app.stageReady) return;
+  app.stageReady = createStage($('gl'), dancerCount()).then(stage => {
+    app.stage = stage;
+    stage.run();
+  }).catch(e => {
+    app.stageError = 'This device cannot draw the 3D stage. The song still plays, with its words.';
+    console.warn('[dance-stage] no 3D stage:', e.message);
+    requestAnimationFrame(plainLoop);
+  });
+}
+// without a 3D stage the words and the position still move
+function plainLoop() {
+  tickPage();
+  requestAnimationFrame(plainLoop);
+}
+function closeSong() {
+  app.loadNo++;
+  if (app.player) app.player.unload();
+  app.song = null; app.kit = null; app.routine = null; app.lines = []; app.mapped = false;
+  if (app.stage) app.stage.setSong(null, null);
+  setAlong(false);
+  $('list').classList.remove('hidden');
+  renderSongs();
+}
+
+/* ═══ controls ══════════════════════════════════════════ */
+function updateButtons() {
+  const on = !!(app.player && app.player.playing);
+  $('play-path').setAttribute('d', on ? 'M7 5h3v14H7zM14 5h3v14h-3z' : 'M8 5v14l11-7z');
+  $('play').setAttribute('aria-label', on ? 'Pause song' : 'Play song');
+  if (on) $('bigplay').classList.add('hidden');
+}
+function toggle() {
+  if (!app.player || !app.player.duration) return;
+  ensureAudio();
+  if (app.player.playing) app.player.pause(); else { quietTheApp(); app.player.play(); }
+  updateButtons();
+}
+function seekTo(t) {
+  if (!app.player || !app.player.duration) return;
+  if (app.repeat) app.player.setLoop(null);
+  app.player.seek(t);
+  if (app.repeat) loopHere(t);
+  shown.line = -2;
+}
+function partName(kind) {
+  return { intro: 'Intro', verse: 'Verse', build: 'Build', hook: 'Chorus', bridge: 'Bridge', solo: 'Solo', instrumental: 'Music', breakdown: 'Break', outro: 'Ending' }[kind] || 'Part';
+}
+const sections = () => (app.sheet && app.sheet.sections) || [];
+function renderParts() {
+  const el = $('parts'); el.textContent = '';
+  for (const s of sections()) {
+    const b = document.createElement('button'); b.className = 'btn';
+    b.textContent = `${partName(s.kind)} ${fmt(s.t0)}`;
+    b.onclick = () => { ensureAudio(); seekTo(s.t0 + 0.01); if (!app.player.playing) toggle(); };
+    el.appendChild(b);
+  }
+  $('repeat').disabled = !sections().length;
+  updateRepeat();
+}
+function loopHere(t) {
+  const s = SongKit.sectionAt(app.sheet, t);
+  app.player.setLoop(s ? s.t0 : null, s ? Math.min(s.t1, app.player.duration - 0.05) : null);
+}
+function updateRepeat() {
+  $('repeat').textContent = `Repeat this part: ${app.repeat ? 'on' : 'off'}`;
+  $('repeat').classList.toggle('on', app.repeat);
+}
+$('repeat').onclick = () => {
+  app.repeat = !app.repeat;
+  if (app.repeat) loopHere(app.player.time); else app.player.setLoop(null);
+  updateRepeat();
+};
+
+function renderBuy() {
+  const row = $('buy-row'); row.textContent = '';
+  const kit = app.kit;
+  if (!kit) return;
+  const sung = app.song.lyrics ? !/^\s*\[instrumental\]/i.test(app.song.lyrics) : app.lines.length > 0;
+  const wants = [
+    ['lyrics', 'Word timing', 'Getting word timing', !kit.lyrics && sung && !['suno', 'manual', 'lrc', 'aligned'].includes(app.timing)],
+    ['stems', 'Separate voice', 'Separating the voice', !kit.has('stems')],
+  ];
+  for (const [part, label, busy, show] of wants) {
+    const price = show && kit.price(part);
+    if (!price) continue;
+    const b = document.createElement('button'); b.className = 'btn buy'; b.id = `buy-${part}`;
+    b.textContent = kit.buying(part) ? busy : `${label}: ${price.label}`;
+    b.disabled = kit.buying(part);
+    b.onclick = event => buy(part, event);
+    row.appendChild(b);
+  }
+}
+async function buy(part, event) {
+  const no = app.loadNo, kit = app.kit;
+  if (!kit || kit.buying(part)) return;
+  const order = kit.buy(part, event);
+  renderBuy();
+  try {
+    const fresh = await order;
+    if (no !== app.loadNo) return;
+    app.kit = fresh;
+    if (part === 'lyrics') {
+      const lines = fresh.lyrics && (fresh.lyrics.lines || linesFromWords(fresh.lyrics.words));
+      if (lines && lines.length) { app.lines = tidyLines(lines, true); app.timing = 'suno'; app.offset = 0; shown.line = -2; }
+    } else if (fresh.stems && fresh.stems.vocal) {
+      const at = app.player.time, was = app.player.playing;
+      await loadAudio(app.song, fresh);
+      if (no !== app.loadNo) return;
+      app.player.seek(at);
+      if (was) app.player.play();
+      updateButtons();
+    }
+  } catch (e) {
+    if (no !== app.loadNo) return;
+    note(e.message);
+    setTimeout(() => { if (no === app.loadNo) baseNote(); }, 6000);
+  }
+  renderBuy();
+}
+
+function setAlong(on) {
+  app.along = on;
+  $('along').classList.toggle('on', on);
+  $('along').setAttribute('aria-pressed', String(on));
+  $('along-view').classList.toggle('hidden', !on);
+  $('along-view').textContent = app.behind ? 'From behind' : 'Facing you';
+  if (!on) $('cue').textContent = '';
+}
+const CUE_WORDS = { left: 'turn left', right: 'turn right', jump: 'jump', spin: 'spin', hit: 'jump and pose' };
+/* every move by the beat it starts on, as the dance-along line names it */
+function moveList(routine) {
+  const list = routine.accents.map(a => ({ beat: a.beat, text: CUE_WORDS[a.kind] }));
+  routine.tracks[0].forEach((c, i, track) => {
+    if (c.pose) { if (i === track.length - 1) list.push({ beat: c.beat, text: 'final pose' }); return; }
+    if (i && track[i - 1].clip !== c.clip && !track[i - 1].pose) list.push({ beat: c.beat, text: MOVE_NAMES[c.clip] });
+  });
+  return list.sort((a, b) => a.beat - b.beat);
+}
+let cueFor = null, cueList = [];
+function drawCue(beat) {
+  let text = '';
+  if (app.along && app.routine && beat !== null) {
+    if (cueFor !== app.routine) { cueFor = app.routine; cueList = moveList(app.routine); }
+    const next = cueList.find(m => m.beat > beat && m.beat - beat <= 2.05);
+    if (next) text = `next: ${next.text}`;
+  }
+  if ($('cue').textContent !== text) $('cue').textContent = text;
+}
+
+/* once a frame: the parts of the page that follow the song */
+function tickPage() {
+  if (!app.player || !app.song) return;
+  const t = app.player.time, d = app.player.duration;
+  if (!d) return;
+  drawWords(t);
+  if (!seeking) $('seek').value = String(Math.round(t / d * 1000));
+  const cur = fmt(t), dur = fmt(d);
+  if ($('t-cur').textContent !== cur) $('t-cur').textContent = cur;
+  if ($('t-dur').textContent !== dur) $('t-dur').textContent = dur;
+  drawCue(app.routine ? beatMap(app.sheet).at(t) : null);
+  if (app.repeat && app.player.playing && !app.player.loop) loopHere(t);
+}
+
+let seeking = false;
+$('seek').addEventListener('input', () => { seeking = true; $('t-cur').textContent = fmt($('seek').value / 1000 * app.player.duration); });
+$('seek').addEventListener('change', () => { seekTo($('seek').value / 1000 * app.player.duration); seeking = false; });
+$('play').onclick = toggle;
+$('bigplay').onclick = toggle;
+$('back').onclick = closeSong;
+$('songs-btn').onclick = closeSong;
+$('gear').onclick = () => $('settings').classList.toggle('hidden');
+$('settings-close').onclick = () => $('settings').classList.add('hidden');
+$('along').onclick = () => setAlong(!app.along);
+$('along-view').onclick = () => { app.behind = !app.behind; setAlong(true); };
+function setCalm(on) {
+  app.calm = on;
+  $('calm').classList.toggle('on', on);
+  $('calm').setAttribute('aria-pressed', String(on));
+}
+$('calm').onclick = () => { setCalm(!app.calm); saveSettings(); };
+function renderCount() {
+  const row = $('count-row');
+  row.querySelectorAll('button').forEach(b => b.remove());
+  for (let n = 1; n <= 5; n++) {
+    const b = document.createElement('button'); b.className = 'btn' + (dancerCount() === n ? ' on' : '');
+    b.textContent = String(n);
+    b.setAttribute('aria-label', `${n} dancers`);
+    b.onclick = () => {
+      app.count = n; saveSettings(); renderCount();
+      if (app.stage) { app.stage.setCount(n); if (app.song && app.player.duration) makeRoutine(); }
+    };
+    row.appendChild(b);
+  }
+}
+document.addEventListener('keydown', e => {
+  if (/^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(e.target.tagName)) return;
+  if (e.code === 'Space' && app.song) { e.preventDefault(); toggle(); }
+});
+window.addEventListener('resize', () => { shown.line = -2; });
+window.addEventListener('pagehide', () => {
+  if (app.stage) app.stage.dispose();
+  app.stage = null; app.stageReady = null;
+  if (app.player) app.player.unload();
+});
+window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
+
+/* ═══ the 3D stage ══════════════════════════════════════ */
+const MASCOT = '/src/face/mascot/';
+const LOOKS = [     // suit, tie, monitor case, floor ring: told apart at a glance
+  { suit: '#c9ced9', tie: '#ffa51f', box: '#ffffff', ring: '#ffb02e' },
+  { suit: '#12a5a0', tie: '#ffe8c2', box: '#9fe3dc', ring: '#2ee0d0' },
+  { suit: '#d4503c', tie: '#ffd9a0', box: '#ffb9a6', ring: '#ff6b57' },
+  { suit: '#4c9a3c', tie: '#eaffc2', box: '#cdeea8', ring: '#8fdc5a' },
+  { suit: '#2f6fd6', tie: '#ffffff', box: '#b8d4ff', ring: '#4f95ff' },
+];
+const PALETTES = {      // sky, two side lights
+  intro: ['#10283e', '#2f8fd0', '#1fb6a6'], verse: ['#123a46', '#22c7c0', '#3f7fe0'], hook: ['#4a2a18', '#ff9a3c', '#ff4d6d'],
+  build: ['#3a3014', '#ffd23f', '#ff7a3c'], bridge: ['#0f3a2a', '#35d68a', '#2fb4e0'], breakdown: ['#101f3a', '#3d6ee8', '#2ec4c4'],
+  solo: ['#44171c', '#ff5a5f', '#ffb02e'], instrumental: ['#0f3340', '#2ee0d0', '#ffb02e'], outro: ['#10283e', '#2f8fd0', '#1fb6a6'], end: ['#453416', '#ffc247', '#ff7a59'],
+};
+const FADE = 0.3;           // seconds: one move into the next
+const NARROW_GAP = 0.55, WIDE_GAP = 0.8;
+
+async function createStage(canvas, count) {
+  const probe = document.createElement('canvas');
+  if (!probe.getContext('webgl2')) throw new Error('no WebGL');
+  const [T, look, dances] = await Promise.all([
+    import(MASCOT + 'three-lite.min.js?v=2'), import(MASCOT + 'look.js?v=5'), import(MASCOT + 'dances.js?v=2'),
+  ]);
+  const renderer = new T.WebGLRenderer({ canvas, antialias: !coarse.matches, alpha: true, stencil: false, powerPreference: 'default' });
+  renderer.outputColorSpace = T.SRGBColorSpace;
+  renderer.toneMapping = T.NeutralToneMapping;
+  const scene = new T.Scene(), camera = new T.PerspectiveCamera(30, 1, 0.1, 40);
+  const own = [];       // everything made here that holds GPU memory
+  const keep = x => { own.push(x); return x; };
+  const loader = new T.GLTFLoader();
+  loader.setMeshoptDecoder(T.MeshoptDecoder);
+  // embedded textures are read through <img>, as the app's own character does: the page's rules block the other way
+  loader.register(parser => { parser.textureLoader = new T.TextureLoader(parser.options.manager); return { name: 'img_textures' }; });
+  const [body, moves] = await Promise.all([loader.loadAsync(MASCOT + 'jambot-mascot.glb'), loader.loadAsync(MASCOT + 'jambot-dances.glb')]);
+  const env = keep(look.studioEnv(renderer));
+
+  const clips = new Map();
+  for (const c of [...body.animations, ...moves.animations]) if (!dances.RETIRED.includes(c.name)) clips.set(c.name, c);
+  const boneName = n => n.replace(/^mixamorig:?/, '');
+  // the same dance seen in a mirror: left and right change places
+  function mirrored(name) {
+    const key = `${name}|m`;
+    if (clips.has(key)) return key;
+    const c = clips.get(name);
+    const tracks = c.tracks.map(t => {
+      const to = t.name.replace(/Left|Right/, s => (s === 'Left' ? 'Right' : 'Left'));
+      const v = Float32Array.from(t.values);
+      if (t.name.endsWith('.quaternion')) for (let i = 0; i < v.length; i += 4) { v[i + 1] *= -1; v[i + 2] *= -1; }
+      else if (t.name.endsWith('.position')) for (let i = 0; i < v.length; i += 3) v[i] *= -1;
+      return new t.constructor(to, t.times, v);
+    });
+    clips.set(key, new c.constructor(key, c.duration, tracks));
+    return key;
+  }
+
+  /* ── the character, once; every dancer is a copy that shares shapes and pictures ── */
+  const source = body.scene;
+  source.updateMatrixWorld(true);
+  const box = new T.Box3().setFromObject(source, true), height = box.max.y - box.min.y, unit = 1 / height;
+  const shared = new Map();       // source material -> dressed material
+  source.traverse(o => {
+    if (!o.isMesh) return;
+    const m = o.material;
+    if (/screenface/i.test(m.name) || /plastic/i.test(m.name)) return;
+    if (!shared.has(m)) shared.set(m, keep(look.dress(o, m, { env: env.texture, own, aniso: 4, onGlass() {}, crt: null })));
+  });
+  function tintSuit(material, colour) {
+    const m = keep(material.clone()), before = material.onBeforeCompile, tint = new T.Color(colour);
+    m.userData = {};
+    m.onBeforeCompile = (sh, r) => {
+      before.call(m, sh, r);
+      sh.uniforms.uTint = { value: tint };
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform vec3 uTint;')
+        .replace('#include <lights_physical_fragment>', 'diffuseColor.rgb = mix(diffuseColor.rgb, uTint * (0.3 + 1.6 * dot(diffuseColor.rgb, vec3(0.333))), cloth);\n#include <lights_physical_fragment>');
+    };
+    m.customProgramCacheKey = () => 'dance-suit';
+    return m;
+  }
+  function materialFor(src, style, face, mine) {
+    const name = src.name || '';
+    const owned = m => { mine.push(m); return m; };
+    if (/screenface/i.test(name)) return owned(new T.MeshBasicMaterial({ map: face }));
+    if (/plastic/i.test(name)) return owned(new T.MeshStandardMaterial({ color: new T.Color(style.box), map: src.map, roughnessMap: src.roughnessMap, roughness: 1, metalness: 0, vertexColors: true, envMap: env.texture, envMapIntensity: 0.6 }));
+    const base = shared.get(src);
+    if (/^accent$/i.test(name)) return owned(new T.MeshStandardMaterial({ color: new T.Color(style.tie), roughness: 0.38, vertexColors: true, envMap: env.texture, envMapIntensity: 0.9 }));
+    if (/^body$/i.test(name) && style.suit && base.map) return owned(tintSuit(base, style.suit));
+    return base;
+  }
+
+  function faceCanvas() {
+    const c = document.createElement('canvas'); c.width = 256; c.height = 192;
+    const tex = new T.CanvasTexture(c); tex.flipY = false; tex.colorSpace = T.SRGBColorSpace;
+    return { x: c.getContext('2d'), tex, drawn: '' };
+  }
+  function drawFace(face, mouth, shut, happy) {
+    const level = Math.round(clamp(mouth, 0, 1) * 8), key = `${level}|${shut}|${happy}`;
+    if (face.drawn === key) return;
+    face.drawn = key;
+    const x = face.x;
+    x.fillStyle = '#06131f'; x.fillRect(0, 0, 256, 192);
+    for (const cx of [82, 174]) {
+      x.fillStyle = '#e9f6ff';
+      x.beginPath();
+      if (shut) x.rect(cx - 30, 70, 60, 8); else x.ellipse(cx, 72, 30, 34, 0, 0, Math.PI * 2);
+      x.fill();
+      if (!shut) { x.fillStyle = '#05070b'; x.beginPath(); x.arc(cx, 76, 14, 0, 7); x.fill(); x.fillStyle = '#fff'; x.beginPath(); x.arc(cx - 5, 70, 5, 0, 7); x.fill(); }
+    }
+    x.strokeStyle = '#35e6ff'; x.lineWidth = 6; x.lineCap = 'round'; x.beginPath();
+    if (level < 1) { x.moveTo(98, 142); x.quadraticCurveTo(128, happy ? 162 : 146, 158, 142); x.stroke(); }
+    else { x.fillStyle = '#35e6ff'; x.ellipse(128, 148, 22 + level, 3 + level * 3.2, 0, 0, Math.PI * 2); x.fill(); }
+    face.tex.needsUpdate = true;
+  }
+
+  /* ── dancers ── */
+  const plane = keep(new T.PlaneGeometry(1, 1));
+  const disc = (stops, size = 128) => {
+    const c = document.createElement('canvas'); c.width = c.height = size;
+    const x = c.getContext('2d'), g = x.createRadialGradient(size / 2, size / 2, 1, size / 2, size / 2, size / 2 - 1);
+    for (const [at, colour] of stops) g.addColorStop(at, colour);
+    x.fillStyle = g; x.fillRect(0, 0, size, size);
+    return keep(new T.CanvasTexture(c));
+  };
+  const shadowMap = disc([[0, 'rgba(0,0,0,.85)'], [0.45, 'rgba(0,0,0,.5)'], [1, 'rgba(0,0,0,0)']]);
+  const glowMap = disc([[0, 'rgba(255,255,255,.75)'], [0.4, 'rgba(255,255,255,.22)'], [1, 'rgba(255,255,255,0)']]);
+  const ringMap = disc([[0, 'rgba(255,255,255,0)'], [0.66, 'rgba(255,255,255,0)'], [0.8, 'rgba(255,255,255,1)'], [0.9, 'rgba(255,255,255,0)'], [1, 'rgba(255,255,255,0)']]);
+  const decal = (map, w, d, y, extra) => {
+    const m = keep(new T.MeshBasicMaterial({ map, transparent: true, depthWrite: false, toneMapped: false, ...extra }));
+    const mesh = new T.Mesh(plane, m);
+    mesh.rotation.x = -Math.PI / 2; mesh.scale.set(w, d, 1); mesh.position.y = y;
+    scene.add(mesh);
+    return mesh;
+  };
+
+  const dancers = [];
+  function makeDancer(index) {
+    const style = LOOKS[index], face = faceCanvas(), mine = [face.tex];
+    const model = source.clone(true);
+    const map = new Map();
+    const from = [], to = [];
+    source.traverse(o => from.push(o));
+    model.traverse(o => to.push(o));
+    from.forEach((o, i) => map.set(o, to[i]));
+    const skeletons = [];
+    from.forEach((o, i) => {
+      const copy = to[i];
+      if (!o.isMesh) return;
+      copy.frustumCulled = false;
+      copy.material = materialFor(o.material, style, face.tex, mine);
+      if (!o.isSkinnedMesh) return;
+      const inverses = o.skeleton.boneInverses;
+      let found = skeletons.find(s => s.source.every((m, k) => m.equals(inverses[k])));
+      if (!found) {
+        found = { source: inverses, skeleton: new o.skeleton.constructor(o.skeleton.bones.map(b => map.get(b)), inverses) };
+        skeletons.push(found);
+      }
+      copy.bind(found.skeleton, o.bindMatrix);
+    });
+    const bones = {};
+    model.traverse(o => { if (o.isBone) bones[boneName(o.name)] = o; });
+    bones.Head.scale.setScalar(1.06); bones.Head.position.y -= 0.022;
+    model.scale.setScalar(unit);
+    model.position.set(-(box.min.x + box.max.x) / 2 * unit, -box.min.y * unit, -(box.min.z + box.max.z) / 2 * unit);
+    const holder = new T.Group();
+    holder.add(model);
+    scene.add(holder);
+    const mixer = new T.AnimationMixer(model);
+    const toeRest = bones.LeftToeBase ? (model.updateMatrixWorld(true), Math.min(bones.LeftToeBase.matrixWorld.elements[13], bones.RightToeBase.matrixWorld.elements[13])) : 0;
+    const d = {
+      index, holder, model, bones, mixer, actions: new Map(), face, toeRest, baseY: model.position.y,
+      shadow: decal(shadowMap, 0.6, 0.42, 0.004),
+      feet: [decal(shadowMap, 0.15, 0.24, 0.005), decal(shadowMap, 0.15, 0.24, 0.005)],
+      ring: decal(ringMap, 0.62, 0.62, 0.006, { color: new T.Color(style.ring), opacity: 0.85 }),
+      pool: decal(glowMap, 1.1, 1.1, 0.003, { color: new T.Color(style.ring), opacity: 0.35, blending: 2 }),
+      layers: [], lift: 0,
+      dispose() {
+        mixer.stopAllAction();
+        scene.remove(holder, d.shadow, d.ring, d.pool, ...d.feet);
+        skeletons.forEach(s => s.skeleton.dispose());
+        mine.forEach(m => m.dispose());
+      },
+    };
+    return d;
+  }
+  function setCount(n) {
+    while (dancers.length > n) dancers.pop().dispose();
+    while (dancers.length < n) dancers.push(makeDancer(dancers.length));
+    state.count = n;
+  }
+  function action(d, name) {
+    let a = d.actions.get(name);
+    if (!a) { a = d.mixer.clipAction(clips.get(name)); a.play(); a.setEffectiveWeight(0); d.actions.set(name, a); }
+    return a;
+  }
+  // layers: [{clip, time 0..1, weight}]
+  function pose(d, layers) {
+    for (const a of d.actions.values()) a.setEffectiveWeight(0);
+    for (const l of layers) {
+      const a = action(d, l.clip);
+      a.time = l.time * a.getClip().duration;
+      a.setEffectiveWeight(a.getEffectiveWeight() + l.weight);
+    }
+    d.mixer.update(0);
+    d.layers = layers;
+  }
+
+  /* ── the room ── */
+  const hemi = new T.HemisphereLight(new T.Color('#eef4ff'), new T.Color('#2a3550'), 1.15);
+  const key = new T.DirectionalLight(new T.Color('#fff2e2'), 2.4); key.position.set(-1.4, 2.6, 3);
+  const sideA = new T.DirectionalLight(new T.Color('#22c7c0'), 2.2); sideA.position.set(-3, 1.6, -1.6);
+  const sideB = new T.DirectionalLight(new T.Color('#3f7fe0'), 2.2); sideB.position.set(3, 1.6, -1.6);
+  scene.add(hemi, key, sideA, sideB);
+
+  const paint = (w, h, draw) => { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); const t = keep(new T.CanvasTexture(c)); t.colorSpace = T.SRGBColorSpace; return t; };
+  const floorTex = paint(512, 512, (x, w) => {
+    x.fillStyle = '#121a28'; x.fillRect(0, 0, w, w);
+    x.strokeStyle = 'rgba(150,200,255,.13)'; x.lineWidth = 2;
+    for (let i = 0; i <= 16; i++) { x.beginPath(); x.moveTo(i * 32, 0); x.lineTo(i * 32, w); x.moveTo(0, i * 32); x.lineTo(w, i * 32); x.stroke(); }
+    const g = x.createRadialGradient(w / 2, w / 2, 20, w / 2, w / 2, w / 2);
+    g.addColorStop(0, 'rgba(150,190,240,.22)'); g.addColorStop(0.45, 'rgba(60,90,140,.06)'); g.addColorStop(0.75, 'rgba(7,11,18,.85)'); g.addColorStop(1, 'rgba(7,11,18,1)');
+    x.fillStyle = g; x.fillRect(0, 0, w, w);
+  });
+  const floor = new T.Mesh(keep(new T.PlaneGeometry(11, 11)), keep(new T.MeshBasicMaterial({ map: floorTex, toneMapped: false })));
+  floor.rotation.x = -Math.PI / 2;
+  scene.add(floor);
+  // the lit wall behind: columns of lamps that move with the beat
+  const wallCanvas = document.createElement('canvas'); wallCanvas.width = 256; wallCanvas.height = 96;
+  const wallTex = keep(new T.CanvasTexture(wallCanvas)); wallTex.colorSpace = T.SRGBColorSpace;
+  const wall = new T.Mesh(keep(new T.PlaneGeometry(7.6, 2.2)), keep(new T.MeshBasicMaterial({ map: wallTex, transparent: true, depthWrite: false, toneMapped: false })));
+  wall.position.set(0, 1.12, -2.1);
+  scene.add(wall);
+  function paintWall(seed, level, colours) {
+    const x = wallCanvas.getContext('2d');
+    x.clearRect(0, 0, 256, 96);
+    for (let i = 0; i < 24; i++) {
+      const edge = Math.sin(Math.PI * (i + 0.5) / 24);
+      const lit = Math.round(clamp(2 + 7 * level * Math.abs(Math.sin(i * 12.9898 + seed * 4.1414)) + 2 * edge * level, 1, 11));
+      for (let k = 0; k < lit; k++) {
+        x.fillStyle = colours[(i >> 2) % 2];
+        x.globalAlpha = 0.5 * edge * (1 - k / 14);
+        x.fillRect(i * 10.67 + 1.5, 96 - (k + 1) * 8 + 1.5, 7.6, 5);
+      }
+    }
+    x.globalAlpha = 1;
+    wallTex.needsUpdate = true;
+  }
+  // light beams from above
+  const beamTex = paint(64, 128, (x, w, h) => {
+    const g = x.createLinearGradient(0, 0, 0, h); g.addColorStop(0, 'rgba(255,255,255,.75)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+    x.fillStyle = g; x.fillRect(0, 0, w, h);
+  });
+  const cone = keep(new T.PlaneGeometry(1, 1, 20, 1));
+  {
+    const p = cone.attributes.position, uv = cone.attributes.uv;
+    for (let i = 0; i < p.count; i++) {
+      const a = uv.getX(i) * Math.PI * 2, low = p.getY(i) < 0, r = low ? 0.55 : 0.05;
+      p.setXYZ(i, Math.cos(a) * r, low ? -3.1 : 0, Math.sin(a) * r);
+    }
+    p.needsUpdate = true;
+  }
+  const beams = [-2.2, -0.9, 0.9, 2.2].map((x, i) => {
+    const m = keep(new T.MeshBasicMaterial({ map: beamTex, transparent: true, opacity: 0.14, depthWrite: false, blending: 2, side: T.BackSide, toneMapped: false }));
+    const b = new T.Mesh(cone, m);
+    b.position.set(x, 3.0, -1.2 + (i % 2) * 0.3);
+    scene.add(b);
+    return b;
+  });
+  const sparks = Array.from({ length: 26 }, (_, i) => {
+    const m = keep(new T.MeshBasicMaterial({ map: glowMap, transparent: true, depthWrite: false, blending: 2, toneMapped: false }));
+    const s = new T.Mesh(plane, m);
+    const r = seeded(`spark${i}`);
+    s.userData = { dx: (r() - 0.5) * 3.4, dy: 0.5 + r() * 1.1, dz: r() - 0.8, size: 0.05 + r() * 0.09 };
+    s.visible = false;
+    scene.add(s);
+    return s;
+  });
+
+  /* ── where everyone stands ── */
+  const state = { count: 0, routine: null, map: null, quality: 0, wide: 0, az: 0, el: 0, last: 0, frames: [], slow: 0, raf: 0, dead: false, pulses: [], level: 0, walk: 0 };
+  let viewW = 1, viewH = 1;
+  const gap = () => (viewW / viewH > 1.15 ? WIDE_GAP : NARROW_GAP);
+  function place(formation, d, n) {
+    const order = slotOrder(n), slot = order.indexOf(d), mid = (n - 1) / 2, lead = order.indexOf(0);
+    const side = Math.abs(slot - lead), g = gap();
+    const x = (slot - mid) * g;
+    let z = 0;
+    if (formation === 'triangle') z = 0.3 - side * 0.36;
+    else if (formation === 'wedge') z = -0.3 + side * 0.3;
+    else if (formation === 'front') z = d === 0 ? 0.42 : -0.3;
+    else if (formation === 'circle') z = d === 0 ? 0.4 : side % 2 ? -0.45 : -0.05;
+    else z = g === NARROW_GAP ? (side % 2 ? -0.16 : 0.08) : 0;
+    return { x: n === 1 ? 0 : x, z };
+  }
+  const hopArc = u => (u > 0.15 && u < 0.85 ? Math.sin(Math.PI * (u - 0.15) / 0.7) : 0);
+  const segmentAt = beat => {
+    const s = state.routine.segments;
+    let i = 0;
+    while (i + 1 < s.length && s[i + 1].beat <= beat) i++;
+    return i;
+  };
+
+  /* what dancer d does at this beat of the song. Only the beat, the routine and the screen's shape decide it. */
+  function solve(d, beat) {
+    const R = state.routine, map = state.map, n = R.count, spb = map.spb;
+    const i = segmentAt(beat), seg = R.segments[i], next = R.segments[i + 1];
+    const out = { layers: [], x: 0, z: 0, y: 0, yaw: 0 };
+    // moving to the next formation: two hops that end on its downbeat
+    const here = place(seg.formation, d, n);
+    out.x = here.x; out.z = here.z;
+    if (next && beat >= next.beat - 2) {
+      const to = place(next.formation, d, n);
+      if (Math.hypot(to.x - here.x, to.z - here.z) > 0.04) {
+        const u = beat - (next.beat - 2), hop = Math.min(1, Math.floor(u)), f = u - hop;
+        const done = (hop + smooth((f - 0.15) / 0.7)) / 2;
+        out.x += (to.x - here.x) * done; out.z += (to.z - here.z) * done;
+        out.y = 0.09 * hopArc(f);
+      }
+    }
+    // the moves, and the blend into each on its beat
+    const track = R.tracks[d];
+    let k = -1;
+    while (k + 1 < track.length && track[k + 1].beat <= beat) k++;
+    const layer = c => {
+      if (!c) return { clip: 'idle_breathe', time: (map.time(beat) / clips.get('idle_breathe').duration % 1 + 1) % 1 };
+      const name = c.mirror ? mirrored(c.clip) : c.clip;
+      const length = clips.get(c.clip).duration;
+      if (c.pose) return { clip: name, time: Math.min(length * 0.45, Math.max(0, (beat - c.beat) * spb)) / length };
+      const info = dances.CLIPS[c.clip], fold = dances.tempoOf(c.clip, R.bpm).fold;
+      const turns = (beat - (c.anchor ?? c.beat)) * fold / info.beats;
+      return { clip: name, time: turns - Math.floor(turns) };
+    };
+    const fade = k >= 0 ? smooth((beat - track[k].beat) * spb / FADE) : 1;
+    out.layers.push({ ...layer(track[k]), weight: fade });
+    if (fade < 1) out.layers.push({ ...layer(track[k - 1]), weight: 1 - fade });
+    // turns, spins and jumps
+    for (const a of R.accents) {
+      const u = beat - a.beat;
+      if (a.kind === 'hit' || a.kind === 'jump') {
+        const from = u + 0.5;
+        if (from > 0 && from < 0.95) out.y += (a.kind === 'hit' ? 0.2 : 0.14) * Math.sin(Math.PI * from / 0.95);
+      } else if (u >= 0 && u < a.dur) {
+        if (a.kind === 'spin') { out.yaw += Math.PI * 2 * smooth(u / a.dur); out.y += 0.07 * (hopArc(u) + hopArc(u - 1)); }
+        else {
+          const turned = u < 1 ? smooth((u - 0.15) / 0.7) : 1 - smooth((u - 1.15) / 0.7);
+          const side = a.kind === 'left' ? -1 : 1;
+          out.yaw += side * turned * 1.25 * (app.along && app.behind ? -1 : 1);
+          out.y += 0.07 * hopArc(u % 1);
+        }
+      }
+    }
+    return out;
+  }
+
+  /* the walk on: from the wings (the lead from the back), arriving on a downbeat. Steps are tied to the ground covered. */
+  const STRIDE = 0.82;      // ground covered in one turn of the walk clip
+  function walkOn() {
+    const R = state.routine, map = state.map;
+    state.walk = 0;
+    if (!R || R.segments[0].kind !== 'intro') return;
+    const room = Math.min(R.segments[1] ? R.segments[1].beat : 16, R.finalBeat);
+    for (let beat = R.segments[0].beat + 4; beat <= room; beat += 4) if (map.time(beat) >= 3) { state.walk = beat; return; }
+  }
+  function walking(d, beat, out) {
+    const R = state.routine, map = state.map, seconds = map.time(state.walk) - map.time(beat);
+    if (seconds <= 0) return out;
+    const order = slotOrder(R.count), slot = order.indexOf(d), lead = order.indexOf(0);
+    const side = Math.sign(slot - lead), far = side ? 2.6 : 1.5;
+    const total = map.time(state.walk), speed = Math.max(0.8, far / Math.max(1, total));
+    const left = Math.min(far, seconds * speed);
+    if (side) out.x += side * left; else out.z -= left;
+    const facing = side ? -side * Math.PI / 2 : 0;
+    out.yaw = facing * smooth(left / 0.35);
+    out.y = 0;
+    const phase = -left / STRIDE;
+    const blend = smooth(left / 0.25);
+    const walk = { clip: 'walk', time: phase - Math.floor(phase), weight: blend };
+    out.layers = [walk, ...out.layers.map(l => ({ ...l, weight: l.weight * (1 - blend) }))];
+    return out;
+  }
+
+  /* ── camera ── */
+  const view = { yaw: 0, pitch: 0 };
+  const target = new T.Vector3(0, 0.55, 0), at = { az: 0, el: 0.12, dist: 4, cut: -1 };
+  const SHOTS = [[0, 0.11], [-0.3, 0.07], [0.28, 0.16], [0, 0.3], [-0.18, 0.2], [0.34, 0.06]];
+  function frame(dt, seconds, beat) {
+    const R = state.routine, n = state.count;
+    let shot = SHOTS[0], cut = 0, formation = 'line', zSpan = [-0.3, 0.3];
+    if (R) {
+      const i = segmentAt(beat), seg = R.segments[i];
+      cut = i; formation = seg.formation;
+      shot = seg.kind === 'end' ? [0, 0.1] : SHOTS[i % SHOTS.length];
+    }
+    const spots = Array.from({ length: n }, (_, d) => place(formation, d, n));
+    zSpan = [Math.min(...spots.map(s => s.z)) - 0.1, Math.max(...spots.map(s => s.z)) + 0.15];
+    const half = Math.max(...spots.map(s => Math.abs(s.x))) + (camera.aspect < 1.15 ? 0.29 : 0.36);
+    const fixed = app.along || app.calm;
+    let az = app.along ? 0 : shot[0] * (app.calm ? 0.4 : 1) + (fixed ? 0 : 0.08 * Math.sin(seconds * 0.17));
+    let el = app.along ? 0.16 : shot[1];
+    if (camera.aspect < 1.15) { az *= 0.6; el += 0.05; }      // upright: less turning, so the width goes to the dancers
+    az += view.yaw; el = clamp(el + view.pitch, 0.02, 0.85);
+    // far enough that every head and foot is inside the picture, a little air above and below
+    const tan = Math.tan(camera.fov * Math.PI / 360), aspect = camera.aspect;
+    const look = new T.Vector3(0, 0.56, (zSpan[0] + zSpan[1]) / 2);
+    const back = new T.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
+    const right = new T.Vector3(Math.cos(az), 0, -Math.sin(az));
+    const up = new T.Vector3().crossVectors(back, right);
+    let dist = 1;
+    const v = new T.Vector3();
+    for (const x of [-half, half]) for (const y of [-0.06, 1.2]) for (const z of zSpan) {
+      v.set(x, y, z).sub(look);
+      const depth = v.dot(back);
+      dist = Math.max(dist, depth + Math.abs(v.dot(up)) / (tan * 0.94), depth + Math.abs(v.dot(right)) / (tan * aspect * 0.97));
+    }
+    const jump = cut !== at.cut && !fixed;
+    at.cut = cut;
+    const k = jump ? 1 : 1 - Math.exp(-dt * 4);
+    at.az += (az - at.az) * k; at.el += (el - at.el) * k; at.dist += (dist - at.dist) * k; target.lerp(look, k);
+    camera.position.set(Math.sin(at.az) * Math.cos(at.el), Math.sin(at.el), Math.cos(at.az) * Math.cos(at.el)).multiplyScalar(at.dist).add(target);
+    camera.lookAt(target);
+  }
+
+  /* ── drag to look round ── */
+  let drag = null, lastTap = 0;
+  const down = e => {
+    drag = { x: e.clientX, y: e.clientY, yaw: view.yaw, pitch: view.pitch };
+    canvas.setPointerCapture(e.pointerId);
+    if (e.timeStamp - lastTap < 320) view.yaw = view.pitch = 0;
+    lastTap = e.timeStamp;
+  };
+  const move = e => {
+    if (!drag) return;
+    view.yaw = clamp(drag.yaw - (e.clientX - drag.x) * 0.006, -1.2, 1.2);
+    view.pitch = clamp(drag.pitch + (e.clientY - drag.y) * 0.004, -0.2, 0.7);
+  };
+  const up = () => { drag = null; };
+  canvas.addEventListener('pointerdown', down);
+  canvas.addEventListener('pointermove', move);
+  canvas.addEventListener('pointerup', up);
+  canvas.addEventListener('pointercancel', up);
+
+  /* ── quality: steps down by itself when frames run long ── */
+  const DPR = [Math.min(2, window.devicePixelRatio || 1), Math.min(1.5, window.devicePixelRatio || 1), 1, 0.75];
+  function resize() {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return false;
+    const dpr = DPR[state.quality];
+    if (w !== viewW || h !== viewH || renderer.getPixelRatio() !== dpr) {
+      viewW = w; viewH = h;
+      renderer.setPixelRatio(dpr);
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      at.cut = -1;
+    }
+    return true;
+  }
+  function judge(ms) {
+    if (ms > 250) return;      // a tab that was away, not a slow device
+    state.frames.push(ms);
+    if (state.frames.length < 90) return;
+    const sorted = [...state.frames].sort((a, b) => a - b), middle = sorted[45];
+    state.frames.length = 0;
+    state.slow = middle > (coarse.matches ? 36 : 24) ? state.slow + 1 : 0;
+    if (state.slow >= 2 && state.quality < 3) { state.quality++; state.slow = 0; if (state.quality >= 2) wall.userData.still = true; }
+  }
+
+  /* ── one frame ── */
+  const colours = { sky: '', a: new T.Color(), b: new T.Color() };
+  let wallKey = '', hitAt = -9, stats = { ms: 0, calls: 0, triangles: 0 };
+  const toeY = bone => bone.matrixWorld.elements[13];
+  function drawFrame(dt, now) {
+    const started = performance.now();
+    const player = app.player, seconds = now / 1000;
+    const t = player ? player.time : 0, playing = !!(player && player.playing);
+    const R = state.routine, map = state.map;
+    const beat = R ? map.at(t) : null;
+    // the sound itself: used for the sway of a song without a beat map, and for the wall
+    let level = 0;
+    if (playing && app.analyser) {
+      const data = (state.sound = state.sound || new Uint8Array(app.analyser.fftSize));
+      app.analyser.getByteTimeDomainData(data);
+      let sum = 0;
+      for (const v of data) sum += (v - 128) * (v - 128);
+      level = Math.sqrt(sum / data.length) / 128;
+    }
+    state.level += (Math.min(1, level * 3.5) - state.level) * Math.min(1, dt * 6);
+    const n = state.count;
+    const atStart = !playing && t < 0.01;      // before the show starts everyone stands in their places
+    dancers.forEach((d, i) => {
+      let s;
+      if (R && !atStart) {
+        s = solve(i, beat);
+        if (state.walk && beat < state.walk) s = walking(i, beat, s);
+      } else {
+        const spot = place(R ? R.segments[0].formation : 'triangle', i, n);
+        const idle = clips.get('idle_breathe').duration, shift = clips.get('weight_shift').duration;
+        const mix = R ? 0 : 0.25 + 0.6 * state.level;
+        s = { x: spot.x, z: spot.z, y: 0, yaw: 0, layers: [
+          { clip: 'idle_breathe', time: ((seconds + i * 1.3) / idle) % 1, weight: 1 - mix },
+          { clip: 'weight_shift', time: ((seconds * 0.7 + i * 0.9) / shift) % 1, weight: mix }] };
+        if (!R && playing) s.yaw = Math.sin(seconds * 0.9 + i * 0.6) * (0.08 + 0.25 * state.level);
+      }
+      if (app.along && app.behind) { s.yaw += Math.PI; }
+      pose(d, s.layers);
+      d.holder.position.set(s.x, 0, s.z);
+      d.holder.rotation.y = s.yaw;
+      d.model.position.y = d.baseY;
+      d.holder.updateMatrixWorld(true);
+      // the lower shoe stands on the floor; a jump lifts from there
+      const low = Math.min(toeY(d.bones.LeftToeBase), toeY(d.bones.RightToeBase));
+      d.lift = s.y;
+      d.holder.position.y = d.toeRest - low + s.y;
+      d.holder.updateMatrixWorld(true);
+      const hips = d.bones.Hips.matrixWorld.elements;
+      const shade = 1 / (1 + s.y * 7);
+      d.shadow.position.set(hips[12], d.shadow.position.y, hips[14]);
+      d.shadow.material.opacity = 0.75 * shade;
+      [d.bones.LeftToeBase, d.bones.RightToeBase].forEach((bone, k) => {
+        const e = bone.matrixWorld.elements;
+        d.feet[k].position.set(e[12], d.feet[k].position.y, e[14]);
+        d.feet[k].material.opacity = shade;
+      });
+      d.ring.position.set(s.x, d.ring.position.y, s.z);
+      d.pool.position.set(s.x, d.pool.position.y, s.z);
+      const sings = i === 0 ? mouthAt(t) : 0;
+      drawFace(d.face, sings, (seconds + i * 1.7) % 4.3 < 0.12, !!R && playing);
+    });
+    // lights
+    const seg = R ? R.segments[segmentAt(beat)] : null;
+    const palette = PALETTES[seg ? seg.kind : 'intro'] || PALETTES.verse;
+    if (colours.sky !== palette[0]) { colours.sky = palette[0]; $('stage').style.setProperty('--sky', palette[0]); }
+    const blend = 1 - Math.exp(-dt * 3);
+    sideA.color.lerp(colours.a.set(palette[1]), blend);
+    sideB.color.lerp(colours.b.set(palette[2]), blend);
+    // a soft pulse on the beat: never more than three a second, none with calm lights
+    let pulse = 0;
+    if (R && playing && !app.calm) {
+      const every = map.spb < 0.34 ? 2 : 1;
+      const phase = ((beat / every) % 1 + 1) % 1;
+      pulse = Math.pow(1 - phase, 3) * (seg.kind === 'hook' || seg.kind === 'end' ? 1 : 0.55);
+      const count = Math.floor(beat / every);
+      if (count !== state.beatNo) { state.beatNo = count; state.pulses.push(now); if (state.pulses.length > 40) state.pulses.shift(); }
+    }
+    sideA.intensity = 2 + pulse * 1.3;
+    sideB.intensity = 2 + pulse * 1.3;
+    dancers.forEach(d => { d.pool.material.opacity = 0.3 + pulse * 0.3; d.ring.material.opacity = 0.75 + pulse * 0.25; });
+    beams.forEach((b, i) => {
+      b.visible = state.quality < 2;
+      b.material.color.copy(i % 2 ? sideB.color : sideA.color);
+      b.material.opacity = 0.11 + pulse * 0.07;
+      const sway = app.calm ? 0 : Math.sin(seconds * 0.45 + i * 1.9) * 0.3;
+      b.rotation.set(0.12, 0, sway - b.position.x * 0.12);
+    });
+    const step = wall.userData.still || app.calm || !playing ? 0 : R ? Math.floor(beat) : Math.floor(seconds * 2);
+    const wallNow = `${step}|${palette[1]}|${playing}`;
+    if (wallNow !== wallKey) { wallKey = wallNow; paintWall(step, !playing ? 0.35 : R ? (seg.kind === 'hook' || seg.kind === 'end' ? 0.95 : 0.55) : state.level, [palette[1], palette[2]]); }
+    // a burst of light on a big hit and on the last pose
+    let burst = -9;
+    if (R && playing) {
+      for (const a of R.accents) if (a.kind === 'hit' && beat >= a.beat) burst = Math.max(burst, a.beat);
+      if (beat >= R.finalBeat) burst = R.finalBeat;
+    }
+    const age = burst > -9 ? (beat - burst) * map.spb : 9;
+    sparks.forEach(s => {
+      s.visible = !app.calm && state.quality < 3 && age < 1.4;
+      if (!s.visible) return;
+      const u = s.userData;
+      s.position.set(u.dx * (0.4 + age * 0.5), u.dy + age * 0.35, u.dz);
+      s.scale.setScalar(u.size * (1 + age));
+      s.material.color.copy(sideA.color);
+      s.material.opacity = Math.max(0, 1 - age / 1.4);
+      s.quaternion.copy(camera.quaternion);
+    });
+    frame(dt, seconds, beat);
+    renderer.render(scene, camera);
+    tickPage();
+    stats = { ms: performance.now() - started, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles };
+  }
+  function loop(now) {
+    if (state.dead) return;
+    state.raf = requestAnimationFrame(loop);
+    const ms = state.last ? now - state.last : 16;
+    state.last = now;
+    if (document.hidden || !app.song || !resize()) return;
+    drawFrame(Math.min(0.1, ms / 1000), now);
+    judge(ms);
+  }
+  const visibility = () => {
+    cancelAnimationFrame(state.raf);
+    state.last = 0;
+    if (!document.hidden && !state.dead) state.raf = requestAnimationFrame(loop);
+  };
+  document.addEventListener('visibilitychange', visibility);
+  canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); note('The 3D stage stopped. The song still plays. Open the page again to bring it back.'); });
+
+  setCount(count);
+  resize();
+
+  return {
+    dances,
+    get count() { return state.count; },
+    setCount,
+    setSong(routine, map) { state.routine = routine; state.map = map; state.pulses.length = 0; at.cut = -1; view.yaw = view.pitch = 0; walkOn(); },
+    run() { visibility(); },
+    dispose() {
+      state.dead = true;
+      cancelAnimationFrame(state.raf);
+      document.removeEventListener('visibilitychange', visibility);
+      setCount(0);
+      const geometries = new Set(), textures = new Set(), materials = new Set();
+      source.traverse(o => {
+        if (!o.isMesh) return;
+        geometries.add(o.geometry);
+        materials.add(o.material);
+        for (const v of Object.values(o.material)) if (v && v.isTexture) textures.add(v);
+      });
+      for (const x of [...own, ...geometries, ...textures, ...materials]) x.dispose();
+      renderer.dispose();
+      renderer.forceContextLoss();
+    },
+    /* read by the page's tests */
+    probe: {
+      state: () => ({ ...stats, quality: state.quality, count: state.count, walk: state.walk, pulses: [...state.pulses], memory: { ...renderer.info.memory }, frameNo: renderer.info.render.frame, az: at.az, el: at.el }),
+      solve: (d, beat) => (state.walk && beat < state.walk ? walking(d, beat, solve(d, beat)) : solve(d, beat)),
+      place,
+      dancers: () => dancers.map(d => {
+        const names = ['Hips', 'Head', 'HeadTop_End', 'LeftToeBase', 'RightToeBase', 'LeftHand', 'RightHand'];
+        const bones = {}, screen = {};
+        for (const n of names) {
+          const e = d.bones[n].matrixWorld.elements;
+          bones[n] = [e[12], e[13], e[14]];
+          const v = new T.Vector3(e[12], e[13], e[14]).project(camera);
+          screen[n] = [(v.x + 1) / 2 * viewW, (1 - v.y) / 2 * viewH];
+        }
+        return { bones, screen, lift: d.lift, yaw: d.holder.rotation.y, layers: d.layers.map(l => ({ clip: l.clip, weight: l.weight, time: d.actions.get(l.clip).time / d.actions.get(l.clip).getClip().duration })) };
+      }),
+      pose: (d, layers) => { pose(dancers[d], layers); dancers[d].holder.position.set(0, 0, 0); dancers[d].holder.rotation.y = 0; dancers[d].holder.updateMatrixWorld(true); return Object.fromEntries(Object.entries(dancers[d].bones).map(([k, b]) => [k, [b.matrixWorld.elements[12], b.matrixWorld.elements[13], b.matrixWorld.elements[14]]])); },
+      mirrored,
+    },
+  };
+}
+
+(async function start() {
+  setCalm(app.calm);
+  renderCount();
+  const saved = await getJSON(SETTINGS);
+  if (saved) {
+    if (saved.count >= 1 && saved.count <= 5) app.count = saved.count;
+    setCalm(!!saved.calm || reduced.matches);
+    renderCount();
+  }
+  await loadSongs();
+})();
+</script>
+</body>
+</html>
