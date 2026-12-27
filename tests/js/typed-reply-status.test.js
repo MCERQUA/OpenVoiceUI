@@ -27,7 +27,8 @@ const at = (marker, from = 0) => { const i = src.indexOf(marker, from); assert(i
 const cls = at('class ClawdBotMode');
 const FINALLY = block(at('{', src.lastIndexOf('} finally {', at('this._streamingResponseActive = false;', at('if (_inactivityTimer) clearTimeout(_inactivityTimer);\n                    this._sending = false;'))) + 2));
 const DRAIN = block(at('{', at('async playNextAudio()', cls) + 20));
-const BLOCKED = block(at('{', at('            _showAudioBlockedBanner(base64, format) {')));
+const BANNER = '            _showAudioBlockedBanner(base64, format, piece = { at: Date.now() }) {';
+const BLOCKED = block(at(BANNER) + BANNER.length - 1);
 const STOP_BTN = block(at('{', src.lastIndexOf('stopAll()', at("STOP AUDIO - muting TTS"))));
 const settleAt = src.indexOf('_settleAfterReply() {');
 const SETTLE = settleAt < 0 ? '{ return false; }' : block(src.indexOf('{', settleAt));   // absent = the old app
@@ -80,8 +81,8 @@ const cases = {
     const w = world(); w.ctx.StatusModule.update('thinking', 'RECONNECTING...'); w.end(); assert.equal(w.ctx.StatusModule.text, 'RECONNECTING...');
   },
   'the browser blocks his voice: READY, not SPEAKING'() {
-    const w = world({ isPlaying: true, _fetchAbortController: null, _showTTSErrorBanner() {} }); w.ctx.AgentActivityChip = { show() {} };
-    vm.runInContext(`(function(base64, format)${BLOCKED})`, w.ctx).call(w.mode, 'x', 'mp3'); assert.equal(w.status(), 'idle'); assert.equal(w.mode.audioQueue.length, 1);
+    const w = world({ isPlaying: true, _fetchAbortController: null, _showTTSErrorBanner() {}, _trimPushes() {} }); w.ctx.AgentActivityChip = { show() {} };
+    vm.runInContext(`(function(base64, format, piece = {})${BLOCKED})`, w.ctx).call(w.mode, 'x', 'mp3'); assert.equal(w.status(), 'idle'); assert.equal(w.mode.audioQueue.length, 1);
   },
   'the stop button after a typed message: READY'() {
     const w = world({ isPlaying: true, _fetchAbortController: null });

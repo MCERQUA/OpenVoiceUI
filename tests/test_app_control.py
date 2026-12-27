@@ -22,6 +22,7 @@ NAMES = {
     "_PUSH_VISIBLE_TTL_S", "_push_ack_waiters", "push_app_control", "_handle_push_client_frame",
     "_register_push_client", "_unregister_push_client", "_set_push_client_visible",
     "_push_client_state", "_PUSH_PLAYING_TTL_S",
+    "_PUSH_DROP_REASONS", "_PUSH_DROP_MAX", "_push_drop_times", "_log_push_drop",
 }
 OWNER, OTHER = "user_owner", "user_other"
 
@@ -76,7 +77,8 @@ def later(cond):
 def test_tags_run_first_and_words_follow_only_when_they_worked():
     s = server()
     b = Browser(s, says={"ok": True, "note": "the desktop is open"})
-    assert go(s, "Here it is. [CANVAS_MENU]") == {"result": "delivered", "note": "the desktop is open"}
+    assert go(s, "Here it is. [CANVAS_MENU]") == {
+        "result": "delivered", "note": "the desktop is open; the words were heard"}
     assert later(lambda: len(b.frames) == 2)
     act, words = b.frames
     assert (act["type"], act["text"], act["id"]) == ("app_control", "[CANVAS_MENU]", "p-1")
@@ -177,3 +179,93 @@ def test_visibility_reports_still_work():
     assert s["_handle_push_client_frame"](b, '{"type":"visibility","visible":true}') is True
     assert b in s["_push_client_visible"]
     assert s["_handle_push_client_frame"](b, '{"type":"else"}') is False
+
+
+class Pages(Browser):
+    """A window that answers a command with `says` and the words after it with `words`."""
+
+    def __init__(self, s, words=None, **k):
+        self.words = words
+        super().__init__(s, **k)
+
+    def answer(self, push_id, what):
+        if push_id.endswith("-words"):
+            what = self.words
+        if what is not None:
+            super().answer(push_id, what)
+
+
+OPEN = {"ok": True, "note": "the desktop is open"}
+
+
+def test_the_answer_says_what_became_of_the_words():
+    blocked = "the browser blocks sound until somebody touches the screen: do not send them again"
+    for words, told in (({"ok": True}, "the words were heard"),
+                        ({"ok": False, "why": blocked}, "words not heard: " + blocked),
+                        (None, "cannot tell whether the words were heard")):
+        s = server()
+        b = Pages(s, says=OPEN, words=words)
+        assert go(s, "Here it is. [CANVAS_MENU]") == {"result": "delivered", "note": "the desktop is open; " + told}
+        assert b.frames[1]["ack"] is True and b.frames[1]["id"] == "p-1-words"
+        assert s["_push_ack_waiters"] == {}
+
+
+def test_a_failed_command_throws_the_voice_away():
+    s = server()
+    b = Pages(s, says={"ok": False, "why": "no such page"})
+    assert go(s, "Here is x. [CANVAS:x]") == {"result": "failed", "why": "no such page"}
+    time.sleep(0.2)
+    assert [f["type"] for f in b.frames] == ["app_control"]
+
+
+def test_a_late_voice_is_still_sent_and_the_call_is_no_longer():
+    s = server(tts=lambda text, **k: time.sleep(1.0) or "A")
+    b = Pages(s, says=OPEN, words={"ok": True})
+    t0 = time.monotonic()
+    out = go(s, "Here it is. [CANVAS_MENU]", timeout=0.5)
+    assert time.monotonic() - t0 < 0.8
+    assert out == {"result": "delivered", "note": "the desktop is open; the words are on their way, not confirmed"}
+    assert later(lambda: len(b.frames) == 2)
+    assert (b.frames[1]["audio"], b.frames[1]["id"]) == ("A", "p-1-words")
+
+
+def test_the_voice_is_made_while_the_command_runs_and_the_wait_is_one_timeout():
+    s = server(tts=lambda text, **k: time.sleep(0.6) or "A")
+
+    class Slow(Pages):
+        def answer(self, push_id, what):
+            if not push_id.endswith("-words"):
+                time.sleep(0.6)
+            super().answer(push_id, what)
+
+    Slow(s, says=OPEN)                              # never answers for the words
+    t0 = time.monotonic()
+    out = go(s, "Here it is. [CANVAS_MENU]", timeout=1.6)
+    assert time.monotonic() - t0 < 1.9
+    assert out["note"].endswith("cannot tell whether the words were heard")
+
+
+def test_a_drop_is_logged_by_id_and_reason_only(caplog):
+    s = server()
+    signed_in, nobody = Browser(s), Browser(s, user=None)
+
+    def drop(ws, **what):
+        assert s["_handle_push_client_frame"](ws, json.dumps({"type": "push_drop", **what})) is True
+
+    caplog.set_level(logging.INFO, logger="t")
+    drop(signed_in, id="p-1-words", reason="old", text="SECRET WORDS")
+    assert [r.getMessage() for r in caplog.records] == ["Pushed words p-1-words not spoken: they waited too long"]
+    caplog.clear()
+    drop(nobody, id="p-1", reason="old")
+    drop(signed_in, id="the words themselves", reason="old")
+    drop(signed_in, id="x" * 81, reason="old")
+    drop(signed_in, id="p-1", reason="SECRET WORDS")
+    drop(signed_in, id=["p"], reason=["old"])
+    s["_unregister_push_client"](signed_in)
+    drop(signed_in, id="p-1", reason="old")
+    assert caplog.records == []
+    again = Browser(s)
+    for n in range(50):
+        drop(again, id=f"p-{n}", reason="newer")
+    lines = [r for r in caplog.records if r.getMessage().startswith("Pushed words")]
+    assert len(lines) == s["_PUSH_DROP_MAX"] - 1        # one was used above
