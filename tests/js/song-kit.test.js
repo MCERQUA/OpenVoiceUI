@@ -1,0 +1,151 @@
+// song-kit.test.js — the logic of canvas-shared/song-kit.js, without a browser: ordering, missing parts, time, speed.
+//
+//   node tests/js/song-kit.test.js            (KIT=<file> runs it against another copy)
+const path = require('path');
+const SongKit = require(process.env.KIT || path.join(__dirname, '..', '..', 'canvas-shared', 'song-kit.js'));
+
+let failed = 0;
+const check = (name, ok, got) => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : '  -> ' + JSON.stringify(got)}`);
+  if (!ok) failed++;
+};
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// The server's `missing` notes; tests/test_song_kit.py checks them against the real ones.
+const MISSING = [
+  ['cue', '', 'made after a song is saved'], ['lyrics', 'timestamped_lyrics', 'paid once, then saved'],
+  ['stems', 'stem_separate', 'paid: 10 credits vocal + instrumental, 50 all stems'], ['midi', 'midi', 'paid; needs stems first'],
+].map(([part, action, note]) => ({ part, action, note }));
+const bare = { action: 'song_kit', title: 'T', stems: {}, midi: [], cover_images: [], cue: null, lyrics: null, missing: MISSING };
+const full = { ...bare, stems: { vocal: '/v', instrumental: '/i' }, missing: [] };
+
+function server(answers) {
+  const posts = [];
+  let saved = bare;
+  global.fetch = async (url, init) => {
+    if (!init.method) return { json: async () => saved };
+    const body = JSON.parse(init.body);
+    posts.push(body);
+    await sleep(5);
+    if (body.action === 'stem_result') saved = full;
+    return { json: async () => answers(body) };
+  };
+  return posts;
+}
+const click = (text, trusted = true) => {
+  const button = { textContent: text };
+  return { type: 'click', isTrusted: trusted, target: { closest: () => button } };
+};
+const refused = p => p.then(() => false, e => /Nothing was ordered/.test(e.message));
+const stemsServer = body => (body.action === 'stem_separate'
+  ? { action: 'generating', task_id: 't1' } : { action: 'complete', stems: full.stems });
+
+async function ordering() {
+  SongKit.options.pollMs = 5;
+  let posts = server(stemsServer);
+  let kit = await SongKit.load('a.mp3');
+  check('missing parts are null', kit.ok && kit.cue === null && kit.lyrics === null && kit.stems === null && kit.midi === null, kit);
+  check('price comes from the missing note', kit.price('stems').label === '10 credits' && kit.price('stems_all').credits === 50, kit.price('stems'));
+  check('loading orders nothing', posts.length === 0, posts);
+  check('no click: refused', await refused(kit.buy('stems')), posts);
+  check('a script-made click: refused', await refused(kit.buy('stems', click('10 credits', false))), posts);
+  check('a key event: refused', await refused(kit.buy('stems', { ...click('10 credits'), type: 'keydown' })), posts);
+  check('price not on the button: refused', await refused(kit.buy('stems', click('Karaoke'))), posts);
+  check('refusals sent nothing', posts.length === 0, posts);
+
+  const one = click('Karaoke 10 credits');
+  const [a, b] = [kit.buy('stems', one), kit.buy('stems', click('Karaoke 10 credits'))];
+  check('the same click twice: refused', await refused(kit.buy('stems', one)), posts);
+  const got = await a; await b;
+  check('two clicks while it runs: one order', posts.filter(p => p.action === 'stem_separate').length === 1, posts);
+  check('it polls until the stems are there', posts.some(p => p.action === 'stem_result' && p.task_id === 't1') && got.has('stems'), posts);
+  const before = posts.length;
+  await got.buy('stems', click('free'));
+  check('a saved part is free: no order', posts.length === before && got.price('stems').free, posts.slice(before));
+
+  posts = server(() => ({ action: 'error', response: 'no ids', code: 'stem_ids_missing' }));
+  kit = await SongKit.load('b.mp3');
+  const why = await kit.buy('stems', click('10 credits')).catch(e => e.code);
+  check('a refusal of the server reaches the page', why === 'stem_ids_missing' && !kit.buying('stems'), why);
+}
+
+async function nothingThere() {
+  for (const [name, fetch] of [
+    ['the network is down', async () => { throw new Error('offline'); }],
+    ['no such song', async () => ({ json: async () => ({ action: 'error', response: 'No song named x' }) })],
+    ['not JSON', async () => ({ json: async () => { throw new Error('bad'); } })],
+    ['an empty answer', async () => ({ json: async () => ({ action: 'song_kit' }) })],
+  ]) {
+    global.fetch = fetch;
+    let kit = null;
+    try { kit = await SongKit.load('x.mp3'); } catch (e) { /* must not happen */ }
+    check(`load does not throw when ${name}`, !!kit && kit.cue === null && kit.stems === null && kit.lyrics === null && !kit.has('stems'), kit);
+  }
+}
+
+const SHEET = { downbeat: 1, beats: Array.from({ length: 40 }, (_, i) => 0.5 + i * 0.25), sections: [{ t0: 0, t1: 4, kind: 'verse' }, { t0: 4, t1: 9, kind: 'hook' }] };
+async function time() {
+  check('beat number', SongKit.beatAt(SHEET, 0.49) === -1 && SongKit.beatAt(SHEET, 0.5) === 0 && SongKit.beatAt(SHEET, 1.01) === 2, [SongKit.beatAt(SHEET, 1.01)]);
+  const n = SongKit.nextBeat(SHEET, 0.5);
+  check('next beat and place in the bar', n.index === 1 && n.time === 0.75 && n.inBar === 0, n);
+  check('after the last beat', SongKit.nextBeat(SHEET, 99) === null && SongKit.nextBeat(null, 0) === null, 0);
+  check('section at a time', SongKit.sectionAt(SHEET, 4).kind === 'hook' && SongKit.sectionAt(SHEET, 9.5) === null, 0);
+
+  // a clock that runs at 1.5x, then jumps back, then loops
+  let start = performance.now(), from = 0;
+  const clock = {
+    playing: true, rate: 1.5, loop: null,
+    get time() {
+      let t = from + (performance.now() - start) / 1000 * this.rate;
+      const l = this.loop;
+      if (l && t >= l.b) t = l.a + (t - l.a) % (l.b - l.a);
+      return t;
+    },
+  };
+  const seen = [];
+  const stop = SongKit.onBeat(clock, SHEET, b => seen.push({ i: b.index, err: (clock.time - b.time) * 1000, in: b.in }));
+  await sleep(1600);                                   // song time 0 .. 2.4: beats 0 .. 7
+  const worst = Math.max(...seen.map(s => Math.abs(s.err)));
+  console.log(`      beat callback error, worst of ${seen.length}: ${worst.toFixed(1)} ms of song time`);
+  check('every beat once, in order', seen.map(s => s.i).join() === [0, 1, 2, 3, 4, 5, 6, 7].join(), seen.map(s => s.i));
+  check('a beat is called within 20 ms', worst < 20, worst);
+  seen.length = 0; from = 0.45; start = performance.now();
+  await sleep(250);
+  check('a jump back calls the beats again, nothing is burst', seen.map(s => s.i).join() === '0,1', seen.map(s => s.i));
+  seen.length = 0; from = 1.0; start = performance.now(); clock.loop = { a: 1.0, b: 1.5 };
+  await sleep(1000);                                   // 1.5 s of song time in a loop of two beats
+  const order = seen.map(s => s.i).join();
+  check('in a loop the beats go round', /^2,3,2,3,2,3(,2)?$/.test(order), order);
+  seen.length = 0; clock.playing = false;
+  await sleep(200);
+  check('paused: silent', seen.length === 0, seen);
+  stop();
+}
+
+async function speed() {
+  const sr = 24000, n = sr * 6;
+  const tone = Float32Array.from({ length: n }, (_, i) => 0.4 * Math.sin(2 * Math.PI * 220 * i / sr));
+  const ticks = new Float32Array(n);
+  for (let t = sr / 2; t < n - sr / 2; t += sr / 2) for (let i = 0; i < 120; i++) ticks[t + i] = Math.sin(2 * Math.PI * 2000 * i / sr);
+  const [out, a, b] = await SongKit.stretch([tone, ticks, ticks.slice()], 0.7);
+  check('a 70 % speed is 1/0.7 as long', Math.abs(out.length - n / 0.7) <= 1, out.length);
+  let crossings = 0;
+  for (let i = sr; i < sr * 5; i++) if (out[i - 1] < 0 && out[i] >= 0) crossings++;
+  check('the pitch stays (220 Hz)', Math.abs(crossings / 4 - 220) < 3, crossings / 4);
+  check('two stems are cut alike', a.every((x, i) => x === b[i]), 0);
+  let worst = 0, found = 0;
+  for (let k = 1; k <= 10; k++) {
+    const at = k * 0.5 / 0.7 * sr;
+    let i = Math.round(at - sr * 0.1);
+    while (i < at + sr * 0.1 && Math.abs(a[i]) < 0.25) i++;
+    if (i < at + sr * 0.1) { found++; worst = Math.max(worst, Math.abs(i - at) / sr * 1000 * 0.7); }
+  }
+  console.log(`      slowed click against song time, worst: ${worst.toFixed(1)} ms`);
+  check('every click is still where the song clock says (25 ms)', found === 10 && worst < 25, [found, worst]);
+}
+
+(async () => {
+  await ordering(); await nothingThere(); await time(); await speed();
+  console.log(failed ? `${failed} FAILED` : 'all passed');
+  process.exit(failed ? 1 : 0);
+})();

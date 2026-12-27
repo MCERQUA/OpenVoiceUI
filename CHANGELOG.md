@@ -7,6 +7,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Sing-along: with saved stems a "Singer's voice" slider (0 to 100), practice speed 70 to 100 % at the same pitch, tap a
+  line to jump, repeat a line or section, and a gentle beat pulse. Ordering stems or word timing now shows the credits
+  before the click. New shared script `/pages/_shared/song-kit.js` for music pages.
 - Voice: an agent can put the open app to sleep (wake-word mode) and wake it, without a turn that started in the app:
   `[SLEEP]` and `[WAKE]`. An outside command never opens a microphone that was switched off: `[WAKE]` works only out of
   wake-word mode. A heard wake word no longer hangs up a call that began during the camera check. The answer to `[SLEEP]`
