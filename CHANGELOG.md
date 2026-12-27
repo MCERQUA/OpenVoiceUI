@@ -7,6 +7,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Desktop, File Explorer, Grid Creator, Image Splitter and Terminal keep their controls clear of the app's own buttons
+  when shown in the app's canvas; opened on their own they look as before.
+- Audio Clip Creator: closing the canvas now stops a voice sample too, and a sample still being made does not start.
 - Music pages in the app: Sing-along, DJ booth, Beat Game and Dance stage keep every control clear of the app's own
   buttons and reachable on small and lying-down phones (the DJ booth's crossfader bar no longer falls off the screen,
   and its tab panels have room).

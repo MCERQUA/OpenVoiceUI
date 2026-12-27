@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026-12-27-quiet-when-closed -->
+<!-- openvoiceui-version: 2026-12-27-sample-quiet-when-closed -->
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -586,7 +586,15 @@ function selectVoice(v, card) {
 
 // ── Voice preview ──
 const PLAY_STOP = ['<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5l12 7-12 7z"/></svg>', '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1"/></svg>'];
+let _closings = 0;
+// the sample is never in the document, so song-kit's own pausing does not reach it
+if (window.SongKit && SongKit.onAway) SongKit.onAway(() => {
+    _closings++;
+    if (_previewAudio) { _previewAudio.pause(); _previewAudio = null; }
+    document.querySelectorAll('.voice-play.playing').forEach(b => { b.classList.remove('playing'); b.innerHTML = PLAY_STOP[0]; });
+});
 async function previewVoice(provider, voice, btn) {
+    const asked = _closings;
     if (_previewAudio) { _previewAudio.pause(); _previewAudio = null; }
     document.querySelectorAll('.voice-play.playing').forEach(b => { b.classList.remove('playing'); b.innerHTML = PLAY_STOP[0]; });
     btn.classList.add('playing');
@@ -607,6 +615,11 @@ async function previewVoice(provider, voice, btn) {
         const a = new Audio(URL.createObjectURL(blob));
         a.onended = () => { btn.classList.remove('playing'); btn.innerHTML = PLAY_STOP[0]; _previewAudio = null; };
         _previewAudio = a;
+        // closed while the sample was being made: it does not start, not even after the canvas is opened again
+        if (window.SongKit && SongKit.away && (SongKit.away() || asked !== _closings)) {
+            _previewAudio = null; btn.classList.remove('playing'); btn.innerHTML = PLAY_STOP[0];
+            return;
+        }
         await a.play();
     } catch (e) {
         btn.classList.remove('playing');

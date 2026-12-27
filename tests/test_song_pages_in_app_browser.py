@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.request
 
 import pytest
 
@@ -394,3 +395,35 @@ def test_dance_stage_offers_word_timing_for_a_song_with_only_lines(open_app):
       return !!document.getElementById('buy-words');
     }""")
     assert offered
+
+
+# ── a sample that is never put in the document ──────────
+@pytest.mark.parametrize('answer', ['playing', 'late', 'late, opened again'])
+def test_closing_the_canvas_silences_a_voice_sample(open_app, server, answer):
+    app = open_app('desktop')
+    providers = {'providers': [{'provider_id': 'made-up', 'name': 'Made up', 'status': 'active', 'voices': ['robin']}]}
+    app.page.route('**/api/tts/providers', lambda r: r.fulfill(json=providers))
+    asked = []                                      # held back until the test answers it
+    app.page.route('**/api/tts/generate', lambda r: asked.append(r))
+    with urllib.request.urlopen(f'{server}/generated_music/one.wav') as tone:
+        wav = tone.read()
+    frame = app.open('audio-clip-creator', "!!document.querySelector('.voice-play')")
+    frame.evaluate("""() => { window.samples = []; const play = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function () { samples.push(this); return play.call(this); }; }""")
+    app.press('.voice-play')
+    app.page.wait_for_timeout(300)
+    assert len(asked) == 1
+    if answer == 'playing':
+        asked[0].fulfill(body=wav, content_type='audio/wav')
+        frame.wait_for_function('samples.length && !samples[0].paused && samples[0].currentTime > 0.3')
+        app.page.evaluate('CanvasControl.hide()')
+    else:
+        app.page.evaluate('CanvasControl.hide()')
+        app.page.wait_for_timeout(300)
+        if answer != 'late':
+            app.page.evaluate('CanvasControl.show()')
+            app.page.wait_for_timeout(300)
+        asked[0].fulfill(body=wav, content_type='audio/wav')
+    app.page.wait_for_timeout(1000)
+    assert frame.evaluate('samples.every(a => a.paused)'), 'the voice keeps talking'
+    assert not frame.evaluate("!!document.querySelector('.voice-play.playing')"), 'the button still shows Stop'
