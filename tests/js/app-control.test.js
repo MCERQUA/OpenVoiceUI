@@ -47,6 +47,8 @@ function world({ pages = {}, syncAdds = {}, opens = true, song = { ok: true, tit
             expandPanel() { this.panelState = 'full'; },
         },
         syncPages: async () => { w.log.push('sync'); Object.assign(pages, syncAdds); },
+        inCall: () => !!w.call,
+        reload: () => { w.log.push('reload'); },
     };
     return w;
 }
@@ -230,6 +232,57 @@ test('closing the canvas ends a video, and leaves every other page where it is',
         c.hide();
         assert.deepStrictEqual([c.isVisible, c.iframe.src], [false, after]);
     }
+});
+
+test('the window reloads when it is asked alone and nothing is running', async () => {
+    const w = world();
+    const r = await runAppControl('[RELOAD]', w.d);
+    assert.strictEqual(r.ok, true);
+    assert.match(r.note, /reloads now/);
+    assert.deepStrictEqual(w.log, ['reload']);
+});
+
+test('never into a call, a song or a video, and never beside another tag', async () => {
+    const no = async (text, change) => {
+        const w = world();
+        change?.(w);
+        const r = await runAppControl(text, w.d);
+        assert.strictEqual(r.ok, false, text);
+        assert.ok(!w.log.includes('reload'), `reloaded all the same: ${text}`);
+        return r.why;
+    };
+    assert.match(await no('[RELOAD]', (w) => { w.call = true; }), /call/);
+    assert.match(await no('[RELOAD]', (w) => { w.d.music.isPlaying = true; }), /music/);
+    assert.match(await no('[RELOAD]', (w) => { w.src = 'https://www.youtube.com/embed/aaaaaaaaaaa?autoplay=1'; w.d.canvas.isVisible = true; }), /video/);
+    for (const host of ['www.youtube-nocookie.com', 'youtube.com']) {
+        assert.match(await no('[RELOAD]', (w) => { w.src = `https://${host}/embed/aaaaaaaaaaa`; w.d.canvas.isVisible = true; }), /video/);
+    }
+    assert.match(await no('[MUSIC_STOP][RELOAD]'), /alone/);
+    assert.match(await no('[RELOAD:now]'), /alone/);
+    assert.match(await no('[RELOAD][RELOAD]'), /alone/);
+    const w = world();                                    // a video that was closed again does not hold it up
+    w.src = 'https://www.youtube.com/embed/aaaaaaaaaaa';
+    assert.strictEqual((await runAppControl('[RELOAD]', w.d)).ok, true);
+});
+
+test('app.js sends the answer first and reloads after it, only when it was asked', () => {
+    const handler = slice('async _handleAppControl(data) {');
+    const ack = handler.indexOf('_pushChannel?.ack(data.id, result)');
+    const go = handler.indexOf('if (reload) setTimeout(() => window.location.reload()');
+    assert.ok(ack > 0 && go > ack);
+    assert.strictEqual(handler.split('location.reload').length, 2);
+    const line = handler.split('\n').find((l) => l.trim().startsWith('inCall: '));
+    const busy = (ModeManager, PTTButton) => new Function('window', `return ({ ${line} }).inCall()`)({ ModeManager, PTTButton });
+    const mm = (over, call = false) => ({ inCall: () => call, clawdbotMode: { stt: { isListening: false }, _startingSession: false, ...over } });
+    assert.strictEqual(busy(undefined), false);
+    assert.strictEqual(busy({ inCall: () => false }, { _holding: false, _standalone: null }), false);
+    assert.strictEqual(busy({ inCall: () => false }, { _holding: true, _standalone: null }), true);     // somebody holds the talk button
+    assert.strictEqual(busy({ inCall: () => false }, { _holding: false, _standalone: {} }), true);      // and its last words are still on their way
+    assert.strictEqual(busy({ inCall: () => false }), false);                     // no voice mode built yet
+    assert.strictEqual(busy(mm({})), false);
+    assert.strictEqual(busy(mm({}, true)), true);
+    assert.strictEqual(busy(mm({ stt: { isListening: true } })), true);           // listen mode is no call, a reload would end it
+    assert.strictEqual(busy(mm({ _startingSession: true })), true);
 });
 
 test('app.js hands the frame to appControl once, never a stale one, and answers', () => {

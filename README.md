@@ -65,7 +65,7 @@ Self-hosted and MIT licensed: your hardware, your keys, your data.
 
 **Agent**
 - Profiles: switch persona, voice, gateway and LLM settings per agent.
-- Animated faces: the "AI Eyes" and halo-smoke orb faces, a custom-face editor, and face plugins.
+- Animated faces: JamBot as simple eyes, as a head and as a full 3D figure, the halo-smoke orb, a custom-face editor, and face plugins.
 - Sub-agent visibility, and the agent's workspace files (identity, instructions, memory) are
   browsable and editable from the dashboard.
 - Credential vault with one-click OAuth connectors (Supabase, GitHub, Netlify).

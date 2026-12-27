@@ -11,7 +11,7 @@
  */
 import { Vector3, Quaternion, Matrix4 } from './three-lite.min.js?v=2';
 import { outline, dome, TUBE } from './crt.js?v=3';
-import { HANDS } from './hands.js?v=8';
+import { HANDS } from './hands.js?v=9';
 
 const DEG = Math.PI / 180, X = new Vector3(1, 0, 0), ONE = new Vector3(1, 1, 1), SIDES = ['Left', 'Right'], FINGERS = ['Index', 'Middle', 'Ring', 'Pinky'];
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);

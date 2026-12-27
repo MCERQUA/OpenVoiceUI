@@ -1,7 +1,7 @@
 /**
  * MusicDance — live music-reactive choreography & sing-along lyric-sync for the 3D JamBot character.
  *
- * Loaded only when the "AI Eyes Character" face is active (imported by src/face/mascot/engine.js).
+ * Loaded only when the "JamBot" face is active (imported by src/face/mascot/engine.js).
  * Reads:
  *   - window.__musicTelemetry (populated each frame by VisualizerModule in app.js when music plays)
  *   - window.musicPlayer (fallback track metadata + audio clock)
@@ -20,8 +20,8 @@
  */
 
 import { SongContext } from './song-context.js?v=2';
-import { Choreo, feelOf } from './choreo.js?v=9';
-import { Performer } from './perform.js?v=12';
+import { Choreo, feelOf } from './choreo.js?v=10';
+import { Performer } from './perform.js?v=13';
 import { CLIPS, dancesFor, tempoOf } from './dances.js?v=2';
 
 
@@ -336,6 +336,17 @@ export class MusicDance {
     return false;
   }
 
+  /** [DANCE_STOP]: no dancing to the music until the next song (another track, or the music stopped and started again) */
+  hold() { this.held = {}; }
+  release() { this.held = null; }
+  _stillHeld(tel) {
+    if (!this.held) return false;
+    const track = tel && tel.active ? tel.track || '' : null;
+    if (track === null || (this.held.track !== undefined && track !== this.held.track)) this.held = null;
+    else this.held.track = track;
+    return !!this.held;
+  }
+
   /** Fetch cached sing-along timings (zero paid Suno calls). */
   _loadLyrics(filename, meta) {
     const key = String(filename || (meta && meta.title) || '');
@@ -453,7 +464,8 @@ export class MusicDance {
   step(dt, voiceBusy, rig) {
     this.time += dt;
     const tel = this._readTelemetry();
-    const wantActive = !!(tel && tel.active && !voiceBusy);
+    const held = this._stillHeld(tel);
+    const wantActive = !!(tel && tel.active && !voiceBusy && !held);
     this.active = wantActive;
 
     // Smooth blend weight in/out so transitions to/from speech or stop are never jerky

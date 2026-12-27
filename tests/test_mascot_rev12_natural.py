@@ -106,7 +106,7 @@ import {{ Governor }} from 'file://{MASCOT}/governor.js';
 const src = fs.readFileSync('{MASCOT}/engine.js', 'utf8'), a = src.indexOf('  const governor = new Governor();'), b = src.indexOf('\\n', src.indexOf('  const onVis = ')); assert.ok(a > 0 && b > a);
 const make = new Function('Governor', 'env', `let raf = null, stopped = false, pollT = null, last = 0, dpr = 2, dprDropped = false, FW = 1, FH = 1, OBS = [], chromeKey = '', crect, appState = 'idle'; const FRAME_MS = 32, reduced = false, t0 = 0;
  const {{ document, requestAnimationFrame, setTimeout, performance }} = env, st = {{ tier: 0, frames: 0, dpr: 2 }}, rig = {{ setSize() {{}}, dropShadows() {{}}, update() {{}}, render() {{}} }}, dance = {{ step(dt) {{ st.jump = Math.max(st.jump || 0, dt); }} }}, canvas = {{}};
- const behave = () => {{}}, act = () => {{}}, paintFace = () => false, layout = () => {{}}, freeRect = () => ({{ key: '' }});
+ const behave = () => {{}}, act = () => {{}}, paintFace = () => false, asked = null, holdDance = () => {{}}, layout = () => {{}}, freeRect = () => ({{ key: '' }});
  ${{src.slice(a, b)}}
  return {{ onVis, st, start() {{ raf = requestAnimationFrame(frame); }} }};`);
 for (const mode of ['tab', 'page', 'slow']) {{
@@ -120,6 +120,7 @@ for (const mode of ['tab', 'page', 'slow']) {{
     play(3000, mode === 'slow' ? 80 : 34);
   }}
   assert.ok(h.st.frames > 200 || mode === 'slow', mode + ': he keeps moving');
+  if (mode === 'page') {{ const at = h.st.frames; cls.add('canvas-active'); play(5000); assert.ok(h.st.frames - at < 3, 'under a page nothing is drawn'); cls.add('character-over'); play(5000); assert.ok(h.st.frames - at > 100, 'in front of a video he keeps moving'); cls.clear(); }}
   if (mode === 'slow') assert.ok(h.st.tier >= 1, 'control: a slow device is noticed'); else assert.equal(h.st.tier, 0, mode + ': quality kept'); assert.ok(h.st.jump < 1, mode + ': the time away is not played back in one frame: ' + h.st.jump);
 }}
 console.log('PAUSES OK');

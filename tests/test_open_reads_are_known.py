@@ -90,6 +90,9 @@ OWN_GATE = {
     '/api/canvas/manifest/category': ('/api/canvas/manifest/category', 'sign-in or agent key'),
     '/api/canvas/manifest/page/<page_id>': ('/api/canvas/manifest/page/x', 'sign-in or agent key'),
     '/api/canvas/mtime/<path:filename>': ('/api/canvas/mtime/x.html', 'sign-in or agent key'),
+    '/api/canvas/pages/<page_id>/pending': ('/api/canvas/pages/x/pending', 'sign-in of a person (agent key 403)'),
+    '/api/canvas/pages/<page_id>/pending/preview': ('/api/canvas/pages/x/pending/preview', 'sign-in of a person (agent key 403)'),
+    '/api/canvas/pages/<page_id>/review-history': ('/api/canvas/pages/x/review-history', 'sign-in of a person (agent key 403)'),
     '/api/canvas/storage-findings': ('/api/canvas/storage-findings', 'sign-in or agent key'),
     '/api/canvas/styles': ('/api/canvas/styles', 'sign-in or agent key'),
     '/api/canvas/styles/<style_id>': ('/api/canvas/styles/x', 'sign-in or agent key'),
@@ -193,6 +196,7 @@ def app_answers(tmp_path_factory):
     env = {k: v for k, v in os.environ.items()
            if k not in ('OVU_EXT_DIR', 'OVU_CLIENTS_ROOT', 'PLATFORM_CONFIG_DIR', 'ALLOWED_USER_IDS')}
     env.update(CLERK_PUBLISHABLE_KEY='pk_test_ZHVtbXkuY2xlcmsuYWNjb3VudHMuZGV2JA', CANVAS_REQUIRE_AUTH='true',
+               CANVAS_AGENT_REVIEW_ENABLED='true',
                UPLOADS_AUTH_MODE='enforce', AGENT_API_KEY='agent-key-open-reads', PYTHONDONTWRITEBYTECODE='1',
                JAMBOT_TENANT='probe')    # as on a hosted install; the form and review stores ask for it
     spec = {'own_gate': {name: path for name, (path, _) in OWN_GATE.items()}, 'bodies': BODIES,

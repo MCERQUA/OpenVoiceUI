@@ -48,6 +48,7 @@ from services.canvas_versioning import (
 
 from services.paths import APP_ROOT as _APP_ROOT, CANVAS_MANIFEST_PATH, CANVAS_PAGES_DIR, WORKSPACE_DIR, CODE_WORKSPACE_DIR
 from services.safe_open import Anchored  # noqa: E402
+from services import canvas_review as _canvas_review  # noqa: E402
 # Module-level (not a local import in the route) so the CRT route classifier follows the calls and
 # sees the route's real file I/O (tests/test_biz_crt_matrix.py follows module globals only).
 import services.canvas_storage_findings as _storage_findings  # noqa: E402
@@ -1271,6 +1272,35 @@ def _asset_grant_ok(token) -> bool:
         return False
 
 
+_UPLOADS_MEDIA_RECOVER_JS = None
+
+
+def _uploads_media_recover_script() -> bytes:
+    """The inline <script> that brings an owner's /uploads/ media back after their session went stale (SEC-062).
+
+    The owner-media cookie (ovu_upload_assets) lapses after its TTL and stops verifying when the instance's signing
+    key changes (a recreated container), and a top-level canvas page never refreshes the ~60 s __session token. The
+    server then answers the media 401, correctly, and nothing on the page used to notice. The script (one source,
+    src/core/uploadsMediaRecover.js, also used by the shell) probes a failed /uploads/ URL, and only on a 401 asks
+    POST /api/uploads/grant for a fresh grant with a fresh Clerk token, then reloads the element once; a top-level
+    page whose grant is refused goes through the sign-in shell once. Auth is unchanged: the server still mints only
+    for a session that verifies. Read once; b"" (no injection, page still served) while the file is unreadable."""
+    global _UPLOADS_MEDIA_RECOVER_JS
+    if _UPLOADS_MEDIA_RECOVER_JS is None:
+        try:
+            from services.paths import APP_ROOT
+            src = (APP_ROOT / 'src' / 'core' / 'uploadsMediaRecover.js').read_bytes()
+            if b'</script' in src.lower():
+                raise ValueError('script body would close its own <script> tag')
+            _UPLOADS_MEDIA_RECOVER_JS = (b'<script id="canvas-media-recover">' + src
+                                         + b'\n;globalThis.ovuInstallUploadsMediaRecover'
+                                           b'&&globalThis.ovuInstallUploadsMediaRecover(window);</script>')
+        except Exception as exc:                        # noqa: BLE001 -- never fail a page serve over it
+            logger.warning('[canvas] uploads media recovery script unavailable: %s', exc)
+            return b''
+    return _UPLOADS_MEDIA_RECOVER_JS
+
+
 def canvas_asset_rate_exempt() -> bool:
     """True when this request is a canvas-page ASSET GET the viewer is already allowed to load.
 
@@ -1375,6 +1405,56 @@ def _page_history_denied(page_id: str):
     return denied
 
 
+# Shown in the app's page frame when a page is not there. The two buttons talk to the app around it, so somebody who
+# opened the link outside the app does not get them.
+_PAGE_MISSING = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Page not found</title>
+<style>
+body{margin:0;min-height:100vh;box-sizing:border-box;padding:24px;display:flex;align-items:center;justify-content:center;
+background:#0d0f1a;color:#e5e7eb;font:17px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:420px;width:100%}
+h1{margin:0 0 12px;font-size:24px;line-height:1.25}
+p{margin:0 0 24px;overflow-wrap:anywhere}
+div{display:flex;flex-wrap:wrap;gap:12px}
+div[hidden]{display:none}
+button{flex:1 1 170px;min-height:48px;padding:8px 18px;border:1px solid #6b7280;border-radius:10px;background:none;color:inherit;font:inherit;cursor:pointer}
+button.first{background:#0a6ed1;border-color:#0a6ed1;color:#fff;font-weight:600}
+button:focus-visible{outline:2px solid #4aa3ff;outline-offset:2px}
+</style></head><body><main>
+<h1>Page not found</h1>
+<p>There is no page called &ldquo;<span id="name">%s</span>&rdquo;. It may have a new name, or it was removed.</p>
+<div id="ways" hidden><button type="button" class="first" id="all">All pages</button><button type="button" id="ask">Ask the assistant</button></div>
+</main><script>
+(function () {
+  var inApp = false;
+  try { inApp = window.parent !== window && window.parent.location.origin === location.origin; } catch (e) { /* another site */ }
+  if (!inApp) return;
+  function tell(what) { what.type = 'canvas-action'; window.parent.postMessage(what, location.origin); }
+  document.getElementById('all').onclick = function () { tell({ action: 'menu' }); };
+  document.getElementById('ask').onclick = function () {
+    var name = document.getElementById('name').textContent;
+    tell({ action: 'speak', userInitiated: true, text: 'I wanted to open the page "' + name + '", but it is not there. Can you find it for me?' });
+    tell({ action: 'close' });
+  };
+  document.getElementById('ways').hidden = false;
+}());
+</script></body></html>"""
+
+
+def _page_missing(path: str):
+    """404 for something under /pages/. A page says which one is missing and offers two ways on; other files stay plain."""
+    name = Path(path).name
+    if Path(name).suffix.lower() not in ('', '.html', '.htm'):
+        return 'Page not found', 404
+    words = re.sub(r'[-_\s]+', ' ', re.sub(r'\.html?$', '', name, flags=re.I)).strip()[:80] or 'this one'
+    resp = Response(_PAGE_MISSING.replace('%s', html_module.escape(words), 1), status=404, mimetype='text/html')
+    resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'       # the page can be there a minute later
+    resp.headers['CDN-Cache-Control'] = 'no-store'
+    resp.headers['Cloudflare-CDN-Cache-Control'] = 'no-store'
+    return resp
+
+
 @canvas_bp.route('/pages/<path:path>')
 def canvas_pages_proxy(path):
     """Serve files from Canvas pages directory.
@@ -1397,6 +1477,9 @@ def canvas_pages_proxy(path):
         # A file the agent dropped under a platform staff page's name is never served as a canvas page
         # (review M4): the real one lives on the staff origin only.
         return jsonify({'error': 'Not found', 'code': 'platform_page_reserved'}), 404
+    _parts_check = [p for p in path.replace('\\', '/').split('/') if p]
+    if any(p in ('.pending', '.review-history') for p in _parts_check):
+        return jsonify({'error': 'Not found'}), 404
     from services import extensions as _extensions
     _ext_redirect = _extensions.match_legacy_redirect('/pages/' + path, request.args)
     if _ext_redirect is not None:
@@ -1473,13 +1556,13 @@ def canvas_pages_proxy(path):
             try:
                 _page = Anchored(CANVAS_PAGES_DIR, path)
             except UnsafePath:
-                return 'Page not found', 404
+                return _page_missing(path)
             if path.endswith('.html'):
                 try:
                     content = _page.read_bytes(max_bytes=32 * 1024 * 1024)
                     _page_st = _page.lstat()
                 except (OSError, UnsafePath):
-                    return 'Page not found', 404
+                    return _page_missing(path)
                 # Tailwind CDN is allowed through — CSP controls script loading.
                 import re as _re
                 content_str = content.decode('utf-8', errors='replace')
@@ -1561,7 +1644,11 @@ def canvas_pages_proxy(path):
                 if _grant and b'/api/upload/chunk' in content:
                     _grant_js = (b'<script id="canvas-upload-grant">window._canvasUploadGrant="'
                                  + _grant.encode('ascii') + b'";</script>')
-                _inject = _base_css + _error_bridge + _grant_js
+                # Owner-media recovery (SEC-062): only for a viewer this serve verified, the same viewer the
+                # /uploads/ grant cookie below is minted for. Never on an anonymous or public serve, so a public
+                # page's visitor is never sent to sign-in. See src/core/uploadsMediaRecover.js.
+                _recover_js = _uploads_media_recover_script() if _viewer_id else b''
+                _inject = _base_css + _error_bridge + _grant_js + _recover_js
                 if b'</head>' in content:
                     content = content.replace(b'</head>', _inject + b'</head>', 1)
                 else:
@@ -1576,6 +1663,28 @@ def canvas_pages_proxy(path):
                     _body_inject += shell_injection(path, content)
                 except Exception:
                     logger.warning('[canvas] biz shell injection unavailable', exc_info=True)
+                # Agent-change review bar (off by default via CANVAS_AGENT_REVIEW_ENABLED).
+                # Shown only inside this page's own bar, never on OS pages and never to outsiders/agents.
+                if path not in _OS_PAGES:
+                    try:
+                        if _canvas_review.is_enabled():
+                            _viewer_is_human = False
+                            if not _agent_key_presented():
+                                if CANVAS_REQUIRE_AUTH:
+                                    if _viewer_id:
+                                        _viewer_is_human = True
+                                    else:
+                                        from services.auth import get_token_from_request, verify_clerk_token
+                                        _tok = get_token_from_request()
+                                        _viewer_is_human = bool(_tok and verify_clerk_token(_tok))
+                                else:
+                                    _viewer_is_human = True
+                            if _viewer_is_human:
+                                _body_inject += _canvas_review.review_bar_injection(
+                                    CANVAS_PAGES_DIR, path, viewer_is_human=True,
+                                )
+                    except Exception:
+                        logger.warning('[canvas] review bar injection unavailable', exc_info=True)
                 if b'</body>' in content:
                     content = content.replace(b'</body>', _body_inject + b'</body>', 1)
                 else:
@@ -1655,7 +1764,7 @@ def canvas_pages_proxy(path):
                 # audio/video streaming playback; only the cache headers change.
                 resp = _page.send(conditional=True)
                 if resp is None:
-                    return 'Page not found', 404
+                    return _page_missing(path)
                 resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
                 resp.headers['Pragma'] = 'no-cache'
                 resp.headers['Expires'] = '0'
@@ -1663,7 +1772,7 @@ def canvas_pages_proxy(path):
                 resp.headers['Cloudflare-CDN-Cache-Control'] = 'no-store'
                 resp.headers['Accept-Ranges'] = 'bytes'
                 return resp
-        return 'Page not found', 404
+        return _page_missing(path)
     except Exception as exc:
         logger.error(f'Canvas pages proxy error: {exc}')
         return 'Internal server error', 500
@@ -2366,20 +2475,37 @@ def handle_page_metadata(page_id):
             except Exception as exc:
                 logger.warning(f'Failed to refresh all_pages: {exc}')
 
-            # Archive the file (rename to .bak)
-            if filename:
-                filepath = CANVAS_PAGES_DIR / filename
+            # Archive the file (rename to .bak) and clear any waiting agent version under the page lock
+            try:
+                _trash_lk = _canvas_review.page_lock(page_id)
+            except ValueError:
+                _trash_lk = None
+            if _trash_lk is not None:
+                _trash_lk.acquire()
+            try:
+                if filename:
+                    filepath = CANVAS_PAGES_DIR / filename
+                    try:
+                        if filepath.exists():
+                            bak_path = filepath.with_suffix('.bak')
+                            counter = 1
+                            while bak_path.exists():
+                                bak_path = filepath.with_name(f'{filepath.stem}.bak.{counter}')
+                                counter += 1
+                            Anchored(CANVAS_PAGES_DIR, filepath).rename(bak_path.name)  # no-follow
+                            logger.info(f'Archived canvas page: {filename} -> {bak_path.name}')
+                    except Exception as exc:
+                        logger.warning(f'Failed to archive file {filename}: {exc}')
+
+                # Archive any waiting agent version for this page so a stale Keep cannot resurrect it.
                 try:
-                    if filepath.exists():
-                        bak_path = filepath.with_suffix('.bak')
-                        counter = 1
-                        while bak_path.exists():
-                            bak_path = filepath.with_name(f'{filepath.stem}.bak.{counter}')
-                            counter += 1
-                        Anchored(CANVAS_PAGES_DIR, filepath).rename(bak_path.name)  # no-follow
-                        logger.info(f'Archived canvas page: {filename} -> {bak_path.name}')
+                    _who, _atype = _review_actor_identity()
+                    _canvas_review.clear_pending_on_trash(CANVAS_PAGES_DIR, page_id, who=_who, actor_type=_atype)
                 except Exception as exc:
-                    logger.warning(f'Failed to archive file {filename}: {exc}')
+                    logger.warning('[canvas-review] trash clear failed for %s: %s', page_id, exc)
+            finally:
+                if _trash_lk is not None:
+                    _trash_lk.release()
 
             if not save_canvas_manifest(manifest):
                 return jsonify({'status': 'error', 'error': 'manifest write failed — see server log'}), 500
@@ -2634,10 +2760,81 @@ def create_canvas_page():
 
         CANVAS_PAGES_DIR.mkdir(parents=True, exist_ok=True)
         filepath = CANVAS_PAGES_DIR / filename
-        _is_new_page = not filepath.exists()
 
-        _write_page_replacing(filepath, html_content)
-        logger.info(f'Canvas page saved: {filename} ({len(html_content)} bytes)')
+        _review_on = _canvas_review.is_enabled()
+
+        # Optional initiator marker — parsed ONLY when CANVAS_AGENT_REVIEW_ENABLED is on
+        # so flag-off responses stay 100% identical to before.
+        _initiated_by = 'user'
+        if _review_on:
+            if 'initiated_by' in data and data['initiated_by'] is not None:
+                _raw_init = str(data['initiated_by']).strip().lower()
+                if _raw_init not in ('agent', 'user'):
+                    return jsonify({'error': 'initiated_by must be "agent" or "user"', 'code': 'invalid_initiated_by'}), 400
+                _initiated_by = _raw_init
+            elif 'agent_initiated' in data and data['agent_initiated'] is not None:
+                if not isinstance(data['agent_initiated'], bool):
+                    return jsonify({'error': 'agent_initiated must be a boolean', 'code': 'invalid_initiated_by'}), 400
+                _initiated_by = 'agent' if data['agent_initiated'] else 'user'
+
+        _undo_rec = None
+        if _review_on:
+            with _canvas_review.page_lock(filename):
+                _is_new_page = not filepath.exists()
+                if _initiated_by == 'agent' and not _is_new_page:
+                    _who, _atype = _review_actor_identity()
+                    _rec = _canvas_review.stage_agent_change(
+                        CANVAS_PAGES_DIR, filename, html_content, title, staged_by=_who or 'agent',
+                    )
+                    try:
+                        from services.canvas_styles import lint_page_html
+                        _warnings = list(lint_page_html(html_content))
+                    except Exception:
+                        _warnings = []
+                    try:
+                        _warnings.extend(lint_company_storage(html_content, filename=filename, is_new_page=_is_new_page))
+                    except Exception:
+                        pass
+                    _resp = {
+                        'status': 'pending_review',
+                        'filename': filename,
+                        'page_id': Path(filename).stem,
+                        'url': f'/pages/{filename}',
+                        'title': title,
+                        'fingerprint': _rec['fingerprint'],
+                        'base_fingerprint': _rec['base_fingerprint'],
+                        'is_new_page': _rec['is_new_page'],
+                    }
+                    if _warnings:
+                        _resp['warnings'] = _warnings
+                        _resp['action_required'] = 'Fix the warnings and re-save this page.'
+                    return jsonify(_resp), 202
+
+                _prev_bytes = None
+                try:
+                    _prev_bytes = Anchored(CANVAS_PAGES_DIR, filename).read_bytes()
+                except (FileNotFoundError, UnsafePath, OSError):
+                    _prev_bytes = None
+
+                _write_page_replacing(filepath, html_content)
+                logger.info(f'Canvas page saved: {filename} ({len(html_content)} bytes)')
+
+                _who, _atype = _review_actor_identity()
+                _hist_action = 'created_new' if _is_new_page else 'applied_asked'
+                _undo_rec = _canvas_review.record_asked_change(
+                    CANVAS_PAGES_DIR,
+                    filename,
+                    _prev_bytes,
+                    html_content.encode('utf-8') if isinstance(html_content, str) else bytes(html_content),
+                    title,
+                    who=_who,
+                    actor_type=_atype,
+                    action=_hist_action,
+                )
+        else:
+            _is_new_page = not filepath.exists()
+            _write_page_replacing(filepath, html_content)
+            logger.info(f'Canvas page saved: {filename} ({len(html_content)} bytes)')
 
         page_meta = add_page_to_manifest(filename, title, content=html_content[:500])
         _notify_brain('canvas_page_created', filename=filename, title=title)
@@ -2662,6 +2859,9 @@ def create_canvas_page():
             'title': title,
             'category': page_meta.get('category', 'uncategorized'),
         }
+        if _undo_rec is not None:
+            _resp['fingerprint'] = _undo_rec['after_fingerprint']
+            _resp['undo_available'] = bool(_undo_rec['active'])
         if _warnings:
             _resp['warnings'] = _warnings
             _resp['action_required'] = 'Fix the warnings and re-save this page.'
@@ -2669,6 +2869,205 @@ def create_canvas_page():
     except Exception as exc:
         logger.error(f'Canvas page create error: {exc}')
         return jsonify({'error': 'Canvas page creation failed'}), 500
+
+
+def _review_actor_identity() -> tuple[str, str]:
+    """Return (who, actor_type) for review history recording."""
+    if _agent_key_presented():
+        return 'agent', 'agent'
+    try:
+        from services.auth import get_token_from_request, verify_clerk_token
+        tok = get_token_from_request()
+        uid = verify_clerk_token(tok) if tok else None
+        if uid:
+            return str(uid), 'human'
+    except Exception:
+        pass
+    if not CANVAS_REQUIRE_AUTH:
+        return 'local:owner', 'human'
+    return 'anonymous', 'anonymous'
+
+
+def _require_review_human(page_id: str, action: str, fingerprint: str = '', reason: str = ''):
+    """Gate for Keep / Throw away / Undo / Pending preview / Review history.
+
+    - Feature flag off -> 404.
+    - Agent key -> ALWAYS 403 + refusal logged (an agent can never press Keep for itself).
+    - CANVAS_REQUIRE_AUTH on -> requires verified Clerk human session (even for public/locked pages);
+      missing/invalid token -> 401 + refusal logged.
+    - CANVAS_REQUIRE_AUTH off -> allows non-agent caller as 'local:owner'.
+    """
+    if not _canvas_review.is_enabled():
+        return None, (jsonify({'error': 'Canvas agent review is not enabled', 'code': 'review_disabled'}), 404)
+    if _agent_key_presented():
+        _canvas_review.record_refusal(
+            CANVAS_PAGES_DIR,
+            page_id=page_id,
+            action=action,
+            who='agent',
+            actor_type='agent',
+            fingerprint=fingerprint,
+            reason=reason,
+            detail='agent_key_not_allowed',
+        )
+        return None, (jsonify({
+            'error': 'An agent cannot approve, discard, or undo page changes',
+            'code': 'agent_forbidden',
+        }), 403)
+    from services.auth import get_token_from_request, verify_clerk_token
+    tok = get_token_from_request()
+    uid = verify_clerk_token(tok) if tok else None
+    if CANVAS_REQUIRE_AUTH:
+        if not uid:
+            _canvas_review.record_refusal(
+                CANVAS_PAGES_DIR,
+                page_id=page_id,
+                action=action,
+                who='anonymous',
+                actor_type='anonymous',
+                fingerprint=fingerprint,
+                reason=reason,
+                detail='auth_required',
+            )
+            return None, (jsonify({'error': 'Sign in required', 'code': 'auth_required'}), 401)
+        return str(uid), None
+    return str(uid or 'local:owner'), None
+
+
+@canvas_bp.route('/api/canvas/pages/<page_id>/pending', methods=['GET'])
+def get_canvas_page_pending(page_id):
+    """Return active waiting version metadata for a signed-in person (never visible to outsiders)."""
+    _who, denied = _require_review_human(page_id, 'view_pending')
+    if denied is not None:
+        return denied
+    try:
+        pending = _canvas_review.get_pending(CANVAS_PAGES_DIR, page_id)
+        undo = _canvas_review.get_undo_state(CANVAS_PAGES_DIR, page_id)
+    except ValueError as exc:
+        return jsonify({'error': str(exc), 'code': 'invalid_page_id'}), 400
+    return jsonify({'page_id': _canvas_review.normalize_page_id(page_id), 'pending': pending, 'undo': undo})
+
+
+@canvas_bp.route('/api/canvas/pages/<page_id>/pending/preview', methods=['GET'])
+def preview_canvas_page_pending(page_id):
+    """Serve the waiting version HTML to a signed-in person only (never visible to outsiders)."""
+    _who, denied = _require_review_human(page_id, 'preview_pending')
+    if denied is not None:
+        return denied
+    try:
+        html_bytes = _canvas_review.get_pending_html(CANVAS_PAGES_DIR, page_id)
+    except ValueError as exc:
+        return jsonify({'error': str(exc), 'code': 'invalid_page_id'}), 400
+    if html_bytes is None:
+        return jsonify({'error': 'No waiting version for this page', 'code': 'no_pending_version'}), 404
+    resp = Response(html_bytes, mimetype='text/html')
+    resp.headers['Cache-Control'] = 'private, no-cache, no-store, must-revalidate, max-age=0'
+    resp.headers['Content-Security-Policy'] = 'sandbox'
+    resp.headers['X-Content-Type-Options'] = 'nosniff'
+    return resp
+
+
+@canvas_bp.route('/api/canvas/pages/<page_id>/pending/keep', methods=['POST'])
+def keep_canvas_page_pending(page_id):
+    """Promote the waiting version to live (human only; agent key refused and logged)."""
+    data = request.get_json(silent=True) or {}
+    fp = str(data.get('fingerprint') or '')
+    reason = str(data.get('reason') or '')
+    force = bool(data.get('force', False))
+    who, denied = _require_review_human(page_id, 'keep', fingerprint=fp, reason=reason)
+    if denied is not None:
+        return denied
+    try:
+        body, status = _canvas_review.keep_pending(
+            CANVAS_PAGES_DIR,
+            page_id,
+            fingerprint=fp,
+            who=who,
+            reason=reason,
+            force=force,
+            write_live_fn=_write_page_replacing,
+        )
+    except ValueError as exc:
+        return jsonify({'error': str(exc), 'code': 'invalid_page_id'}), 400
+    if status == 200:
+        try:
+            add_page_to_manifest(body['filename'], body.get('title') or body['page_id'])
+        except Exception as exc:
+            logger.warning('[canvas-review] manifest update after keep failed: %s', exc)
+    return jsonify(body), status
+
+
+@canvas_bp.route('/api/canvas/pages/<page_id>/pending/discard', methods=['POST'])
+def discard_canvas_page_pending(page_id):
+    """Set aside the waiting version without deleting it (human only; agent key refused and logged)."""
+    data = request.get_json(silent=True) or {}
+    fp = str(data.get('fingerprint') or '')
+    reason = str(data.get('reason') or '')
+    who, denied = _require_review_human(page_id, 'discard', fingerprint=fp, reason=reason)
+    if denied is not None:
+        return denied
+    try:
+        body, status = _canvas_review.discard_pending(
+            CANVAS_PAGES_DIR,
+            page_id,
+            fingerprint=fp,
+            who=who,
+            reason=reason,
+        )
+    except ValueError as exc:
+        return jsonify({'error': str(exc), 'code': 'invalid_page_id'}), 400
+    return jsonify(body), status
+
+
+@canvas_bp.route('/api/canvas/pages/<page_id>/undo', methods=['POST'])
+def undo_canvas_page_change(page_id):
+    """One-step Undo for the most recent asked-for (or kept) change (human only)."""
+    data = request.get_json(silent=True) or {}
+    fp = str(data.get('fingerprint') or '') or None
+    reason = str(data.get('reason') or '')
+    who, denied = _require_review_human(page_id, 'undo', fingerprint=fp or '', reason=reason)
+    if denied is not None:
+        return denied
+    try:
+        body, status = _canvas_review.undo_last_change(
+            CANVAS_PAGES_DIR,
+            page_id,
+            who=who,
+            fingerprint=fp,
+            reason=reason,
+            write_live_fn=_write_page_replacing,
+        )
+    except ValueError as exc:
+        return jsonify({'error': str(exc), 'code': 'invalid_page_id'}), 400
+    if status == 200:
+        try:
+            with _manifest_lock:
+                manifest = load_canvas_manifest()
+                pid = body['page_id']
+                if pid in manifest.get('pages', {}):
+                    manifest['pages'][pid]['modified'] = datetime.now().isoformat()
+                    save_canvas_manifest(manifest)
+        except Exception as exc:
+            logger.warning('[canvas-review] manifest update after undo failed: %s', exc)
+    return jsonify(body), status
+
+
+@canvas_bp.route('/api/canvas/pages/<page_id>/review-history', methods=['GET'])
+def get_canvas_page_review_history(page_id):
+    """Return server-side review history (actions + refusals) for a signed-in person."""
+    _who, denied = _require_review_human(page_id, 'view_history')
+    if denied is not None:
+        return denied
+    try:
+        pid = _canvas_review.normalize_page_id(page_id)
+        limit = int(request.args.get('limit', 100))
+        events = _canvas_review.list_history(CANVAS_PAGES_DIR, page_id=pid, limit=limit)
+    except ValueError as exc:
+        return jsonify({'error': str(exc), 'code': 'invalid_page_id'}), 400
+    resp_body = {'page_id': pid, 'events': events, 'count': len(events)}
+    if _canvas_review._has_history_archives(CANVAS_PAGES_DIR):
+        resp_body['note'] = 'Older entries are in the archive files.'
+    return jsonify(resp_body)
 
 
 # ---------------------------------------------------------------------------

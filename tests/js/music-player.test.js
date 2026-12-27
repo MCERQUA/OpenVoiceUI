@@ -98,6 +98,7 @@ function player(songs = { generated: ['alpha', 'beta'] }) {
         UIModule: { showError: (m) => world.shown.push(m) },
         TranscriptPanel: { addMessage: (role, m) => world.told.push(m) },
         ActionConsole: { addEntry() {} },
+        runCharacterTags() {},
         SunoModule: { jobs: { jobs: world.jobs } },
     });
     const p = vm.runInContext(`${MODULE}\nMusicModule`, ctx);

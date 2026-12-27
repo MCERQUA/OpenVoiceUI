@@ -295,28 +295,40 @@ def list_versions(page_id: str) -> list[dict]:
 
 def restore_version(page_id: str, timestamp: int) -> bool:
     """Restore a specific version, saving the current as a new version first."""
-    version_file = _versions_dir() / f'{page_id}.{timestamp}.html'
-    current_file = CANVAS_PAGES_DIR / f'{page_id}.html'
+    try:
+        from services.canvas_review import page_lock
+        lk = page_lock(page_id)
+    except Exception:
+        lk = None
 
-    if not version_file.exists():
-        logger.error(f'Version not found: {version_file}')
-        return False
+    if lk is not None:
+        lk.acquire()
+    try:
+        version_file = _versions_dir() / f'{page_id}.{timestamp}.html'
+        current_file = CANVAS_PAGES_DIR / f'{page_id}.html'
 
-    # Save current as a version before restoring
-    if current_file.exists():
-        current_content = Anchored(CANVAS_PAGES_DIR, current_file).read_bytes()
-        _save_version(current_file.name, current_content)
+        if not version_file.exists():
+            logger.error(f'Version not found: {version_file}')
+            return False
 
-    # Restore the old version
-    restored_content = Anchored(CANVAS_PAGES_DIR, version_file).read_bytes()
-    Anchored(CANVAS_PAGES_DIR, current_file).write_bytes(restored_content)
+        # Save current as a version before restoring
+        if current_file.exists():
+            current_content = Anchored(CANVAS_PAGES_DIR, current_file).read_bytes()
+            _save_version(current_file.name, current_content)
 
-    # Update tracking
-    _file_hashes[current_file.name] = _content_hash(restored_content)
-    _file_contents[current_file.name] = restored_content
+        # Restore the old version
+        restored_content = Anchored(CANVAS_PAGES_DIR, version_file).read_bytes()
+        Anchored(CANVAS_PAGES_DIR, current_file).write_bytes(restored_content)
 
-    logger.info(f'Restored canvas page {page_id} to version {timestamp}')
-    return True
+        # Update tracking
+        _file_hashes[current_file.name] = _content_hash(restored_content)
+        _file_contents[current_file.name] = restored_content
+
+        logger.info(f'Restored canvas page {page_id} to version {timestamp}')
+        return True
+    finally:
+        if lk is not None:
+            lk.release()
 
 
 def get_version_content(page_id: str, timestamp: int) -> bytes | None:

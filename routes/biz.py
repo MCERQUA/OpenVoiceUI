@@ -1737,6 +1737,7 @@ _JB_ASSETS = {
     'shell.js': 'application/javascript',
     'feed.js': 'application/javascript',       # the card feed renderer (feed app phase 2 step 3)
     'social-approvals.js': 'application/javascript',   # the post feed: one component, the page and the Hub
+    'social-now.js': 'application/javascript',         # time to post: what a person posts now, what goes out by itself
     'shell.css': 'text/css',
     'sdk.md': 'text/markdown; charset=utf-8',
 }
