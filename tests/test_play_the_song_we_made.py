@@ -28,6 +28,7 @@ SENTENCE = (
     'For "the song we made", "my song", "the new song" or "the new one", '
     "use [MUSIC_PLAY:<title of the newest generated song>] "
     '(the title after "Newest generated song:"), or the title the user named; '
+    "when a tag stands behind the newest song, use that tag as it is; "
     "never use a bare [MUSIC_PLAY] for that; "
     "if a note says that song is not ready yet, say so and play nothing."
 )
@@ -292,3 +293,92 @@ def test_instruction_sentence_in_fallback_instructions(loaded):
 def test_instruction_sentence_in_prompt_file():
     text = (ROOT / 'prompts' / 'voice-system-prompt.md').read_text(encoding='utf-8')
     assert SENTENCE in text
+
+
+# ---------------------------------------------------------------------------
+# The newest song is given by file name when the title does not lead back
+# to exactly that file (decided by the real routes.music._named_song)
+# ---------------------------------------------------------------------------
+
+def _set_metadata(monkeypatch, music, *, library=None, generated=None):
+    """Titles live in metadata in the real app; the sealed place's Anchored
+    stub cannot read the JSON files, so patch the loaders instead. The real
+    _folder_tracks / get_latest_generated_track then use these titles."""
+    if library is not None:
+        monkeypatch.setattr(music, 'load_music_metadata', lambda: library)
+    if generated is not None:
+        monkeypatch.setattr(music, 'load_generated_music_metadata', lambda: generated)
+
+
+def test_library_track_with_same_title_and_newer_time_gets_file_tag(loaded, tmp_path, monkeypatch):
+    conv, music = loaded
+    _write_track(tmp_path / 'generated', 'made.mp3', 2000.0)
+    _write_track(tmp_path / 'library', 'library-made.mp3', 3000.0)
+    _set_metadata(monkeypatch, music,
+                  library={'library-made.mp3': {'title': 'Made Song'}},
+                  generated={'made.mp3': {'title': 'Made Song'}})
+
+    text = _available(conv)
+
+    # The title alone resolves to the newer library track, so the line
+    # gives the generated file's tag instead.
+    assert 'Newest generated song: Made Song (play it with [MUSIC_PLAY:made.mp3])' in text
+
+
+def test_tag_like_title_gets_file_tag(loaded, tmp_path, monkeypatch):
+    conv, music = loaded
+    _write_track(tmp_path / 'generated', 'beginning.mp3', 2000.0)
+    _set_metadata(monkeypatch, music,
+                  library={},
+                  generated={'beginning.mp3': {'title': '[INTRO: The Beginning]'}})
+
+    text = _available(conv)
+
+    # _tag_name cleans the title to "(INTRO: The Beginning)", which
+    # _named_song matches against nothing, so the file tag is given.
+    assert ('Newest generated song: (INTRO: The Beginning) '
+            '(play it with [MUSIC_PLAY:beginning.mp3])') in text
+
+
+def test_same_title_within_generated_folder_keeps_plain_line(loaded, tmp_path, monkeypatch):
+    conv, music = loaded
+    _write_track(tmp_path / 'generated', 'first.mp3', 1000.0)
+    _write_track(tmp_path / 'generated', 'second.mp3', 2000.0)
+    _set_metadata(monkeypatch, music,
+                  library={},
+                  generated={'first.mp3': {'title': 'Made Song'},
+                             'second.mp3': {'title': 'Made Song'}})
+
+    text = _available(conv)
+
+    # _named_song picks the newest of the two by file time, which is
+    # exactly the newest generated song, so the line stays as it is.
+    assert 'Newest generated song: Made Song' in text
+    assert '(play it with' not in text
+
+
+def test_normal_title_keeps_plain_line(loaded, tmp_path):
+    conv, _music = loaded
+    _write_track(tmp_path / 'generated', 'Older Song.mp3', 1000.0)
+    _write_track(tmp_path / 'generated', 'Newer Song.mp3', 2000.0)
+    _write_track(tmp_path / 'library', 'Library Song.mp3', 9999.0)
+
+    text = _available(conv)
+
+    assert 'Newest generated song: Newer Song' in text
+    assert '(play it with' not in text
+
+
+def test_lookup_raising_keeps_plain_line(loaded, tmp_path, monkeypatch):
+    conv, music = loaded
+    _write_track(tmp_path / 'generated', 'Newer Song.mp3', 2000.0)
+
+    def _raising(*args, **kwargs):
+        raise RuntimeError('lookup failed')
+
+    monkeypatch.setattr(music, '_named_song', _raising)
+
+    text = _available(conv)
+
+    assert 'Newest generated song: Newer Song' in text
+    assert '(play it with' not in text
