@@ -138,11 +138,21 @@ def _write_file(path: Path, content: str) -> str | None:
         return 'Write failed'
 
 
+def _framework_of(manager, meta: dict) -> dict:
+    if meta['scope'] != 'openclaw':
+        return {}
+    gw = manager.get('openclaw')
+    return {'framework': 'openclaw', 'framework_installed': bool(gw and gw.is_configured())}
+
+
 # ── Routes ────────────────────────────────────────────────────────────────────
 
 @instructions_bp.route('/api/instructions', methods=['GET'])
 def list_instructions():
-    """List all registered instruction files with metadata."""
+    """List all registered instruction files with metadata.
+
+    A file of one framework's workspace names that framework and says whether it is set up here."""
+    from services.gateway_manager import gateway_manager
     result = []
     for key, meta in ALL_FILES.items():
         content, err = _read_file(meta['path'])
@@ -151,6 +161,7 @@ def list_instructions():
             'label': meta['label'],
             'description': meta['description'],
             'scope': meta['scope'],
+            **_framework_of(gateway_manager, meta),
             'hot_reload': meta['hot_reload'],
             'exists': err != 'file_not_found',
             'error': err if err and err != 'file_not_found' else None,

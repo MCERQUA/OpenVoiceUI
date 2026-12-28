@@ -1042,8 +1042,9 @@ def update_ai_config():
 def _active_gateway_id() -> str | None:
     """The gateway_id of the active profile (adapter_config.gateway_id).
 
-    Returns 'openclaw' default when unset, None if profiles can't be read.
+    Returns the default framework when unset, None if profiles can't be read.
     """
+    from services.gateway_manager import DEFAULT_GATEWAY_ID
     try:
         from profiles.manager import get_profile_manager
         import routes.profiles as _profiles_mod
@@ -1051,7 +1052,7 @@ def _active_gateway_id() -> str | None:
         active_id = getattr(_profiles_mod, '_active_profile_id', None)
         prof = mgr.get_profile(active_id)  # get_profile(None) → default
         if prof is not None:
-            return (prof.adapter_config or {}).get('gateway_id', 'openclaw')
+            return (prof.adapter_config or {}).get('gateway_id') or DEFAULT_GATEWAY_ID
     except Exception as exc:
         logger.debug("active gateway lookup failed: %s", exc)
     return None
@@ -1059,6 +1060,7 @@ def _active_gateway_id() -> str | None:
 
 def _profiles_by_gateway() -> dict:
     """Map gateway_id -> list of profile ids that select it (adapter_config)."""
+    from services.gateway_manager import DEFAULT_GATEWAY_ID
     out: dict[str, list] = {}
     try:
         from profiles.manager import get_profile_manager
@@ -1068,7 +1070,7 @@ def _profiles_by_gateway() -> dict:
             pid = p.get('id') if isinstance(p, dict) else getattr(p, 'id', None)
             adapter = (p.get('adapter_config') if isinstance(p, dict)
                        else getattr(p, 'adapter_config', {})) or {}
-            gid = adapter.get('gateway_id', 'openclaw')
+            gid = adapter.get('gateway_id') or DEFAULT_GATEWAY_ID
             if pid:
                 out.setdefault(gid, []).append(pid)
     except Exception as exc:
@@ -1080,15 +1082,20 @@ def _profiles_by_gateway() -> dict:
 def admin_gateways():
     """List every registered gateway with the WO-2.1 rich contract + which
     profiles select it + the active gateway. Powers the Agent Framework tab."""
-    from services.gateway_manager import gateway_manager
+    from services.gateway_manager import gateway_manager, DEFAULT_GATEWAY_ID
     gateways = gateway_manager.list_gateways(rich=True)
     by_gateway = _profiles_by_gateway()
+    registered = {gw['id'] for gw in gateways}
+    missing = {p: gid for gid, ids in by_gateway.items() if gid not in registered for p in ids}
     for gw in gateways:
         gw['profiles'] = by_gateway.get(gw['id'], [])
+        if gw['id'] == DEFAULT_GATEWAY_ID:     # these ask for one that is not here, so the default answers them
+            gw['fallback_profiles'] = missing
     return jsonify({
         'gateways': gateways,
         'active_gateway': _active_gateway_id(),
         'rpc_gateway': RPC_GATEWAY_ID,
+        'default_gateway': DEFAULT_GATEWAY_ID,
     })
 
 

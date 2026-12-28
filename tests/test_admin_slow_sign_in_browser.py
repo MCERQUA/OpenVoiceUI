@@ -43,7 +43,8 @@ def server():
         {'id': 'other-brain', 'name': 'Other brain', 'version': '1', 'provides': 'gateway',
          'install_config': {'sections': [{'title': 'Server', 'fields': []}]}}]))
     app.add_url_rule('/api/admin/gateways', 'gateways', lambda: jsonify(gateways=[
-        {'id': 'openclaw'}, {'id': 'own-brain', 'name': 'Own brain'}], active_gateway='own-brain'))
+        {'id': 'openclaw', 'name': 'OpenClaw'}, {'id': 'own-brain', 'name': 'Own brain'}], active_gateway='own-brain',
+        default_gateway='openclaw'))
     srv = make_server('127.0.0.1', 0, app, threaded=True)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield type('Server', (), {'url': f'http://127.0.0.1:{srv.server_port}', 'seen': seen})
