@@ -14,26 +14,40 @@
     // four PUT /api/vault/credentials/supabase -> 401. getToken() returns the cached token
     // while valid and refreshes it when not. Until Clerk has loaded there is no session,
     // and requests pass through unchanged (cookie auth, as before).
+    // The pass can take a minute to come (2026-12-28: every screen said "Loading" that long). A request waits
+    // four seconds for it and then goes out with the cookie. Is that refused, it goes once more when the pass is there.
     (function(){
         const _fetch = window.fetch.bind(window);
+        const WAIT = 4000;
+        const soon = (p) => Promise.race([p, new Promise(r => setTimeout(r, WAIT, null))]);
+        window._adminSignedIn = new Promise(r => { window._adminSignInDone = r; });
         window.fetch = async function(input, init){
+            let late = null;
             try {
                 const url = typeof input === 'string' ? input : (input && input.url) || '';
                 const same = url.startsWith('/') && !url.startsWith('//') || url.startsWith(location.origin + '/');
-                if (same && window.Clerk && window.Clerk.session) {
-                    const t = await window.Clerk.session.getToken();
-                    if (t) {
-                        init = Object.assign({}, init || {});
-                        const h = new Headers(init.headers || (typeof input !== 'string' && input.headers) || {});
+                if (same) {
+                    const session = () => window.Clerk && window.Clerk.session;
+                    const pass = session() ? session().getToken()
+                        : window._adminSignedIn.then(() => session() ? session().getToken() : null);
+                    pass.catch(() => {});
+                    const withPass = (t) => {
+                        const h = new Headers((init && init.headers) || (typeof input !== 'string' && input.headers) || {});
                         if (!h.has('Authorization')) h.set('Authorization', 'Bearer ' + t);
-                        init.headers = h;
-                    }
+                        return Object.assign({}, init || {}, {headers: h});
+                    };
+                    const t = session() ? await soon(pass) : null;
+                    if (t) init = withPass(t);
+                    else if (typeof input === 'string') late = async () => { const x = await pass; return x && withPass(x); };
                 }
             } catch (e) { /* no session: fall through to cookie auth */ }
-            return _fetch(input, init);
+            const answer = await _fetch(input, init);
+            if (answer.status !== 401 || !late) return answer;
+            const again = await late().catch(() => null);
+            return again ? _fetch(input, again) : answer;
         };
     })();
-    fetch('/api/config').then(r=>r.json()).then(cfg=>{
+    window._adminConfig = fetch('/api/config').then(r=>r.json()).then(cfg=>{
         if(cfg.clerkPublishableKey){
             const s=document.createElement('script');
             s.async=true;s.crossOrigin='anonymous';
@@ -538,6 +552,7 @@ SOFTWARE.
 <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><path d="M16 3.128a4 4 0 0 1 0 7.744" /><path d="M22 21v-2a4 4 0 0 0-3-3.87" /><circle cx="9" cy="7" r="4" /></symbol>
 <symbol id="i-volume-2" viewBox="0 0 24 24"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z" /><path d="M16 9a5 5 0 0 1 0 6" /><path d="M19.364 18.364a9 9 0 0 0 0-12.728" /></symbol>
 <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z" /></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14" /><path d="M12 5v14" /></symbol>
 <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></symbol>
 <symbol id="i-zap" viewBox="0 0 24 24"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z" /></symbol>
 </svg>
@@ -577,7 +592,7 @@ SOFTWARE.
     <div class="nav-item" id="nav-providers" onclick="show('providers')"><span class="nav-icon"><svg class="ic" aria-hidden="true"><use href="#i-zap"></use></svg></span><span class="nav-text">Provider Config</span></div>
     <div class="nav-item" id="nav-tts" onclick="show('tts')"><span class="nav-icon"><svg class="ic" aria-hidden="true"><use href="#i-volume-2"></use></svg></span><span class="nav-text">Voice: TTS</span></div>
     <div class="nav-item" id="nav-stt" onclick="show('stt')"><span class="nav-icon"><svg class="ic" aria-hidden="true"><use href="#i-mic"></use></svg></span><span class="nav-text">Voice: STT &amp; Wake</span></div>
-    <div class="nav-item" id="nav-connectors" onclick="show('connectors')"><span class="nav-icon"><svg class="ic" aria-hidden="true"><use href="#i-arrow-left-right"></use></svg></span><span class="nav-text">Connectors</span></div>
+    <div class="nav-item" id="nav-connectors" style="display:none" onclick="show('connectors')"><span class="nav-icon"><svg class="ic" aria-hidden="true"><use href="#i-arrow-left-right"></use></svg></span><span class="nav-text">Connectors</span></div>
     <div class="nav-item" id="nav-connections" onclick="show('connections')"><span class="nav-icon"><svg class="ic" aria-hidden="true"><use href="#i-link"></use></svg></span><span class="nav-text">Connections</span></div>
     <div class="nav-item" id="nav-platform-setup" style="display:none" onclick="show('platform-setup')"><span class="nav-icon"><svg class="ic" aria-hidden="true"><use href="#i-settings"></use></svg></span><span class="nav-text">Platform Setup</span></div>
   </div>
@@ -728,7 +743,8 @@ SOFTWARE.
   <div class="panel" id="panel-framework">
     <div class="panel-inner">
       <div class="ph"><div class="ph-title">Agent Framework</div><div class="ph-sub">The backend agent brain per profile. Each card is a registered gateway &mdash; health, capabilities, live config, and which profiles use it.</div></div>
-      <div class="ph-row"><button class="btn btn-o" onclick="Framework.load()"><svg class="ic" aria-hidden="true"><use href="#i-refresh-cw"></use></svg> Refresh</button><span id="fw-active" style="font-size:12px;color:var(--dim);align-self:center;margin-left:8px"></span></div>
+      <div class="ph-row"><button class="btn btn-o" onclick="Framework.load()"><svg class="ic" aria-hidden="true"><use href="#i-refresh-cw"></use></svg> Refresh</button><button class="btn btn-p" id="fw-add-btn" onclick="Framework.toggleAdd()"><svg class="ic" aria-hidden="true"><use href="#i-plus"></use></svg> Add new framework</button><span id="fw-active" style="font-size:12px;color:var(--dim);align-self:center;margin-left:8px"></span></div>
+      <div class="box" id="fw-add" style="display:none;padding:14px;margin-bottom:16px"></div>
       <div class="g2" id="fw-grid" style="align-items:start;gap:16px"><div class="loading"><div class="spin"></div>Loading...</div></div>
     </div>
   </div>
@@ -1009,8 +1025,6 @@ function show(name){
 
 // Agents
 const ICONS = {'default':'settings','hume-evi':'activity','hume_evi':'activity','elevenlabs-classic':'audio-lines','elevenlabs_classic':'audio-lines',developer:'hammer'};
-const LLMS = {'default':'GLM-5-turbo','hume-evi':'eLLM','elevenlabs-classic':'EL-AI',developer:'GLM-5-turbo'};
-const TTSS = {'default':'Groq/Supertonic','hume-evi':'Hume EVI','elevenlabs-classic':'ElevenLabs',developer:'Supertonic'};
 
 const Agents = {
   profiles:[],active:null,
@@ -1085,7 +1099,7 @@ const Builder = {
         '<div class="ali-name">'+esc(p.name)+'</div>' +
         (p.id===this.activeId?'<span style="font-size:9px;background:var(--green-dark);color:#fff;padding:1px 5px;border-radius:3px;font-weight:700">LIVE</span>':'') +
       '</div>' +
-      '<div class="ali-model">'+esc(p.llm?.provider||LLMS[p.id]||'—')+'</div></div>'
+      '<div class="ali-model">'+esc(p.llm?.provider||'—')+'</div></div>'
     ).join('');
     // Mobile dropdown
     const msel=$('builder-mobile-sel');
@@ -1188,9 +1202,7 @@ const Builder = {
       '<div class="sect-label">Framework</div>'+
       '<div class="g2" style="margin-bottom:14px">'+
         '<div class="fg"><label class="fl">Primary Gateway</label><select id="be-gateway" onchange="Builder._gatewayChanged()">'+
-          '<option value="openclaw"'+((p.adapter_config?.gateway_id||'openclaw')==='openclaw'?' selected':'')+'>OpenClaw (default)</option>'+
-          '<option value="hermes"'+((p.adapter_config?.gateway_id)==='hermes'?' selected':'')+'>Hermes Agent (standalone)</option>'+
-          '<option value="openclaw+hermes"'+((p.adapter_config?.gateway_id)==='openclaw+hermes'?' selected':'')+'>OpenClaw + Hermes (hybrid)</option>'+
+          this._gatewayOpts(p.adapter_config?.gateway_id||'openclaw')+
         '</select>'+
         '<div style="font-size:10px;color:var(--dim);margin-top:3px" id="be-gateway-desc"></div>'+
         '</div>'+
@@ -1320,8 +1332,26 @@ const Builder = {
 
   _availableGateways:[],
   _frameworkStack:[],
+  _gateways:[],       // the frameworks registered here, from the server
+  _GATEWAY_NAMES:{openclaw:'OpenClaw (default)',hermes:'Hermes Agent (standalone)','openclaw+hermes':'OpenClaw + Hermes (hybrid)'},
+
+  _gatewayOpts(sel){
+    const ids=this._gateways.map(g=>g.id).filter(id=>!/-bridge$/.test(id));
+    if(ids.includes('hermes')&&ids.includes('openclaw'))ids.push('openclaw+hermes');
+    if(!ids.includes(sel))ids.unshift(sel);      // what is saved always stays: saving the agent must not change it
+    const known=Object.fromEntries(this._gateways.map(g=>[g.id,g.name]));
+    return ids.map(id=>'<option value="'+esc(id)+'"'+(id===sel?' selected':'')+'>'+esc(this._GATEWAY_NAMES[id]||known[id]||id)+'</option>').join('');
+  },
 
   async _loadAvailableGateways(){
+    try{
+      const g=await fetch('/api/admin/gateways');
+      if(g.ok){
+        this._gateways=(await g.json()).gateways||[];
+        const el=$('be-gateway');
+        if(el){el.innerHTML=this._gatewayOpts(el.value);this._gatewayChanged()}
+      }
+    }catch(e){}
     try{
       const r=await fetch('/api/plugins');
       const d=await r.json();
@@ -1539,7 +1569,13 @@ const Plugins={
   _availableCache:[],
   _installedCache:[],
   _updates:{}, _availFilter:'',
+  _drawn:false,
   async load(){
+    this._drawn=false;
+    await this._load();
+    this._drawn=true;
+  },
+  async _load(){
     const [ir,ar,ur]=await Promise.all([
       fetch('/api/plugins').catch(()=>null),
       fetch('/api/plugins/available').catch(()=>null),
@@ -1612,9 +1648,9 @@ const Plugins={
         '<div style="display:flex;align-items:center;justify-content:space-between">'+
           '<div><div style="font-weight:600;color:var(--bright)">'+esc(p.name)+'</div>'+
           '<div style="font-size:11px;color:var(--dim);margin-top:2px">'+'v'+esc(p.version||'?')+' &middot; '+esc(p.type||'extension')+'</div></div>'+
-          btn+
+          '<div style="display:flex;gap:6px;align-items:center">'+(p.connected?'<span class="badge b-green">Already connected here</span>':'')+btn+'</div>'+
         '</div>'+
-        '<div style="font-size:12px;color:var(--dim);margin-top:4px">'+esc(p.description||'')+'</div>'+
+        '<div style="font-size:12px;color:var(--dim);margin-top:4px">'+esc(p.description||'')+(p.connected?' <b>This account already uses it. The add-on is not needed for that.</b>':'')+'</div>'+
         (hasConfig?'<div id="plugin-config-'+esc(p.id)+'" style="display:none;margin-top:12px;border-top:1px solid var(--border2);padding-top:12px"></div>':'')+
       '</div>'}).join('');
     ael.innerHTML=filterRow+(rows||'<div style="padding:16px;font-size:13px;color:var(--dim)">No plugins in this category</div>');
@@ -2162,6 +2198,36 @@ const Catalog={
 // Agent Framework — cards per registered gateway (WO-2.2)
 const Framework={
   gateways:[], active:null, health:{}, profiles:[],
+  // A framework is an add-on that provides a gateway. The ones not installed yet, with the same install as in Plugins.
+  async toggleAdd(){
+    const el=$('fw-add');
+    if(el.style.display!=='none'){el.style.display='none';return}
+    el.style.display='';
+    el.innerHTML='<div class="loading"><div class="spin"></div>Loading...</div>';
+    let list;
+    try{
+      const r=await fetch('/api/plugins/available');
+      if(!r.ok) throw new Error('The list could not be loaded ('+r.status+')');
+      list=((await r.json()).plugins||[]).filter(p=>p.type==='gateway'||p.provides==='gateway');
+    }catch(e){el.innerHTML='<div class="empty">'+esc(e.message)+'</div>';return}
+    el.innerHTML='<div style="font-weight:600;color:var(--bright);margin-bottom:4px">Frameworks you can add</div>'+
+      (list.length?list.map(p=>'<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--border2)">'+
+        '<div><div style="font-weight:600">'+esc(p.name||p.id)+'</div><div style="font-size:12px;color:var(--dim)">'+esc(p.description||'')+'</div></div>'+
+        (p.install_config&&p.install_config.sections
+          ?'<button class="btn btn-p btn-sm" data-a="'+esc(p.id)+'" onclick="Framework.setUp(this.dataset.a)">Set up</button>'
+          :'<button class="btn btn-p btn-sm" data-a="'+esc(p.id)+'" onclick="Plugins.install(this.dataset.a)">Install</button>')+
+      '</div>').join(''):'<div class="empty">Every framework in the list is installed already.</div>')+
+      '<div style="font-size:12px;color:var(--dim);margin-top:10px">After installing, the app restarts and the framework appears below. Then choose which profile uses it.</div>';
+  },
+  setUp(id){
+    show('plugins');            // starts loading the list, so the form is opened once that is drawn
+    let left=60;
+    const t=setInterval(()=>{
+      const el=$('plugin-config-'+id);
+      if(el&&Plugins._drawn){clearInterval(t);if(el.style.display==='none')Plugins.toggleConfig(id);el.scrollIntoView({block:'center'})}
+      else if(!--left)clearInterval(t);
+    },100);
+  },
   async load(){
     const g=$('fw-grid');
     g.innerHTML='<div class="loading"><div class="spin"></div>Loading...</div>';
@@ -2511,6 +2577,7 @@ const TTS={
       const vopts=this._voiceOpts(id,'');
       return '<div class="box" style="padding:12px">'+
         '<div style="display:flex;align-items:center;gap:8px">'+ring+'<span style="font-weight:600;color:var(--bright)">'+esc(p.name||id)+'</span>'+(active?'<span class="badge b-green">'+ic('check')+' active</span>':'<span class="badge b-red">'+ic('x')+' inactive</span>')+keyChip+'</div>'+
+        (!active&&p.error?'<div style="font-size:11px;color:var(--yellow);margin-top:4px">'+esc(p.error)+'</div>':'')+
         '<div style="font-size:11px;color:var(--dim);margin-top:3px">'+esc(id)+(p.latency?' &middot; '+esc(p.latency):'')+(p.cost_per_minute!=null?' &middot; $'+esc(String(p.cost_per_minute))+'/min':'')+'</div>'+
         '<div style="display:flex;gap:6px;align-items:center;margin-top:10px;flex-wrap:wrap">'+
           '<select id="tts-test-voice-'+esc(id)+'" style="background:var(--panel3);border:1px solid var(--border);border-radius:6px;padding:5px 8px;color:var(--text);font-size:12px;max-width:150px">'+vopts+'</select>'+
@@ -2900,7 +2967,7 @@ const Connectors={
     $('cx-intro').style.display=list.some(c=>!c.custom&&!c.live)?'':'none';
     const test=d.test_view?'<div class="cx-note">Test view: clients do not see what cannot be connected yet.</div>':'';
     const add=d.can_create?'<p class="cx-intro">To add an app of your own, open the plus menu in the chat and press Create a connector.</p>':'';
-    if(!list.length){el.innerHTML=test+(add||'<div class="empty">There is nothing to connect on this account yet.</div>');return}
+    if(!list.length){el.innerHTML=test+(add||'<div class="empty">No app here connects in one click yet. The logins and keys of this account are under <button class="btn btn-o btn-sm" onclick="show(\'connections\')">Connections</button></div>');return}
     el.innerHTML=test+add+'<div class="cx-grid">'+list.map(c=>this.card(c)).join('')+'</div>';
   },
   card(c){
@@ -3790,7 +3857,9 @@ const Health={
       tb.innerHTML=rows.map(r=>{
         const ring='<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:'+(r.healthy?'var(--green)':'var(--red)')+';box-shadow:0 0 6px '+(r.healthy?'var(--green)':'transparent')+'"></span>';
         const det=r.detail||{};
-        const lastErr=det.status&&det.status!=='active'?det.status:(det.error||det.message||'');
+        const lastErr=det.error||det.message||(det.status&&det.status!=='active'?det.status:'');
+        // Green "healthy" only for what was asked just now; a saved key is not proof that the service answers.
+        const word=det.checked==='key'?(r.healthy?'key saved':'no key'):det.checked==='browser'?'in the browser':(r.healthy?'healthy':'unhealthy');
         const detailBits=[];
         if(det.has_key===false)detailBits.push('no key');
         else if(det.has_key===true&&(r.service==='llm'||r.service==='stt'||r.service==='tts'))detailBits.push('key set');
@@ -3802,7 +3871,7 @@ const Health={
           '<td style="padding:9px 12px">'+ring+' '+esc(r.name||r.id)+'</td>'+
           '<td style="padding:9px 12px;font-family:var(--mono);font-size:11px;color:var(--dim)">'+esc(r.id)+'</td>'+
           '<td style="padding:9px 12px"><span class="badge '+(typeColor[r.service]||'b-gray')+'" style="font-size:10px">'+esc(r.service)+'</span></td>'+
-          '<td style="padding:9px 12px"><span class="badge '+(r.healthy?'b-green':'b-red')+'" style="font-size:10px">'+(r.healthy?'healthy':'unhealthy')+'</span></td>'+
+          '<td style="padding:9px 12px"><span class="badge '+(r.healthy?(det.checked==='key'||det.checked==='browser'?'b-gray':'b-green'):'b-red')+'" style="font-size:10px">'+word+'</span></td>'+
           '<td style="padding:9px 12px;color:var(--dim);font-size:12px">'+(r.latency_ms!=null?r.latency_ms+'ms':'&mdash;')+'</td>'+
           '<td style="padding:9px 12px;color:var(--dim);font-size:12px">'+(detailBits.join(' &middot; ')||'&mdash;')+'</td>'+
           '<td style="padding:9px 12px">'+restartScopeBadge(scope)+'</td>'+
@@ -4428,7 +4497,7 @@ const CanvasPages = {
         const locked = lockUnset ? true : !!p.is_locked;
         return '<tr style="border-bottom:1px solid var(--border2)">' +
           '<td style="padding:10px 12px">' +
-          '<div style="font-weight:500;color:var(--bright)">'+esc(p.display_name||id)+'</div>' +
+          '<a href="/pages/'+encodeURIComponent(id)+'.html" target="_blank" rel="noopener" data-a="'+esc(id)+'" onclick="return CanvasPages.open(event,this.dataset.a)" title="Open this page in a new tab" style="font-weight:500;color:var(--bright);text-decoration:underline;text-underline-offset:3px;display:inline-block;padding:4px 0">'+esc(p.display_name||id)+'</a>' +
           '<div style="font-size:11px;color:var(--dim);margin-top:2px">'+esc(id)+'</div>' +
           '</td>' +
           '<td style="padding:10px 12px">' +
@@ -4459,6 +4528,19 @@ const CanvasPages = {
           '</td></tr>';
       }).join('') +
       '</tbody></table>';
+  },
+  // A page is let in by the sign-in cookie, and that is good for a minute only: a fresh one first, then the new tab.
+  open(e, id) {
+    if (!(window.Clerk && window.Clerk.session)) return true;
+    const tab = window.open('about:blank', '_blank');
+    if (!tab) return true;
+    e.preventDefault();
+    tab.opener = null;
+    const go = () => { tab.location.replace(location.origin + '/pages/' + encodeURIComponent(id) + '.html'); };
+    Promise.race([window.Clerk.session.getToken(), new Promise(r => setTimeout(r, 4000, null))])
+      .then(t => { if (t) document.cookie = '__session=' + t + '; path=/; SameSite=Lax' + (location.protocol === 'https:' ? '; Secure' : ''); })
+      .catch(() => {}).then(go);
+    return false;
   },
   async toggle(id) {
     const page = this.pages[id];
@@ -4528,9 +4610,11 @@ const CanvasPages = {
 
 // Clerk auth gate for admin panel (skipped in local mode — no Clerk key configured)
 async function initAdminAuth() {
+  // Without this wait a page that was ready before the settings came skipped the sign-in for good.
+  await window._adminConfig;
   // If Clerk SDK wasn't injected (no key in env), skip auth entirely
   if (!document.querySelector('script[data-clerk-publishable-key]')) return;
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 60; i++) {      // half a minute: no screen waits for this any more
     if (typeof Clerk !== 'undefined') break;
     await new Promise(r => setTimeout(r, 500));
   }
@@ -4550,7 +4634,8 @@ async function initAdminAuth() {
 
 // Init
 addEventListener('DOMContentLoaded', async function(){
-  await initAdminAuth();
+  // The screens do not wait for the sign-in service; the server checks every request itself.
+  initAdminAuth().catch(()=>{}).finally(window._adminSignInDone);
   System.health();
   // Show Platform section only if /api/admin/clients is available (test-dev / admin only)
   fetch('/api/admin/clients').then(r=>{if(r.ok)return r.json();throw 0}).then(d=>{
@@ -4560,7 +4645,7 @@ addEventListener('DOMContentLoaded', async function(){
   fetch('/api/vault/connectors').then(r=>r.ok?r.json():null).then(d=>{
     if(!d) return;
     if(d.operator) $('nav-platform-setup').style.display='';
-    if(!d.connectors.length&&!d.can_create) $('nav-connectors').style.display='none';
+    if(d.connectors.length||d.can_create) $('nav-connectors').style.display='';
   }).catch(()=>{});
   const hash=location.hash.slice(1);
   const valid=['agents','builder','tests','providers','system','canvas','plugins','workspace','music','clients','faces','connectors','connections','platform-setup','framework','tts','stt','health','sessions','updates','tools'];

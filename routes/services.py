@@ -29,6 +29,8 @@ status is has_value booleans + masked hints only). Health probes are cheap
 
 import logging
 import os
+import threading
+import time
 
 from flask import Blueprint, jsonify
 
@@ -146,12 +148,44 @@ def _gateway_descriptors() -> list:
     return out
 
 
-def _tts_descriptors() -> list:
-    """TTS providers from the tts_providers registry (network-free path)."""
+_LIVE_FOR = 20      # seconds one look at the voices and the local speech service is good for
+_live = {}
+_live_lock = threading.Lock()
+
+
+def _looked_at(key, look):
+    """What `look` found, asked again only after _LIVE_FOR seconds."""
+    with _live_lock:
+        at, found = _live.get(key, (None, None))
+        if at is None or time.monotonic() - at > _LIVE_FOR:
+            found = look()
+            _live[key] = (time.monotonic(), found)
+        return found
+
+
+def _tts_live() -> list:
+    """The voices as they are now: the same look GET /api/tts/providers takes. The catalog's own status says only
+    that a voice is offered, so a voice without a key or with its machine off was shown as healthy."""
     from tts_providers import list_providers
+    return list_providers(include_inactive=True, probe=True)
+
+
+def _local_stt_answers() -> bool:
+    """Whether the shared speech service answers."""
+    import requests
+    url = os.getenv('PARAKEET_STT_URL', 'http://jambot-parakeet:8770').rstrip('/')
+    try:
+        r = requests.get(url + '/health', timeout=2)
+        return r.ok and bool(r.json().get('ok'))
+    except Exception:
+        return False
+
+
+def _tts_descriptors() -> list:
+    """TTS providers from the tts_providers registry, each with its present state."""
     out = []
     try:
-        provs = list_providers(include_inactive=True, probe=False)
+        provs = _looked_at('tts', _tts_live)
     except Exception as exc:
         logger.warning("TTS catalog build failed: %s", exc)
         return out
@@ -178,6 +212,8 @@ def _tts_descriptors() -> list:
                 'healthy': info.get('status', 'active') == 'active',
                 'latency_ms': None,
                 'status': info.get('status', 'active'),
+                'error': info.get('error'),
+                'checked': 'live',
                 'has_key': (_env_present(env) if requires_key else True),
             },
             'restart_scope': 'none',
@@ -211,6 +247,11 @@ def _stt_descriptors() -> list:
                    'credential': c} for c in creds]
         # has_key: all referenced env vars present (or none required)
         has_key = all(_env_present(c) for c in creds) if creds else True
+        # The browser's own speech has nothing to ask from here; a cloud service is known by its key only.
+        checked = 'key' if creds else 'browser'
+        healthy = has_key
+        if sid == 'whisper':
+            checked, healthy = 'live', _looked_at('stt', _local_stt_answers)
         in_registry = sid in registry_ids or (
             sid == 'groq_whisper' and 'groq' in registry_ids)
         out.append({
@@ -222,9 +263,10 @@ def _stt_descriptors() -> list:
             'config_schema': {'fields': fields, 'editable': bool(fields)},
             'credentials': creds,
             'health': {
-                'healthy': has_key,
+                'healthy': healthy,
                 'latency_ms': None,
                 'has_key': has_key,
+                'checked': checked,
                 'in_registry': in_registry,
             },
             'restart_scope': 'none',
@@ -258,6 +300,7 @@ def _llm_descriptors() -> list:
                 'healthy': _env_present(env) if env else True,
                 'latency_ms': None,
                 'has_key': _env_present(env) if env else True,
+                'checked': 'key',
             },
             # LLM keys apply hot through the gateway config.patch RPC.
             'restart_scope': 'none',
