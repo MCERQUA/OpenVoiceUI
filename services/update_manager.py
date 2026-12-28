@@ -917,11 +917,13 @@ class UpdateManager:
 
     # ── Rollback ─────────────────────────────────────────────────────────
 
-    def rollback(self, target_commit: str, backed_up_files: list = None):
-        """Roll back to a previous commit and restore backups."""
+    def rollback(self, target_commit: str, backed_up_files: list = None) -> bool:
+        """Roll back to a previous commit and restore backups. False when git refused."""
         logger.info(f"[update] Rolling back to {target_commit}")
 
-        self._git("reset", "--hard", target_commit)
+        done = self._git("reset", "--hard", target_commit).returncode == 0
+        if not done:
+            logger.error(f"[update] git could not go back to {target_commit}")
 
         if backed_up_files:
             for fname in backed_up_files:
@@ -932,6 +934,7 @@ class UpdateManager:
                         shutil.copy2(backup, target)
                     except Exception:
                         pass
+        return done
 
     # ── Main entry point ─────────────────────────────────────────────────
 

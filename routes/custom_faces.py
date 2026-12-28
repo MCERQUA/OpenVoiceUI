@@ -245,17 +245,22 @@ def create_custom_face():
         return jsonify({"error": "Missing 'html' field"}), 400
 
     html = data["html"]
-    title = data.get("title", "Custom Face")
-    description = data.get("description", "")
+    title = data.get("title")
+    description = data.get("description")
 
     # Determine filename
     filename = data.get("filename")
     if filename:
         filename = _sanitize_filename(filename)
     else:
-        filename = _slug_from_title(title)
+        filename = _slug_from_title(title or "Custom Face")
 
     face_id = filename.rsplit(".", 1)[0]
+
+    # What the caller did not send stays as it is saved.
+    saved = load_face_manifest().get("faces", {}).get(face_id, {})
+    title = title or saved.get("name") or "Custom Face"
+    description = saved.get("description", "") if description is None else description
 
     # Write file
     FACES_DIR.mkdir(parents=True, exist_ok=True)
@@ -318,6 +323,10 @@ def delete_custom_face(face_id):
     src = FACES_DIR / filename
     if src.exists():
         bak = src.with_suffix(".html.bak")
+        n = 1
+        while bak.exists():
+            bak = src.with_suffix(f".html.bak.{n}")
+            n += 1
         src.rename(bak)
         logger.info("Archived custom face: %s -> %s", src.name, bak.name)
 

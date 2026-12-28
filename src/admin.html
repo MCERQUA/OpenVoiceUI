@@ -603,7 +603,7 @@ SOFTWARE.
     <div class="nav-item" id="nav-sessions" onclick="show('sessions')"><span class="nav-icon"><svg class="ic" aria-hidden="true"><use href="#i-layers"></use></svg></span><span class="nav-text">Sessions</span></div>
     <div class="nav-item" id="nav-updates" onclick="show('updates')"><span class="nav-icon"><svg class="ic" aria-hidden="true"><use href="#i-circle-arrow-up"></use></svg></span><span class="nav-text">Updates</span></div>
     <div class="nav-item" id="nav-tools" onclick="show('tools')"><span class="nav-icon"><svg class="ic" aria-hidden="true"><use href="#i-scroll-text"></use></svg></span><span class="nav-text">Tools &amp; Logs</span></div>
-    <div class="nav-item" id="nav-tests" onclick="show('tests')"><span class="nav-icon"><svg class="ic" aria-hidden="true"><use href="#i-circle-check"></use></svg></span><span class="nav-text">Connector Tests</span></div>
+    <div class="nav-item" id="nav-tests" onclick="show('tests')"><span class="nav-icon"><svg class="ic" aria-hidden="true"><use href="#i-circle-check"></use></svg></span><span class="nav-text">System Tests</span></div>
   </div>
   <div class="sidebar-footer">
     <div class="nav-item" onclick="location.href='/'"><span class="nav-icon"><svg class="ic" aria-hidden="true"><use href="#i-arrow-left"></use></svg></span><span class="nav-text">Back to App</span></div>
@@ -715,11 +715,11 @@ SOFTWARE.
   <!-- CLIENTS -->
   <div class="panel" id="panel-clients">
     <div class="panel-inner">
-      <div class="ph"><div class="ph-title">Clients</div><div class="ph-sub">All connected clients &mdash; status, domain, and container health</div></div>
+      <div class="ph"><div class="ph-title">Clients</div><div class="ph-sub">Address, port and last recorded activity of each client. The status comes from the event log of the last two hours, not from a live check.</div></div>
       <div class="ph-row"><button class="btn btn-o" onclick="Clients.load()"><svg class="ic" aria-hidden="true"><use href="#i-refresh-cw"></use></svg> Refresh</button><span id="clients-count" style="font-size:12px;color:var(--dim)"></span></div>
       <div class="box" style="padding:0;overflow:hidden">
         <table class="tbl">
-          <thead><tr><th>Client</th><th>Domain</th><th>Port</th><th>OpenClaw</th><th>OVU</th><th>Last Activity</th></tr></thead>
+          <thead><tr><th>Client</th><th>Domain</th><th>Port</th><th>Agent</th><th>App</th><th>Last Activity</th></tr></thead>
           <tbody id="clients-tbody"><tr><td colspan="6"><div class="loading" style="padding:14px"><div class="spin"></div></div></td></tr></tbody>
         </table>
       </div>
@@ -729,9 +729,9 @@ SOFTWARE.
   <!-- TESTS -->
   <div class="panel" id="panel-tests">
     <div class="panel-inner">
-      <div class="ph"><div class="ph-title">Connector Tests</div><div class="ph-sub">Automated diagnostic suite against live API endpoints</div></div>
+      <div class="ph"><div class="ph-title">System Tests</div><div class="ph-sub">Asks the live server each question below. The list chooses which profile is checked.</div></div>
       <div class="ph-row">
-        <select id="test-sel" style="width:220px"><option value="active">Active Framework</option></select>
+        <select id="test-sel" style="width:220px"><option value="active">Active profile</option></select>
         <button class="btn btn-p" id="run-btn" onclick="Tests.run()"><svg class="ic" aria-hidden="true"><use href="#i-play"></use></svg> Run All Tests</button>
         <span id="test-sum" style="font-size:12px;color:var(--dim)"></span>
       </div>
@@ -809,17 +809,17 @@ SOFTWARE.
   <!-- SYSTEM -->
   <div class="panel" id="panel-system">
     <div class="panel-inner">
-      <div class="ph"><div class="ph-title">System &amp; Health</div><div class="ph-sub">Server status, gateway connection, and resource usage</div></div>
+      <div class="ph"><div class="ph-title">System &amp; Health</div><div class="ph-sub">Server status, the agent framework that answers, and resource usage</div></div>
       <div class="hc-grid" id="hc-grid"><div class="loading"><div class="spin"></div>Loading...</div></div>
       <div class="g2" style="gap:16px;margin-bottom:16px">
-        <div class="box"><div class="box-title">Service Health</div><div class="box-body" id="sys-health"></div></div>
+        <div class="box"><div class="box-title">App readiness</div><div class="box-body" id="sys-health"></div></div>
         <div class="box"><div class="box-title">This server (whole machine)</div><div class="box-body" id="sys-stats"></div></div>
       </div>
       <div class="box">
-        <div class="box-title">Gateway</div>
+        <div class="box-title">Agent framework</div>
         <div class="box-body" id="sys-gw"><div class="loading"><div class="spin"></div></div></div>
         <div style="padding:0 16px 14px;display:flex;gap:8px">
-          <button class="btn btn-o btn-sm" onclick="System.checkGW()"><svg class="ic" aria-hidden="true"><use href="#i-refresh-cw"></use></svg> Test Gateway</button>
+          <button class="btn btn-o btn-sm" onclick="System.checkGW()"><svg class="ic" aria-hidden="true"><use href="#i-refresh-cw"></use></svg> Test connection</button>
           <button class="btn btn-d btn-sm" onclick="System.resetSession()"><svg class="ic" aria-hidden="true"><use href="#i-refresh-cw"></use></svg> Reset Session</button>
         </div>
       </div>
@@ -844,7 +844,7 @@ SOFTWARE.
   <!-- SESSIONS VIEWER/KILLER (WO-4.1) -->
   <div class="panel" id="panel-sessions">
     <div class="panel-inner">
-      <div class="ph"><div class="ph-title">Gateway Sessions</div><div class="ph-sub">Live sessions on the active agent gateway &mdash; view history and abort. Uses the allowlisted admin RPC proxy (sessions.list / history / abort).</div></div>
+      <div class="ph"><div class="ph-title">Agent Sessions</div><div class="ph-sub">Conversations the agent framework keeps. See the history of one, or stop a run.</div></div>
       <div class="ph-row"><button class="btn btn-o" onclick="Sessions.load()"><svg class="ic" aria-hidden="true"><use href="#i-refresh-cw"></use></svg> Refresh</button><span id="sessions-note" style="font-size:12px;color:var(--dim);align-self:center;margin-left:8px"></span></div>
       <div id="sessions-content"><div class="loading"><div class="spin"></div>Loading...</div></div>
     </div>
@@ -862,7 +862,7 @@ SOFTWARE.
   <!-- TOOLS & LOGS (WO-4.3 read-only viewers + greetings) -->
   <div class="panel" id="panel-tools">
     <div class="panel-inner">
-      <div class="ph"><div class="ph-title">Tools &amp; Logs</div><div class="ph-sub">Operator read-only views &mdash; transcripts, usage, reported issues &mdash; plus the greetings editor.</div></div>
+      <div class="ph"><div class="ph-title">Tools &amp; Logs</div><div class="ph-sub">Saved transcripts, usage, reported issues, and the greetings list.</div></div>
       <div class="ph-row" style="flex-wrap:wrap;gap:6px">
         <button class="btn btn-o btn-sm" onclick="Tools.tab('transcripts')" id="tools-tab-transcripts">Transcripts</button>
         <button class="btn btn-o btn-sm" onclick="Tools.tab('usage')" id="tools-tab-usage">Usage</button>
@@ -1570,28 +1570,32 @@ const Plugins={
   _installedCache:[],
   _updates:{}, _availFilter:'',
   _drawn:false,
+  _needsRestart:false,   // an add-on was removed here and the app still runs it
+  _saved:{},             // id -> the settings as they were shown, so Save sends only what was changed
+  _failed(what,e){return '<div class="empty" style="padding:16px;font-size:13px;color:var(--red)">Could not '+what+': '+esc(e.message)+'</div>'},
   async load(){
     this._drawn=false;
     await this._load();
     this._drawn=true;
   },
   async _load(){
-    const [ir,ar,ur]=await Promise.all([
-      fetch('/api/plugins').catch(()=>null),
-      fetch('/api/plugins/available').catch(()=>null),
-      fetch('/api/admin/plugins/updates').catch(()=>null)
+    const [ir,ar,ur]=await Promise.allSettled([
+      okfetch('/api/plugins'),
+      okfetch('/api/plugins/available'),
+      okfetch('/api/admin/plugins/updates')
     ]);
     // WO-5.1 — version-diff map: plugin id -> {update_available, available_version, installed_version}
     this._updates={};
-    if(ur&&ur.ok){try{const ud=await ur.json();(ud.plugins||[]).forEach(u=>{this._updates[u.id]=u})}catch(e){}}
+    if(ur.status==='fulfilled')(ur.value.plugins||[]).forEach(u=>{this._updates[u.id]=u});
     // Installed
-    const installed=ir?await ir.json():{plugins:[]};
+    const installed=ir.status==='fulfilled'?ir.value:{plugins:[]};
     this._installedCache=installed.plugins||[];
     const iel=$('plugins-installed');
-    this._hasPending=installed.plugins?.some(p=>p.status==='installed_pending_restart');
+    this._hasPending=this._needsRestart||this._installedCache.some(p=>p.status==='installed_pending_restart');
     const rbtn=$('plugins-restart-btn');
     if(rbtn)rbtn.style.display=this._hasPending?'':'none';
-    if(!installed.plugins?.length){iel.innerHTML='<div class="empty" style="padding:16px;font-size:13px;color:var(--dim)">No plugins installed</div>'}
+    if(ir.status!=='fulfilled'){iel.innerHTML=this._failed('load the installed plugins',ir.reason)}
+    else if(!installed.plugins?.length){iel.innerHTML='<div class="empty" style="padding:16px;font-size:13px;color:var(--dim)">No plugins installed</div>'}
     else{iel.innerHTML=installed.plugins.map(p=>{
       const statusClass=p.status==='active'?'b-green':p.status==='installed_pending_restart'?'b-yellow':'b-gray';
       const statusLabel=p.status==='installed_pending_restart'?'pending restart':p.status||'?';
@@ -1618,10 +1622,12 @@ const Plugins={
         (p.has_container?'<div style="margin-top:6px">'+restartScopeBadge('container:'+esc(p.id))+'</div>':'')+
         (p.install_config&&p.has_container?'<div id="plugin-iconfig-'+esc(p.id)+'" style="display:none;margin-top:12px;border-top:1px solid var(--border2);padding-top:12px"></div>':'')+
       '</div>'}).join('')}
+    if(ur.status!=='fulfilled'&&this._installedCache.length)
+      iel.insertAdjacentHTML('afterbegin',this._failed('check for newer versions',ur.reason));
     // Available
     const ael=$('plugins-available');
-    if(!ar||!ar.ok){ael.innerHTML='<div class="empty" style="padding:16px;font-size:13px;color:var(--dim)">No plugin catalog available</div>';return}
-    const available=await ar.json();
+    if(ar.status!=='fulfilled'){this._availableCache=[];ael.innerHTML=this._failed('load the plugin list',ar.reason);return}
+    const available=ar.value;
     const avail=(available.plugins||[]).filter(p=>!installed.plugins?.find(i=>i.id===p.id));
     this._availableCache=avail;
     this._renderAvailable();
@@ -1685,26 +1691,31 @@ const Plugins={
     panel.innerHTML='<div style="padding:12px;color:var(--dim);font-size:12px">Loading current config...</div>';
     const plugin=this._installedCache.find(p=>p.id===id);
     if(!plugin||!plugin.install_config){panel.innerHTML='<div style="color:var(--dim);font-size:12px">No configuration available</div>';return}
-    try{
-      const r=await fetch('/api/plugins/'+id+'/config');
-      const current=r.ok?await r.json():{};
-      this._renderConfigPanel(panel,plugin,true);
-      // Pre-fill: show masked keys as placeholders, set provider dropdown
-      if(current.provider_keys){
-        for(const section of plugin.install_config.sections){
-          for(const f of section.fields){
-            if(f.type==='password'&&current.provider_keys[f.id]){
-              const inp=$('pcfg-'+id+'-'+f.id);
-              if(inp)inp.placeholder=current.provider_keys[f.id]+' (enter new to change)';
-            }
-          }
+    let current;
+    try{current=await okfetch('/api/plugins/'+encodeURIComponent(id)+'/config')}
+    catch(e){panel.innerHTML=this._failed('read the saved settings, so nothing can be changed here',e);return}
+    this._renderConfigPanel(panel,plugin,true);
+    this._showSaved(id,plugin,current);
+    this._saved[id]=this._collectConfig(id);
+  },
+  // Put the saved values into the form. A switch the server did not report is left undecided, not "off".
+  _showSaved(id,plugin,current){
+    for(const section of plugin.install_config.sections){
+      for(const f of section.fields){
+        const el=$('pcfg-'+id+'-'+f.id);
+        if(!el)continue;
+        const v=current.config&&current.config[f.id]!==undefined?current.config[f.id]:current[f.id];
+        if(f.type==='password'){
+          if(current.provider_keys&&current.provider_keys[f.id])el.placeholder=current.provider_keys[f.id]+' (enter new to change)';
+        }else if(f.type==='toggle'){
+          el.checked=v===true||v==='true';el.indeterminate=v===undefined;
+        }else if(f.type==='select'){
+          const saved=v===undefined||v===null?'':String(v);
+          if(saved&&![...el.options].some(o=>o.value===saved))el.add(new Option(saved,saved));
+          el.value=saved;
         }
       }
-      if(current.default_provider){
-        const sel=$('pcfg-'+id+'-default_provider');
-        if(sel){this._updateProviderDropdown(id,plugin);sel.value=current.default_provider}
-      }
-    }catch(e){panel.innerHTML='<div style="color:var(--red);font-size:12px">Failed to load config: '+esc(e.message)+'</div>'}
+    }
   },
   // Render config form from manifest install_config schema
   _renderConfigPanel(container,plugin,isPostInstall){
@@ -1797,6 +1808,7 @@ const Plugins={
           if(!sel)continue;
           const curVal=sel.value;
           let html='<option value="">-- Select --</option>';
+          if(curVal&&!f.options.some(o=>o.value===curVal))html+='<option value="'+esc(curVal)+'" selected>'+esc(curVal)+'</option>';
           for(const opt of f.options){
             const enabled=!opt.requires_key||filledKeys.has(opt.requires_key);
             html+='<option value="'+esc(opt.value)+'"'+(enabled?'':' disabled style="color:var(--dim)"')+(curVal===opt.value?' selected':'')+'>'+esc(opt.label)+(enabled?'':' (enter key above)')+'</option>';
@@ -1812,7 +1824,7 @@ const Plugins={
     document.querySelectorAll('[id^="pcfg-'+id+'-"]').forEach(el=>{
       const key=el.id.replace('pcfg-'+id+'-','');
       if(key==='status')return;
-      if(el.type==='checkbox')config[key]=el.checked;
+      if(el.type==='checkbox'){if(!el.indeterminate)config[key]=el.checked}
       else if(el.value.trim())config[key]=el.value.trim();
     });
     return config;
@@ -1820,9 +1832,11 @@ const Plugins={
   // Install with config from the form
   async installWithConfig(id){
     const config=this._collectConfig(id);
-    const hasKey=Object.entries(config).some(([k,v])=>k.endsWith('_api_key')||k==='hf_token'||k==='github_token'?v:false);
-    if(!hasKey){toast('Enter at least one API key','orange');return}
-    if(!config.default_provider){toast('Select a default provider','orange');return}
+    const plugin=this._availableCache.find(p=>p.id===id);
+    const fields=(plugin?.install_config?.sections||[]).flatMap(x=>x.fields||[]);
+    const keys=fields.filter(f=>f.type==='password');
+    if(keys.length&&!keys.some(f=>config[f.id])){toast('Enter at least one API key','yellow');return}
+    if(fields.some(f=>f.id==='default_provider')&&!config.default_provider){toast('Select a default provider','yellow');return}
     const statusEl=$('pcfg-status-'+id);
     if(statusEl)statusEl.textContent='Installing...';
     try{
@@ -1840,16 +1854,18 @@ const Plugins={
   },
   // Save settings for an already-installed plugin
   async saveConfig(id){
-    const config=this._collectConfig(id);
+    const now=this._collectConfig(id),was=this._saved[id]||{};
+    const config=Object.fromEntries(Object.entries(now).filter(([k,v])=>was[k]!==v));
     const statusEl=$('pcfg-status-'+id);
+    if(!Object.keys(config).length){toast('Nothing changed','blue');return}
     if(statusEl)statusEl.textContent='Saving...';
     try{
-      const r=await fetch('/api/plugins/'+id+'/config',{
+      const d=await okfetch('/api/plugins/'+id+'/config',{
         method:'PUT',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({config})
       });
-      const d=await r.json();
       if(d.ok){
+        this._saved[id]=now;
         toast('Settings saved. Container restarting.','green');
         if(statusEl)statusEl.textContent='Saved';
       }else{toast(d.error||'Save failed','red');if(statusEl)statusEl.textContent=''}
@@ -1868,18 +1884,19 @@ const Plugins={
   },
   async uninstall(id){
     if(!confirm('Remove plugin "'+id+'"?'))return;
-    try{const r=await fetch('/api/plugins/'+id,{method:'DELETE'});
-      if(r.ok){toast('Removed: '+id+' — restart to deactivate','green');this.load()}
-      else{toast('Error removing','red')}
+    try{
+      await okfetch('/api/plugins/'+id,{method:'DELETE'});
+      this._needsRestart=true;
+      toast('Removed: '+id+' — restart to deactivate','green');this.load();
     }catch(e){toast(e.message,'red')}
   },
   async restart(){
     const msg=$('plugins-restart-msg');
     if(msg){msg.style.display='';msg.textContent='Restarting...'}
     try{
-      await fetch('/api/plugins/restart',{method:'POST'});
+      await okfetch('/api/plugins/restart',{method:'POST'});
       this._showRestarting();
-    }catch(e){toast(e.message,'red')}
+    }catch(e){if(msg)msg.style.display='none';toast(e.message,'red')}
   },
   _showRestarting(){
     const msg=$('plugins-restart-msg');
@@ -1887,6 +1904,7 @@ const Plugins={
     let attempts=0;
     const poll=setInterval(async()=>{
       attempts++;
+      if(attempts<3)return;
       if(attempts>30){clearInterval(poll);if(msg)msg.textContent='Restart taking longer than expected. Reload manually.';return}
       try{const r=await fetch('/api/plugins',{signal:AbortSignal.timeout(3000)});
         if(r.ok){clearInterval(poll);window.location.reload()}
@@ -1894,6 +1912,15 @@ const Plugins={
     },2000);
   }
 };
+
+// The JSON of an answer. A refused or failed request is an error, never an empty list.
+async function okfetch(url,opts){
+  const r=await fetch(url,opts);
+  let d=null;try{d=await r.json()}catch(e){}
+  if(!r.ok)throw new Error((d&&typeof d.error==='string'&&d.error)||'the server refused or failed ('+r.status+')');
+  if(d===null)throw new Error('no readable answer from the server ('+r.status+')');
+  return d;
+}
 
 // Workspace Browser
 const Workspace={
@@ -1904,7 +1931,10 @@ const Workspace={
     this.currentPath=path;
     const tree=$('ws-tree');
     try{
-      const d=await(await fetch('/api/workspace/browse?path='+encodeURIComponent(path))).json();
+      const r=await fetch('/api/workspace/browse?path='+encodeURIComponent(path));
+      const d=await r.json().catch(()=>({error:'no readable answer from the server'}));
+      if(!r.ok||d.error)throw new Error(d.error||'the server refused or failed ('+r.status+')');
+      if(d.unavailable){tree.innerHTML='<div style="padding:16px;color:var(--dim);font-size:13px">There is no workspace folder on this server.</div>';return}
       let html='';
       if(path){html+='<div data-a="'+esc(path.split('/').slice(0,-1).join('/'))+'" onclick="Workspace.load(this.dataset.a)" style="padding:6px 12px;cursor:pointer;color:var(--blue);font-size:12px">'+ic('arrow-left')+' Back</div>'}
       for(const e of d.entries||[]){
@@ -1920,7 +1950,7 @@ const Workspace={
         }
       }
       tree.innerHTML=html||'<div style="padding:16px;color:var(--dim);font-size:13px">Empty directory</div>';
-    }catch(e){tree.innerHTML='<div style="padding:16px;color:var(--red)">'+esc(e.message)+'</div>'}
+    }catch(e){tree.innerHTML='<div style="padding:16px;color:var(--red)">Could not load the files: '+esc(e.message)+'</div>'}
   },
   _AUDIO_EXT:new Set(['.mp3','.wav','.ogg','.m4a','.flac','.aac']),
   _IMAGE_EXT:new Set(['.png','.jpg','.jpeg','.gif','.webp','.svg','.bmp','.ico']),
@@ -2042,24 +2072,25 @@ const Workspace={
 // Music (Suno)
 const Music={
   async load(){
-    const [sr,lr]=await Promise.all([
-      fetch('/api/suno?action=status').catch(()=>null),
-      fetch('/api/suno?action=list').catch(()=>null)
-    ]);
+    const [sr,lr]=await Promise.allSettled([okfetch('/api/suno?action=status'),okfetch('/api/suno?action=list')]);
     // Inline status badge
     const sel=$('music-gen-status');
-    try{
-      const st=sr?await sr.json():{};
+    const st=sr.status==='fulfilled'?sr.value:null;
+    if(!st)sel.innerHTML='<span class="badge b-red">Status unknown</span>';
+    else if(st.action==='error')sel.innerHTML='<span class="badge b-yellow" title="'+esc(st.response||'')+'">New songs: not set up</span>';
+    else{
       const sm={no_jobs:'Idle',generating:'Generating...',queued:'Queued',complete:'Complete'};
       const cls=st.status==='generating'?'b-blue':st.status==='no_jobs'?'b-gray':'b-green';
-      sel.innerHTML='<span class="badge '+cls+'">'+(sm[st.status]||esc(st.status||'?'))+'</span>';
-    }catch(e){sel.innerHTML=''}
+      sel.innerHTML='<span class="badge '+cls+'">'+esc(sm[st.status]||st.status||'Status unknown')+'</span>';
+    }
     // Full song list
     const songs=$('music-songs');
     try{
-      const cd=lr?await lr.json():{songs:[]};
+      if(lr.status!=='fulfilled')throw lr.reason;
+      const cd=lr.value;
+      if(cd.action==='error')throw new Error(cd.response||cd.error||'the list failed');
       $('music-status').textContent=(cd.count||0)+' tracks';
-      if(!cd.songs?.length){songs.innerHTML='<div style="padding:24px;font-size:13px;color:var(--dim);text-align:center">No songs yet. Generate songs via the voice agent.</div>';return}
+      if(!cd.songs?.length){songs.innerHTML='<div style="padding:24px;font-size:13px;color:var(--dim);text-align:center">No songs yet.</div>';return}
       songs.innerHTML='<table style="width:100%;border-collapse:collapse"><thead><tr style="border-bottom:1px solid var(--border);font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.5px">'+
         '<th style="padding:8px 12px;text-align:left">Title</th>'+
         '<th style="padding:8px 12px;text-align:left">Genre</th>'+
@@ -2077,15 +2108,14 @@ const Music={
           '<td style="padding:8px 12px;text-align:center"><button class="btn btn-d btn-sm" data-a="'+esc(s.filename)+'" data-b="'+esc(s.title||s.filename)+'" onclick="Music.deleteSong(this.dataset.a,this.dataset.b)" aria-label="Delete song">'+ic('trash-2')+'</button></td>'+
         '</tr>'
       }).join('')+'</tbody></table>'
-    }catch(e){songs.innerHTML='<span style="color:var(--red)">'+esc(e.message)+'</span>'}
+    }catch(e){$('music-status').textContent='';songs.innerHTML='<span style="color:var(--red)">Could not load the songs: '+esc(e.message)+'</span>'}
   },
   async deleteSong(filename,title){
-    if(!confirm('Delete song "'+title+'"?\\n\\nThe file will be archived (renamed .deleted), not permanently removed.'))return;
+    if(!confirm('Delete song "'+title+'"?\n\nThe file will be archived (renamed .deleted), not permanently removed.'))return;
     try{
       const r=await fetch('/api/suno/song/'+encodeURIComponent(filename),{method:'DELETE'});
       const d=await r.json();
-      if(d.ok){toast('Archived: '+title,'green');const el=$('song-'+filename);if(el)el.remove();
-        const ct=parseInt($('music-status').textContent)||0;$('music-status').textContent=(ct-1)+' songs on disk'}
+      if(d.ok){toast('Archived: '+title,'green');this.load()}
       else toast(d.error||'Failed','red');
     }catch(e){toast(e.message,'red')}
   }
@@ -2096,31 +2126,27 @@ const Clients={
   async load(){
     const tbody=$('clients-tbody');
     tbody.innerHTML='<tr><td colspan="6"><div class="loading" style="padding:14px"><div class="spin"></div></div></td></tr>';
+    $('clients-count').textContent='';
     try{
-      const r=await fetch('/api/admin/clients');
-      if(!r.ok){
-        // If endpoint doesn't exist yet, scan from monitoring events
-        tbody.innerHTML='<tr><td colspan="6" style="padding:14px;color:var(--dim)">Client API not available — check admin.py</td></tr>';
-        return;
-      }
-      const d=await r.json();
+      const d=await okfetch('/api/admin/clients');
+      if(d.error)throw new Error(d.error);
       const clients=d.clients||[];
       $('clients-count').textContent=clients.length+' clients';
       if(!clients.length){tbody.innerHTML='<tr><td colspan="6" style="padding:14px;color:var(--dim)">No clients found</td></tr>';return}
       tbody.innerHTML=clients.map(c=>{
-        const ocStatus=c.openclaw_status||'unknown';
+        const ocStatus=c.agent_status||'unknown';
         const ovuStatus=c.ovu_status||'unknown';
         const statusCls={running:'g',suspended:'y',stopped:'r',unknown:''};
         return'<tr>'+
           '<td style="padding:10px 12px"><div style="font-weight:500;color:var(--bright)">'+esc(c.username)+'</div></td>'+
-          '<td style="padding:10px 12px"><a href="https://'+esc(c.domain)+'/admin" target="_blank" style="color:var(--blue);text-decoration:none;font-size:12px">'+esc(c.domain)+'</a></td>'+
+          '<td style="padding:10px 12px;font-size:12px">'+(c.domain?'<a href="https://'+esc(c.domain)+'/admin" target="_blank" style="color:var(--blue);text-decoration:none">'+esc(c.domain)+'</a>':'&mdash;')+'</td>'+
           '<td style="padding:10px 12px;font-family:var(--mono);font-size:12px">'+esc(c.port||'—')+'</td>'+
-          '<td style="padding:10px 12px"><span class="badge '+(statusCls[ocStatus]?'b-'+({g:'green',y:'yellow',r:'red'}[statusCls[ocStatus]]||'gray'):'b-gray')+'">'+esc(ocStatus)+'</span></td>'+
-          '<td style="padding:10px 12px"><span class="badge '+(statusCls[ovuStatus]?'b-'+({g:'green',y:'yellow',r:'red'}[statusCls[ovuStatus]]||'gray'):'b-gray')+'">'+esc(ovuStatus)+'</span></td>'+
+          '<td style="padding:10px 12px"><span class="badge '+(statusCls[ocStatus]?'b-'+({g:'green',y:'yellow',r:'red'}[statusCls[ocStatus]]||'gray'):'b-gray')+'">'+esc(ocStatus==='unknown'?'no recent sign':ocStatus)+'</span></td>'+
+          '<td style="padding:10px 12px"><span class="badge '+(statusCls[ovuStatus]?'b-'+({g:'green',y:'yellow',r:'red'}[statusCls[ovuStatus]]||'gray'):'b-gray')+'">'+esc(ovuStatus==='unknown'?'no recent sign':ovuStatus)+'</span></td>'+
           '<td style="padding:10px 12px;font-size:12px;color:var(--dim)">'+esc(c.last_activity||'—')+'</td>'+
         '</tr>'
       }).join('');
-    }catch(e){tbody.innerHTML='<tr><td colspan="6" style="padding:14px;color:var(--red)">'+esc(e.message)+'</td></tr>'}
+    }catch(e){tbody.innerHTML='<tr><td colspan="6" style="padding:14px;color:var(--red)">Could not load the clients: '+esc(e.message)+'</td></tr>'}
   }
 };
 
@@ -2128,13 +2154,13 @@ const Clients={
 
 // Tests
 const TESTS=[
-  {id:'health',name:'Health Check',icon:'heart-pulse'},
-  {id:'profile',name:'Active Profile',icon:'bot'},
-  {id:'gateway',name:'Gateway Connection',icon:'plug'},
+  {id:'health',name:'App Running',icon:'heart-pulse'},
+  {id:'profile',name:'Profile',icon:'bot'},
+  {id:'gateway',name:'Agent Framework',icon:'plug'},
   {id:'profiles_api',name:'Profiles API',icon:'clipboard-list'},
-  {id:'tts',name:'TTS Voices',icon:'mic'},
+  {id:'tts',name:'Voice List',icon:'mic'},
   {id:'music',name:'Music Endpoint',icon:'music'},
-  {id:'ai_config',name:'AI Config (openclaw.json)',icon:'brain'},
+  {id:'ai_config',name:'AI Model Settings',icon:'brain'},
   {id:'server_stats',name:'Server Stats',icon:'server'},
   {id:'session',name:'Session API',icon:'refresh-ccw'},
   {id:'canvas',name:'Canvas API',icon:'monitor'},
@@ -2144,37 +2170,77 @@ const TESTS=[
 const Tests={
   res:{},
   initSel(){
-    fetch('/api/profiles').then(r=>r.json()).then(d=>{
-      const s=$('test-sel');
-      s.innerHTML='<option value="active">Active ('+(d.active||'?')+')</option>'+(d.profiles||[]).map(p=>'<option value="'+esc(p.id)+'">'+esc(p.name)+'</option>').join('');
-    }).catch(()=>{});
+    okfetch('/api/profiles').then(d=>{
+      const s=$('test-sel'),keep=s.value,list=d.profiles||[];
+      const act=list.find(p=>p.id===d.active);
+      s.innerHTML='<option value="active">Active profile ('+esc(act?act.name:d.active||'?')+')</option>'+list.map(p=>'<option value="'+esc(p.id)+'">'+esc(p.name)+'</option>').join('');
+      if([...s.options].some(o=>o.value===keep))s.value=keep;
+    }).catch(()=>{$('test-sel').innerHTML='<option value="active">Active profile</option>'});
   },
   renderList(running){
     $('test-list').innerHTML=TESTS.map(t=>{
       const r=this.res[t.id];
       let cls='skip',txt='&mdash;',ms='';
-      if(r){cls=r.pass?'pass':'fail';txt=(r.pass?ic('check')+' PASS':ic('x')+' FAIL')+(r.detail?' &mdash; '+esc(r.detail):'');if(r.ms)ms=r.ms+'ms'}
+      if(r){
+        cls=r.skip?'skip':r.pass?'pass':'fail';
+        txt=(r.skip?'NOT RUN':r.pass?ic('check')+' PASS':ic('x')+' FAIL')+(r.detail?' &mdash; '+esc(r.detail):'');
+        if(r.ms)ms=r.ms+'ms';
+      }
       if(running&&!r){cls='running';txt='...'}
       return'<div class="test-row"><span class="test-icon">'+ic(t.icon)+'</span><span class="test-name">'+t.name+'</span><span class="test-res '+cls+'">'+txt+'</span><span class="test-ms">'+ms+'</span></div>'
     }).join('');
   },
   async run(){
     this.res={};$('test-sum').textContent='Running...';$('run-btn').disabled=true;this.renderList(true);
-    const run=async(id,fn)=>{const s=Date.now();try{const d=await fn();this.res[id]={pass:true,detail:d,ms:Date.now()-s}}catch(e){this.res[id]={pass:false,detail:e.message,ms:Date.now()-s}};this.renderList(true)};
-    await run('health',async()=>{const d=await(await fetch('/health/live')).json();if(!d.healthy)throw new Error('unhealthy');return'up '+((d.details?.uptime_seconds||0)/3600).toFixed(1)+'h'});
-    await run('profile',async()=>{const d=await(await fetch('/api/profiles/active')).json();return d.profile?.name||d.active||'?'});
-    await run('gateway',async()=>{const d=await(await fetch('/api/admin/gateway/status')).json();if(!d.ok&&!d.healthy&&!d.connected)throw new Error(d.error||'not connected');return'connected'});
-    await run('profiles_api',async()=>{const d=await(await fetch('/api/profiles')).json();if(!d.profiles)throw new Error('no profiles');return d.profiles.length+' profiles'});
-    await run('tts',async()=>{const r=await fetch('/api/tts/voices').catch(()=>null);if(!r?.ok)return'endpoint ok';const d=await r.json();const v=d.voices||{};const n=typeof v==='object'&&!Array.isArray(v)?Object.keys(v).length:Array.isArray(v)?v.length:0;return n+' providers'});
-    await run('music',async()=>{const d=await(await fetch('/api/music?action=status')).json();return d.status||'ok'});
-    await run('ai_config',async()=>{const r=await fetch('/api/admin/ai-config');if(!r.ok)return'status '+r.status;const d=await r.json();if(!d.primary)return'config mount missing';return d.primary+(d.fallback?' → '+d.fallback:'')});
-    await run('server_stats',async()=>{const d=await(await fetch('/api/server-stats')).json();return'cpu '+(d.cpu_percent||'?')+'%'});
-    await run('session',async()=>{const r=await fetch('/api/session').catch(()=>null);return r?.ok?'ok':'endpoint ok'});
-    await run('canvas',async()=>{const d=await(await fetch('/api/canvas/manifest')).json();const p=d.pages||{};const n=typeof p==='object'&&!Array.isArray(p)?Object.keys(p).length:Array.isArray(p)?p.length:0;return n+' pages'});
-    await run('latency',async()=>{const t=Date.now();await fetch('/health/live');return(Date.now()-t)+'ms'});
-    await run('conversation',async()=>'skipped (would use tokens)');
-    const pass=Object.values(this.res).filter(r=>r.pass).length;
-    $('test-sum').textContent=pass+'/'+TESTS.length+' passed';$('run-btn').disabled=false;this.renderList(false);
+    const run=async(id,fn)=>{
+      const s=Date.now();
+      try{const d=await fn();this.res[id]=d&&d.skip?{skip:true,detail:d.skip}:{pass:true,detail:d,ms:Date.now()-s}}
+      catch(e){this.res[id]={pass:false,detail:e.message,ms:Date.now()-s}}
+      this.renderList(true);
+    };
+    const chosen=$('test-sel').value||'active';
+    let prof=null;
+    await run('health',async()=>{const d=await okfetch('/health/live');if(!d.healthy)throw new Error('unhealthy');return'up '+((d.details?.uptime_seconds||0)/3600).toFixed(1)+'h'});
+    await run('profile',async()=>{
+      const d=await okfetch(chosen==='active'?'/api/profiles/active':'/api/profiles/'+encodeURIComponent(chosen));
+      if(!d.id)throw new Error('no profile came back');
+      prof=d;return d.name||d.id;
+    });
+    await run('gateway',async()=>{
+      if(chosen==='active'){
+        const d=await okfetch('/api/admin/gateway/status');
+        if(!d.connected)throw new Error((d.gateway?d.gateway+': ':'')+(d.message||d.error||'not connected'));
+        if(d.checked==='settings')return{skip:d.gateway+' is set up but has no live test'};
+        return (d.gateway?d.gateway+' ':'')+'connected';
+      }
+      if(!prof)throw new Error('not checked: the profile could not be read');
+      const list=(await okfetch('/api/admin/gateways')).gateways||[];
+      const id=prof.adapter_config?.gateway_id||list.find(g=>(g.profiles||[]).includes(prof.id))?.id;
+      const gw=list.find(g=>g.id===id);
+      if(!gw)throw new Error((id||'its framework')+' is not a registered framework here');
+      if(!(gw.health?gw.health.healthy:gw.healthy))throw new Error(id+' is not healthy');
+      if(gw.health&&gw.health.latency_ms==null)return{skip:id+' is set up but has no live test'};
+      return id+' healthy';
+    });
+    await run('profiles_api',async()=>{const d=await okfetch('/api/profiles');if(!d.profiles)throw new Error('no profiles');return d.profiles.length+' profiles'});
+    await run('tts',async()=>{const d=await okfetch('/api/tts/voices');const n=Object.keys(d.voices||{}).length;if(!n)throw new Error('no voice provider listed');return n+' providers'});
+    await run('music',async()=>{const d=await okfetch('/api/music?action=status');if(d.action==='error')throw new Error(d.response||d.error||'failed');return d.status||'answers'});
+    await run('ai_config',async()=>{
+      const g=await okfetch('/api/admin/gateways');
+      if(g.rpc_gateway&&g.active_gateway&&g.rpc_gateway!==g.active_gateway)return{skip:g.active_gateway+' keeps its own model settings'};
+      const d=await okfetch('/api/admin/ai-config');
+      if(!d.primary)throw new Error('no model is set, or the settings could not be read');
+      return d.primary+(d.fallback?' → '+d.fallback:'');
+    });
+    await run('server_stats',async()=>{const d=await okfetch('/api/server-stats');if(d.cpu_percent===undefined)throw new Error('no figures came back');return'cpu '+d.cpu_percent+'%'});
+    await run('session',async()=>{const d=await okfetch('/api/session');if(!d.sessionKey)throw new Error('no session key came back');return'ok'});
+    await run('canvas',async()=>{const d=await okfetch('/api/canvas/manifest');if(!d.pages)throw new Error('no page list came back');return Object.keys(d.pages).length+' pages'});
+    await run('latency',async()=>{const t=Date.now();await okfetch('/health/live');return(Date.now()-t)+'ms'});
+    await run('conversation',async()=>({skip:'it would use model credit'}));
+    const all=Object.values(this.res);
+    const skipped=all.filter(r=>r.skip).length,pass=all.filter(r=>r.pass).length;
+    $('test-sum').textContent=pass+' passed, '+(all.length-pass-skipped)+' failed, '+skipped+' not run';
+    $('run-btn').disabled=false;this.renderList(false);
   }
 };
 
@@ -3843,23 +3909,29 @@ const System={
   async health(){
     const dot=$('health-dot'),txt=$('health-txt'),cards=$('hc-grid'),det=$('sys-health');
     try{
-      const[lr,rr]=await Promise.all([fetch('/health/live'),fetch('/health/ready')]);
-      const live=await lr.json(),ready=await rr.json();
+      const[live,rr]=await Promise.all([okfetch('/health/live'),fetch('/health/ready')]);
+      // 503 is this check's own "not ready" answer; any other refusal is a check that did not run.
+      if(!rr.ok&&rr.status!==503)throw new Error('the readiness check failed ('+rr.status+')');
+      const ready=await rr.json();
       dot.className='dot'+(ready.healthy?'':' yellow');
-      txt.textContent=ready.healthy?'All systems operational':'Degraded';
+      txt.textContent=ready.healthy?'App ready':'Degraded';
       const up=live.details?.uptime_seconds||0;
       const h=Math.floor(up/3600),m=Math.floor((up%3600)/60);
       cards.innerHTML=
         '<div class="hc"><div class="hc-label">App server</div><div class="hc-val g">Running</div><div class="hc-sub">'+h+'h '+m+'m uptime</div></div>'+
-        '<div class="hc"><div class="hc-label">Gateway</div><div class="hc-val '+(ready.details?.gateway?.healthy?'g':'r')+'">'+(ready.details?.gateway?.healthy?ic('check')+' OK':ic('x')+' Down')+'</div><div class="hc-sub">'+esc(ready.details?.gateway?.message||'')+'</div></div>'+
-        '<div class="hc"><div class="hc-label">TTS</div><div class="hc-val '+(ready.details?.tts?.healthy?'g':'y')+'">'+(ready.details?.tts?.healthy?ic('check')+' Ready':ic('triangle-alert')+' Check')+'</div><div class="hc-sub">'+esc(ready.details?.tts?.message||'')+'</div></div>';
-      det.innerHTML=Object.entries(ready.details||{}).map(([k,v])=>'<div class="stat-r"><span class="stat-l">'+esc(k)+'</span><span class="stat-v '+(v.healthy?'g':'r')+'">'+(v.healthy?ic('check')+' OK':ic('x')+' Failed')+' · '+esc(v.message||'')+'</span></div>').join('')||'<div class="empty">No details</div>';
-    }catch(e){dot.className='dot red';txt.textContent='Error';cards.innerHTML='<div class="hc"><div class="hc-label">Status</div><div class="hc-val r">Error</div></div>'}
+        '<div class="hc"><div class="hc-label">Agent framework</div><div class="hc-val '+(ready.details?.gateway?.healthy?'g':'r')+'">'+(ready.details?.gateway?.healthy?ic('check')+' OK':ic('x')+' Down')+'</div><div class="hc-sub">'+esc(ready.details?.gateway?.message||'')+'</div></div>'+
+        '<div class="hc"><div class="hc-label">TTS</div><div class="hc-val '+(ready.details?.tts?.healthy?'g':'y')+'">'+(ready.details?.tts?.healthy?ic('check')+' Registered':ic('triangle-alert')+' Check')+'</div><div class="hc-sub">'+esc(ready.details?.tts?.message||'')+'</div></div>';
+      det.innerHTML=Object.entries(ready.details||{}).map(([k,v])=>'<div class="stat-r"><span class="stat-l">'+esc(k==='gateway'?'agent framework':k)+'</span><span class="stat-v '+(v.healthy?'g':'r')+'">'+(v.healthy?ic('check')+' OK':ic('x')+' Failed')+' · '+esc(v.message||'')+'</span></div>').join('')||'<div class="empty">No details</div>';
+    }catch(e){
+      dot.className='dot red';txt.textContent='Could not check';
+      cards.innerHTML='<div class="hc"><div class="hc-label">Status</div><div class="hc-val r">Could not check</div><div class="hc-sub">'+esc(e.message)+'</div></div>';
+      det.innerHTML='<div class="empty">Could not check: '+esc(e.message)+'</div>';
+    }
   },
   async stats(){
     const el=$('sys-stats');
     try{
-      const d=await(await fetch('/api/server-stats')).json();
+      const d=await okfetch('/api/server-stats');
       const cpu=d.cpu_percent||0;
       const ram=d.memory?.percent||d.ram_percent||0;
       const ramUsed=d.memory?.used_gb||d.ram_used_gb||'?';
@@ -3875,18 +3947,19 @@ const System={
         ['Uptime',d.uptime||'?',''],
         ['Top Process',(d.top_processes||[])[0]?.name||'?',''],
       ].map(([l,v,c])=>'<div class="stat-r"><span class="stat-l">'+l+'</span><span class="stat-v '+c+'">'+esc(String(v))+'</span></div>').join('');
-    }catch(e){el.innerHTML='<span style="color:var(--red)">'+esc(e.message)+'</span>'}
+    }catch(e){el.innerHTML='<span style="color:var(--red)">Could not read the server stats: '+esc(e.message)+'</span>'}
   },
   async checkGW(){
     const el=$('sys-gw');
     el.innerHTML='<div class="loading"><div class="spin"></div>Checking...</div>';
     try{
-      const d=await(await fetch('/api/admin/gateway/status')).json();
-      const ok=d.ok||d.healthy||d.connected;
-      el.innerHTML='<div class="stat-r"><span class="stat-l">Status</span><span class="stat-v '+(ok?'g':'r')+'">'+(ok?ic('check')+' Connected':ic('x')+' Disconnected')+'</span></div>'+
-        '<div class="stat-r"><span class="stat-l">Message</span><span class="stat-v">'+esc(d.message||d.error||'&mdash;')+'</span></div>'+
+      const d=await okfetch('/api/admin/gateway/status');
+      const ok=!!d.connected;
+      el.innerHTML='<div class="stat-r"><span class="stat-l">Framework</span><span class="stat-v">'+esc(d.gateway||'unknown')+'</span></div>'+
+        '<div class="stat-r"><span class="stat-l">Status</span><span class="stat-v '+(ok?'g':'r')+'">'+(ok?ic('check')+(d.checked==='settings'?' Set up (no live test)':' Connected'):ic('x')+' Disconnected')+'</span></div>'+
+        '<div class="stat-r"><span class="stat-l">Message</span><span class="stat-v">'+(d.message||d.error?esc(d.message||d.error):'&mdash;')+'</span></div>'+
         (d.latency_ms?'<div class="stat-r"><span class="stat-l">Latency</span><span class="stat-v">'+d.latency_ms+'ms</span></div>':'');
-    }catch(e){el.innerHTML='<span style="color:var(--red)">'+esc(e.message)+'</span>'}
+    }catch(e){el.innerHTML='<span style="color:var(--red)">Could not test the connection: '+esc(e.message)+'</span>'}
   },
   async resetSession(){
     if(!confirm('Reset voice session? Next message will be slower (cold start).'))return;
@@ -3967,36 +4040,34 @@ const Health={
 const Sessions={
   sessions:[], supported:true, gatewayId:null,
   async _rpc(method,params){
-    const r=await fetch('/api/admin/gateway/rpc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({method,params:params||{}})});
-    const d=await r.json();
-    return {ok:r.ok&&d.ok,result:d.result,error:d.error,code:r.status};
+    try{
+      const r=await fetch('/api/admin/gateway/rpc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({method,params:params||{}})});
+      const d=await r.json();
+      const err=!d.error||typeof d.error==='string'?d.error:d.error.message||JSON.stringify(d.error);
+      return {ok:r.ok&&d.ok,result:d.result,error:err,code:r.status};
+    }catch(e){return {ok:false,error:e.message}}
   },
   async load(){
     const el=$('sessions-content');
     el.innerHTML='<div class="loading"><div class="spin"></div>Loading...</div>';
-    // Gate on the catalog 'sessions' capability of the active gateway.
-    try{
-      const cat=await Catalog.get(true);
-      const gw=Catalog.list('gateway',cat).find(g=>(g.capabilities||[]).indexOf('sessions')>=0);
-      // Prefer the active gateway if it supports sessions; else any gateway that does.
-      let active=null;
-      try{const gd=await(await fetch('/api/admin/gateways')).json();active=gd.active_gateway;
-        const ag=Catalog.list('gateway',cat).find(g=>g.id===active);
-        if(ag&&(ag.capabilities||[]).indexOf('sessions')<0){
-          $('sessions-note').innerHTML='Active gateway <b>'+esc(active||'?')+'</b> does not expose sessions.';
-          el.innerHTML='<div class="empty"><div class="empty-icon">'+ic('layers')+'</div>The active agent gateway does not support session listing. Switch to a gateway with the <code>sessions</code> capability (e.g. openclaw).</div>';
-          return;
-        }
-      }catch(e){}
-      if(!gw){this.supported=false;el.innerHTML='<div class="empty"><div class="empty-icon">'+ic('layers')+'</div>No registered gateway exposes the <code>sessions</code> capability.</div>';return;}
-      this.gatewayId=active||gw.id;
-    }catch(e){}
-    const res=await this._rpc('sessions.list',{});
-    if(!res.ok){
-      el.innerHTML='<div class="empty"><div class="empty-icon">'+ic('triangle-alert')+'</div>Could not list sessions: '+esc(res.error||('HTTP '+res.code))+
-        '<br><br><span style="color:var(--dim);font-size:12px">The gateway may be down, or the active framework has no session API.</span></div>';
+    $('sessions-note').textContent='';
+    const say=(icon,html)=>{el.innerHTML='<div class="empty"><div class="empty-icon">'+ic(icon)+'</div>'+html+'</div>'};
+    let d;
+    try{d=await okfetch('/api/admin/gateways')}
+    catch(e){say('triangle-alert','Could not read which framework is in use: '+esc(e.message));return}
+    // The server's connection for this screen speaks to one framework only (rpc_gateway).
+    const rpc=d.rpc_gateway,active=d.active_gateway;
+    const gw=(d.gateways||[]).find(g=>g.id===rpc);
+    const name=esc(gw?.name||rpc||'?');
+    if(active!==rpc){
+      this.supported=false;
+      say('layers','The active agent runs on <b>'+esc(active||'an unknown framework')+'</b>. This screen can list sessions only for <b>'+name+'</b>, so there is nothing to show for your agent here.'+(gw&&gw.configured?'':' <b>'+name+'</b> is not set up on this server.'));
       return;
     }
+    if(!gw||!gw.configured){this.supported=false;say('layers','<b>'+name+'</b> is not set up on this server, so there are no sessions to list.');return}
+    this.supported=true;this.gatewayId=rpc;
+    const res=await this._rpc('sessions.list',{});
+    if(!res.ok){say('triangle-alert','Could not list sessions: '+esc(res.error||('HTTP '+res.code)));return}
     const r=res.result||{};
     this.sessions=r.sessions||r.list||(Array.isArray(r)?r:[]);
     this.render();
@@ -4010,14 +4081,14 @@ const Sessions={
   },
   render(){
     const el=$('sessions-content');
-    if(!this.sessions.length){el.innerHTML='<div class="empty"><div class="empty-icon">'+ic('layers')+'</div>No active sessions on '+esc(this.gatewayId||'gateway')+'.</div>';return;}
+    if(!this.sessions.length){el.innerHTML='<div class="empty"><div class="empty-icon">'+ic('layers')+'</div>No sessions on '+esc(this.gatewayId||'?')+'.</div>';return;}
     let html='<div class="box" style="padding:0;overflow:hidden"><table class="tbl">'+
-      '<thead><tr><th>Session</th><th>Agent</th><th>State</th><th>Age</th><th></th></tr></thead><tbody>';
+      '<thead><tr><th>Session</th><th>Agent</th><th>State</th><th>Last active</th><th></th></tr></thead><tbody>';
     html+=this.sessions.map((s,i)=>{
       const id=s.sessionKey||s.key||s.id||s.sessionId||('#'+i);
       const agent=s.agent||s.agentId||s.agent_uri||'&mdash;';
       const state=s.state||s.status||'&mdash;';
-      const age=this._age(s.startedAt||s.started_at||s.createdAt||s.created_at||s.ts||s.updatedAt);
+      const age=this._age(s.updatedAt||s.updated_at||s.ts||s.startedAt||s.started_at||s.createdAt||s.created_at);
       const idAttr=esc(String(id));
       return '<tr id="sess-row-'+esc(String(i))+'">'+
         '<td style="padding:9px 12px;font-family:var(--mono);font-size:11px">'+esc(String(id))+'</td>'+
@@ -4053,13 +4124,14 @@ const Sessions={
 // Update manager panel (WO-4.2) — preview / apply / verify / rollback.
 const Updates={
   status:null, preview:null,
+  _before:'',   // the build that was running before an update applied from here
   async load(){
     const el=$('updates-content');
     el.innerHTML='<div class="loading"><div class="spin"></div>Loading...</div>';
     try{
-      this.status=await(await fetch('/api/admin/update/status')).json();
+      this.status=await okfetch('/api/admin/update/status');
       this.render();
-    }catch(e){el.innerHTML='<div class="empty"><div class="empty-icon">'+ic('triangle-alert')+'</div>'+esc(e.message)+'</div>';}
+    }catch(e){el.innerHTML='<div class="empty"><div class="empty-icon">'+ic('triangle-alert')+'</div>Could not read the update status: '+esc(e.message)+'</div>';}
   },
   render(){
     const s=this.status||{};
@@ -4074,19 +4146,21 @@ const Updates={
     html+='<div class="box" style="padding:16px;margin-bottom:16px">'+
       '<div class="sect-label" style="margin-top:0">Actions</div>'+
       '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">'+
-        '<button class="btn btn-o" onclick="Updates.checkPreview()">Check for update (preview)</button>'+
+        (s.is_git_repo?'<button class="btn btn-o" onclick="Updates.checkPreview()">Check for update (preview)</button>':'')+
         '<button class="btn btn-o" onclick="Updates.verify()">Verify checkout</button>'+
         '<span id="upd-action-status" style="font-size:12px;color:var(--dim)"></span>'+
       '</div>'+
-      '<div style="font-size:11px;color:var(--dim);margin-top:8px">Preview and verify are read-only. Apply is guarded by an explicit confirmation. '+restartScopeBadge('ovui')+' after a successful apply.</div>'+
+      '<div style="font-size:11px;color:var(--dim);margin-top:8px">'+(s.is_git_repo
+        ?'Preview and verify are read-only. Apply is guarded by an explicit confirmation. '+restartScopeBadge('ovui')+' after a successful apply.'
+        :'This copy has no source checkout: it is updated by whoever hosts it, not from this screen.')+'</div>'+
     '</div>';
     html+='<div id="upd-preview"></div>';
-    // Rollback
-    html+='<div class="box" style="padding:16px;margin-top:16px">'+
+    // Rollback: only a source checkout has something to go back to.
+    if(s.is_git_repo)html+='<div class="box" style="padding:16px;margin-top:16px">'+
       '<div class="sect-label" style="margin-top:0">Rollback</div>'+
       '<div style="font-size:11px;color:var(--dim);margin-bottom:8px">Reset the checkout to a prior commit (git reset --hard + restore .pre-update backups). Use the commit you were on before an update.</div>'+
       '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+
-        '<input type="text" id="upd-rollback-sha" placeholder="target commit SHA" value="'+esc(s.commit||'')+'" style="min-width:220px;background:var(--panel3);border:1px solid var(--border);border-radius:6px;padding:7px 11px;color:var(--text);font-family:var(--mono);font-size:12px">'+
+        '<input type="text" id="upd-rollback-sha" placeholder="commit to go back to" value="'+esc(this._before)+'" style="min-width:220px;background:var(--panel3);border:1px solid var(--border);border-radius:6px;padding:7px 11px;color:var(--text);font-family:var(--mono);font-size:12px">'+
         '<button class="btn btn-d btn-sm" onclick="Updates.rollback()">Roll back</button>'+
         '<span id="upd-rollback-status" style="font-size:12px;color:var(--dim)"></span>'+
       '</div>'+
@@ -4096,7 +4170,7 @@ const Updates={
   async checkPreview(){
     const st=$('upd-action-status');if(st)st.textContent='Analysing upstream…';
     try{
-      const d=await(await fetch('/api/admin/update/preview')).json();
+      const d=await okfetch('/api/admin/update/preview');
       this.preview=d;
       if(st)st.textContent='';
       const el=$('upd-preview');
@@ -4120,16 +4194,16 @@ const Updates={
         '<span id="upd-apply-status" style="font-size:12px;color:var(--dim)"></span>'+
       '</div></div>';
       el.innerHTML=h;
-    }catch(e){if(st)st.textContent='';toast(e.message,'red');}
+    }catch(e){if(st)st.textContent='';$('upd-preview').innerHTML='<div class="box" style="padding:16px;color:var(--red)">Could not check for an update: '+esc(e.message)+'</div>';}
   },
   async verify(){
     const st=$('upd-action-status');if(st)st.textContent='Verifying…';
     try{
-      const d=await(await fetch('/api/admin/update/verify',{method:'POST'})).json();
+      const d=await okfetch('/api/admin/update/verify',{method:'POST'});
       if(st)st.textContent='';
       if(d.healthy)toast('Checkout healthy','green');
       else toast('Verify found issues: '+((d.errors||[]).join('; ')||'unknown'),'red');
-    }catch(e){if(st)st.textContent='';toast(e.message,'red');}
+    }catch(e){if(st)st.textContent='';toast('The check could not run: '+e.message,'red');}
   },
   async apply(){
     if(!confirm('Apply the update now? The app will attempt the update and restart. This runs against the live checkout.'))return;
@@ -4137,7 +4211,11 @@ const Updates={
     try{
       const r=await fetch('/api/admin/update/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirm:true})});
       const d=await r.json();
-      if(d.ok){if(st)st.textContent=(d.status||'done')+' via '+(d.method||'?')+' — restarting…';toast('Update '+(d.status||'applied'),'green');}
+      if(r.ok&&d.ok&&d.status==='current'){if(st)st.textContent='Already up to date. Nothing was changed.';toast('Already up to date','blue');}
+      else if(r.ok&&d.ok){
+        this._before=this.status?.commit||'';const back=$('upd-rollback-sha');if(back)back.value=this._before;
+        if(st)st.textContent=(d.status||'done')+' via '+(d.method||'?')+' — restarting…';toast('Update '+(d.status||'applied'),'green');
+      }
       else{if(st)st.textContent=d.error||d.reason||'failed';toast('Update failed: '+(d.error||d.reason||d.status||'?'),'red');}
     }catch(e){if(st)st.textContent=e.message;toast(e.message,'red');}
   },
@@ -4149,7 +4227,7 @@ const Updates={
     try{
       const r=await fetch('/api/admin/update/rollback',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target_commit:sha})});
       const d=await r.json();
-      if(d.ok){if(st)st.textContent=d.message||'Rolled back';toast('Rolled back to '+sha,'green');}
+      if(r.ok&&d.ok){toast('Rolled back to '+sha+'. Restart the app to load it.','green');this.load();}
       else{if(st)st.textContent=d.error||'Failed';toast(d.error||'Rollback failed','red');}
     }catch(e){if(st)st.textContent=e.message;toast(e.message,'red');}
   }
@@ -4172,19 +4250,21 @@ const Tools={
   async transcripts(){
     const el=$('tools-content');el.innerHTML='<div class="loading"><div class="spin"></div>Loading...</div>';
     try{
-      const list=await(await fetch('/api/transcripts')).json();
-      if(!Array.isArray(list)||!list.length){el.innerHTML='<div class="empty"><div class="empty-icon">'+ic('file')+'</div>No transcripts</div>';return;}
-      el.innerHTML='<div class="box" style="padding:0;overflow:hidden"><table class="tbl"><thead><tr><th>Title</th><th>Date</th><th>Words</th><th></th></tr></thead><tbody>'+
+      const list=await okfetch('/api/transcripts');
+      const what='Transcripts saved from the app. Voice conversations are not listed on this screen.';
+      if(!Array.isArray(list)||!list.length){el.innerHTML='<div class="empty"><div class="empty-icon">'+ic('file')+'</div>No saved transcripts.<br>'+what+'</div>';return;}
+      el.innerHTML='<div style="font-size:12px;color:var(--dim);margin-bottom:8px">'+what+'</div><div class="box" style="padding:0;overflow:hidden"><table class="tbl"><thead><tr><th>Title</th><th>Date</th><th>Words</th><th></th></tr></thead><tbody>'+
         list.map(t=>'<tr><td style="padding:8px 12px">'+esc(t.title||t.filename)+'</td><td style="padding:8px 12px;color:var(--dim);font-size:12px">'+esc(t.date||'')+'</td><td style="padding:8px 12px;color:var(--dim)">'+esc(String(t.words||0))+'</td>'+
           '<td style="padding:8px 12px;text-align:right"><button class="btn btn-o btn-sm" data-a="'+esc(t.date||'')+'" data-b="'+esc(t.filename||'')+'" onclick="Tools.readTranscript(this.dataset.a,this.dataset.b)">View</button></td></tr>').join('')+
         '</tbody></table></div><div id="tools-transcript-view" style="margin-top:12px"></div>';
-    }catch(e){el.innerHTML='<div class="empty">'+esc(e.message)+'</div>';}
+    }catch(e){el.innerHTML='<div class="empty">Could not load the transcripts: '+esc(e.message)+'</div>';}
   },
   async readTranscript(date,file){
     const v=$('tools-transcript-view');if(!v)return;
     v.innerHTML='<div class="loading"><div class="spin"></div></div>';
     try{
       const r=await fetch('/api/transcripts/'+encodeURIComponent(date)+'/'+encodeURIComponent(file));
+      if(!r.ok)throw new Error('the transcript could not be read ('+r.status+')');
       const txt=await r.text();
       v.innerHTML='<div class="box" style="padding:12px"><pre style="max-height:420px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:12px;color:var(--text)">'+esc(txt)+'</pre></div>';
     }catch(e){v.innerHTML='<div class="empty">'+esc(e.message)+'</div>';}
@@ -4192,46 +4272,47 @@ const Tools={
   async usage(){
     const el=$('tools-content');el.innerHTML='<div class="loading"><div class="spin"></div>Loading...</div>';
     try{
-      if(!this._user){try{const me=await(await fetch('/api/auth/me')).json();this._user=me.username||'default';}catch(e){this._user='default';}}
-      const[uR,dR]=await Promise.all([
-        fetch('/api/usage/'+encodeURIComponent(this._user)).then(r=>r.ok?r.json():null).catch(()=>null),
-        fetch('/api/diagnostics').then(r=>r.ok?r.json():null).catch(()=>null)
-      ]);
-      let html='<div class="box" style="padding:16px;margin-bottom:16px"><div class="sect-label" style="margin-top:0">Usage &mdash; '+esc(this._user)+'</div>';
-      if(uR){
-        html+='<div class="stat-r"><span class="stat-l">Used this month</span><span class="stat-v">'+esc(String(uR.used))+'</span></div>'+
-          '<div class="stat-r"><span class="stat-l">Limit</span><span class="stat-v">'+(uR.limit===-1?'unlimited':esc(String(uR.limit)))+'</span></div>'+
-          '<div class="stat-r"><span class="stat-l">Remaining</span><span class="stat-v">'+(uR.remaining===-1?'∞':esc(String(uR.remaining)))+'</span></div>'+
-          '<div class="stat-r"><span class="stat-l">Allowed</span><span class="stat-v '+(uR.allowed?'g':'r')+'">'+(uR.allowed?'yes':'no')+'</span></div>';
-      }else html+='<div style="color:var(--dim);font-size:12px">Usage unavailable for this user.</div>';
+      if(!this._user){try{this._user=(await okfetch('/api/auth/me')).username||'default';}catch(e){}}
+      // The counter is kept per signed-in person; without a sign-in, per account.
+      const who=window.Clerk?.user?.id||this._user||'default';
+      const[uR,dR]=await Promise.allSettled([okfetch('/api/usage/'+encodeURIComponent(who)),okfetch('/api/diagnostics')]);
+      const row=(l,v)=>'<div class="stat-r"><span class="stat-l">'+l+'</span><span class="stat-v">'+v+'</span></div>';
+      let html='<div class="box" style="padding:16px;margin-bottom:16px"><div class="sect-label" style="margin-top:0">Usage</div>';
+      const turns=dR.status==='fulfilled'?dR.value.turns:null;
+      html+=turns?row('Voice turns answered this month',esc(String(turns.this_month)))+row('In the last hour',esc(String(turns.last_hour)))
+        :'<div style="color:var(--dim);font-size:12px">The number of voice turns could not be read.</div>';
+      if(uR.status!=='fulfilled')html+='<div style="color:var(--red);font-size:12px">The monthly counter could not be read: '+esc(uR.reason.message)+'</div>';
+      else if(uR.value.used>0)html+=row('Messages on the monthly counter',esc(String(uR.value.used))+(uR.value.limit===-1?'':' of '+esc(String(uR.value.limit))))+
+        '<div style="color:var(--dim);font-size:12px">The app does not stop at this number.</div>';
+      else html+='<div style="color:var(--dim);font-size:12px">Nothing is counted against a monthly limit here.</div>';
       html+='</div>';
-      if(dR){
-        html+='<div class="box" style="padding:16px"><div class="sect-label" style="margin-top:0">Diagnostics</div><pre style="max-height:360px;overflow:auto;white-space:pre-wrap;font-size:11px;color:var(--text)">'+esc(JSON.stringify(dR,null,2))+'</pre></div>';
-      }
+      if(dR.status==='fulfilled'){
+        html+='<div class="box" style="padding:16px"><div class="sect-label" style="margin-top:0">Diagnostics</div><pre style="max-height:360px;overflow:auto;white-space:pre-wrap;font-size:11px;color:var(--text)">'+esc(JSON.stringify(dR.value,null,2))+'</pre></div>';
+      }else html+='<div class="box" style="padding:16px;color:var(--red)">Could not load the diagnostics: '+esc(dR.reason.message)+'</div>';
       el.innerHTML=html;
     }catch(e){el.innerHTML='<div class="empty">'+esc(e.message)+'</div>';}
   },
   async issues(){
     const el=$('tools-content');el.innerHTML='<div class="loading"><div class="spin"></div>Loading...</div>';
     try{
-      const list=await(await fetch('/api/report-issues')).json();
+      const list=await okfetch('/api/report-issues');
       if(!Array.isArray(list)||!list.length){el.innerHTML='<div class="empty"><div class="empty-icon">'+ic('bug')+'</div>No reported issues</div>';return;}
       el.innerHTML='<div class="box" style="padding:0;overflow:hidden"><table class="tbl"><thead><tr><th>When</th><th>Category</th><th>Message</th></tr></thead><tbody>'+
-        list.map(r=>'<tr><td style="padding:8px 12px;color:var(--dim);font-size:12px;white-space:nowrap">'+esc(r.timestamp||r.ts||r.created_at||'')+'</td><td style="padding:8px 12px">'+esc(r.category||r.type||'&mdash;')+'</td><td style="padding:8px 12px;font-size:12px">'+esc(r.message||r.description||r.text||JSON.stringify(r).slice(0,200))+'</td></tr>').join('')+
+        list.map(r=>'<tr><td style="padding:8px 12px;color:var(--dim);font-size:12px;white-space:nowrap">'+esc(r.timestamp||r.ts||r.created_at||'')+'</td><td style="padding:8px 12px">'+(r.category||r.type?esc(r.category||r.type):'&mdash;')+'</td><td style="padding:8px 12px;font-size:12px">'+esc(r.message||r.description||r.text||JSON.stringify(r).slice(0,200))+'</td></tr>').join('')+
         '</tbody></table></div>';
-    }catch(e){el.innerHTML='<div class="empty">'+esc(e.message)+'</div>';}
+    }catch(e){el.innerHTML='<div class="empty">Could not load the reported issues: '+esc(e.message)+'</div>';}
   },
   async greetings(){
     const el=$('tools-content');el.innerHTML='<div class="loading"><div class="spin"></div>Loading...</div>';
     try{
-      this._greetings=await(await fetch('/api/greetings')).json();
+      this._greetings=await okfetch('/api/greetings');
       const g=(this._greetings&&this._greetings.greetings)||{};
       const contextual=g.contextual||[];
       const next=this._greetings.next_greeting||'';
       let html='<div class="box" style="padding:16px;margin-bottom:16px"><div class="sect-label" style="margin-top:0">Queue next greeting</div>'+
-        '<div style="font-size:11px;color:var(--dim);margin-bottom:8px">One-shot &mdash; used at the very next session start, then cleared.'+(next?' Currently queued: <b>'+esc(next)+'</b>':'')+'</div>'+
+        '<div style="font-size:11px;color:var(--dim);margin-bottom:8px">The voice app no longer speaks from this list: the agent writes its own greeting. A tool or add-on that asks for a greeting gets the queued one, once.'+(next?' Currently queued: <b>'+esc(next)+'</b>':'')+'</div>'+
         '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+
-          '<input type="text" id="tools-greet-next" placeholder="Welcome back, Mike." maxlength="300" style="flex:1;min-width:220px;background:var(--panel3);border:1px solid var(--border);border-radius:6px;padding:7px 11px;color:var(--text);font-size:13px">'+
+          '<input type="text" id="tools-greet-next" placeholder="Welcome back." maxlength="300" style="flex:1;min-width:220px;background:var(--panel3);border:1px solid var(--border);border-radius:6px;padding:7px 11px;color:var(--text);font-size:13px">'+
           '<button class="btn btn-g btn-sm" onclick="Tools.queueGreeting()">Queue</button>'+
         '</div></div>';
       html+='<div class="box" style="padding:16px;margin-bottom:16px"><div class="sect-label" style="margin-top:0">Add contextual greeting</div>'+
@@ -4246,7 +4327,7 @@ const Tools={
       const cats=[];Object.entries(g.generic||{}).forEach(([k,v])=>cats.push([k,(v||[]).length]));
       if(cats.length)html+='<div class="box" style="padding:16px;margin-top:16px"><div class="sect-label" style="margin-top:0">Generic pools (read-only)</div>'+cats.map(([k,n])=>'<div class="stat-r"><span class="stat-l">'+esc(k)+'</span><span class="stat-v">'+n+'</span></div>').join('')+'</div>';
       el.innerHTML=html;
-    }catch(e){el.innerHTML='<div class="empty">'+esc(e.message)+'</div>';}
+    }catch(e){el.innerHTML='<div class="empty">Could not load the greetings: '+esc(e.message)+'</div>';}
   },
   async queueGreeting(){
     const v=($('tools-greet-next')?.value||'').trim();if(!v){toast('Enter a greeting','yellow');return;}
@@ -4295,6 +4376,7 @@ document.addEventListener('keydown',function(e){
 const CustomFaces = {
   faces: {},
   _editingId: null,
+  _loaded: false,   // the editor holds the face's own text, so it may be saved
   _moodIdx: 0,
   _moods: ['neutral','happy','sad','angry','thinking','surprised','listening'],
 
@@ -4302,7 +4384,7 @@ const CustomFaces = {
     const grid = $('faces-grid');
     grid.innerHTML = '<div class="loading"><div class="spin"></div>Loading...</div>';
     try {
-      const d = await (await fetch('/api/custom-faces?sync=1')).json();
+      const d = await okfetch('/api/custom-faces?sync=1');
       this.faces = d.faces || {};
       this.render();
     } catch(e) {
@@ -4351,12 +4433,21 @@ const CustomFaces = {
     $('faces-editor-title').textContent = (this.faces[slug]?.name || slug);
     $('faces-editor-id').textContent = 'custom:' + slug;
     const code = $('faces-editor-code');
+    this._loaded = false;
     code.value = 'Loading...';
+    code.readOnly = true;
     try {
-      const d = await (await fetch('/api/custom-faces/' + encodeURIComponent(slug) + '?source=1')).json();
-      code.value = d.source || '<!-- Source not available -->';
+      const d = await okfetch('/api/custom-faces/' + encodeURIComponent(slug) + '?source=1');
+      if (typeof d.source !== 'string') throw new Error('the file is not there');
+      if (this._editingId !== slug) return;
+      code.value = d.source;
+      code.readOnly = false;
+      this._loaded = true;
       this.refreshPreview();
-    } catch(e) { code.value = '<!-- Error loading source: ' + e.message + ' -->'; }
+    } catch(e) {
+      code.value = '';
+      toast('Could not open the face, so nothing can be saved: ' + e.message, 'red');
+    }
     // Scroll editor into view
     $('faces-editor').scrollIntoView({ behavior: 'smooth', block: 'start' });
     // Tab key inserts spaces instead of changing focus
@@ -4377,16 +4468,18 @@ const CustomFaces = {
     const code = $('faces-editor-code');
     code.removeEventListener('keydown', this._tabHandler);
     this._editingId = null;
+    this._loaded = false;
   },
 
   async saveEditor() {
     if (!this._editingId) return;
+    if (!this._loaded) { toast('The face is not loaded, so nothing was saved', 'yellow'); return; }
     const html = $('faces-editor-code').value;
     try {
       const r = await fetch('/api/custom-faces', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({ html, filename: this._editingId + '.html' })
+        body: JSON.stringify({ html, filename: this.faces[this._editingId]?.filename || this._editingId + '.html' })
       });
       if (r.ok) {
         toast('Face saved', 'green');
@@ -4424,18 +4517,20 @@ const CustomFaces = {
     try {
       // Write to the ACTIVE profile — hardcoding 'default' changed the wrong
       // profile's face whenever a non-default profile was active.
-      let pid = 'default';
-      try {
-        const act = await (await fetch('/api/profiles/active')).json();
-        if (act && act.id) pid = act.id;
-      } catch(e0) {}
-      await fetch('/api/profiles/' + pid, {
+      const act = await okfetch('/api/profiles/active');
+      if (!act.id) throw new Error('the active profile could not be read');
+      await okfetch('/api/profiles/' + encodeURIComponent(act.id), {
         method: 'PUT',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({ ui: { face_mode: faceId } })
       });
-      toast('Face activated: ' + faceId, 'green');
-    } catch(e) { toast(e.message, 'red'); }
+      toast('Face activated: ' + faceId + ' for ' + (act.name || act.id), 'green');
+    } catch(e) { toast('Face not activated: ' + e.message, 'red'); }
+  },
+
+  // A face is its file: writing another one under the same name replaces it.
+  _mayReplace(slug) {
+    return !this.faces[slug] || confirm('A face called "' + slug + '" already exists. Replace its content?');
   },
 
   preview(slug) {
@@ -4459,11 +4554,12 @@ const CustomFaces = {
   async createFromTemplate() {
     const name = prompt('Face name:', 'My Custom Face');
     if (!name) return;
+    const slug = name.toLowerCase().replace(/[^\w\s-]/g, '').replace(/[\s_]+/g, '-').replace(/-+/g, '-').trim() || 'custom-face';
+    if (!this._mayReplace(slug)) return;
     try {
       const r = await fetch('/api/custom-faces/template');
       if (!r.ok) throw new Error('Template not found');
       const html = await r.text();
-      const slug = name.toLowerCase().replace(/[^\w\s-]/g, '').replace(/[\s_]+/g, '-').replace(/-+/g, '-').trim() || 'custom-face';
       const finalHtml = html.replace(/content="Template Face"/g, 'content="' + name.replace(/"/g, '&quot;') + '"');
       const cr = await fetch('/api/custom-faces', {
         method: 'POST',
@@ -4486,6 +4582,7 @@ const CustomFaces = {
     try {
       const html = await file.text();
       const slug = file.name.replace(/\.html?$/i, '').replace(/[^\w-]/g, '-').replace(/-+/g, '-') || 'uploaded-face';
+      if (!this._mayReplace(slug)) return;
       const r = await fetch('/api/custom-faces', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
@@ -4510,7 +4607,7 @@ const CustomFaces = {
       // built pages (the exact promote use-case) are missing. Cache-buster because
       // this endpoint is otherwise served from HTTP cache (2026-08-18, test-dev).
       await fetch('/api/canvas/manifest/sync', { method: 'POST' }).catch(() => {});
-      const d = await (await fetch('/api/canvas/manifest?t=' + Date.now())).json();
+      const d = await okfetch('/api/canvas/manifest?t=' + Date.now());
       const pages = Object.keys(d.pages || {}).sort();
       if (!pages.length) { select.innerHTML = '<option value="">No canvas pages found</option>'; return; }
       select.innerHTML = pages.map(id =>
@@ -4523,6 +4620,7 @@ const CustomFaces = {
     const select = $('faces-promote-select');
     const pageId = select.value;
     if (!pageId) { toast('Select a page first', 'yellow'); return; }
+    if (!this._mayReplace(pageId)) return;
     try {
       const r = await fetch('/api/custom-faces/promote', {
         method: 'POST',
@@ -4546,7 +4644,7 @@ const CanvasPages = {
     const el = $('canvas-pages-list');
     el.innerHTML = '<div class="loading"><div class="spin"></div>Loading...</div>';
     try {
-      const d = await (await fetch('/api/canvas/manifest')).json();
+      const d = await okfetch('/api/canvas/manifest');
       this.pages = d.pages || {};
       this.render();
     } catch(e) {
@@ -4634,7 +4732,7 @@ const CanvasPages = {
         headers: {'Content-Type':'application/json'},
         body: JSON.stringify({is_public: newPublic})
       });
-      if (!r.ok) throw new Error('HTTP ' + r.status);
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
       this.pages[id].is_public = newPublic;
       this.render();
       toast((newPublic ? 'Public: ' : 'Private: ') + esc(page.display_name||id), newPublic?'green':'blue');
@@ -4666,7 +4764,7 @@ const CanvasPages = {
         headers: {'Content-Type':'application/json'},
         body: JSON.stringify({is_locked: newLocked})
       });
-      if (!r.ok) throw new Error('HTTP ' + r.status);
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
       this.pages[id].is_locked = newLocked;
       this.render();
       toast((newLocked ? 'Locked: ' : 'Unlocked: ') + esc(page.display_name||id), newLocked?'yellow':'blue');
@@ -4680,7 +4778,7 @@ const CanvasPages = {
     if (!confirm('Delete canvas page "'+name+'"?\n\nThe file will be archived (.bak), not permanently removed.')) return;
     try {
       const r = await fetch('/api/canvas/manifest/page/'+id, {method: 'DELETE'});
-      if (!r.ok) throw new Error('HTTP ' + r.status);
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
       delete this.pages[id];
       this.render();
       toast('Deleted: ' + name, 'green');

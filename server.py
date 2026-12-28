@@ -897,6 +897,7 @@ def session_reset():
 def diagnostics():
     """Diagnostic dashboard — uptime, active config, recent timing metrics."""
     import resource
+    from services.diagnostics_facts import last_hour_cutoff, turn_counts, voice_setup
 
     uptime_seconds = int(time.time() - SERVER_START_TIME)
     uptime_h = uptime_seconds // 3600
@@ -913,11 +914,11 @@ def diagnostics():
             "started_at": datetime.fromtimestamp(SERVER_START_TIME).isoformat(),
         },
         "config": {
-            "gateway_url": os.getenv("CLAWDBOT_GATEWAY_URL", "ws://127.0.0.1:18791"),
+            **voice_setup(),
             "session_key": get_voice_session_key(),
-            "tts_provider": os.getenv("DEFAULT_TTS_PROVIDER", "groq"),
             "port": os.getenv("PORT", "5001"),
         },
+        "turns": turn_counts(DB_PATH),
     }
 
     try:
@@ -944,8 +945,8 @@ def diagnostics():
                    MAX(total_ms) as max_total_ms,
                    MIN(total_ms) as min_total_ms
             FROM conversation_metrics
-            WHERE created_at > datetime('now', '-1 hour')
-        """)
+            WHERE created_at > ?
+        """, (last_hour_cutoff(),))
         stats = dict(c.fetchone() or {})
         for key in ("avg_total_ms", "avg_llm_ms", "avg_tts_ms", "avg_handshake_ms"):
             if stats.get(key) is not None:

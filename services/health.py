@@ -166,6 +166,25 @@ def _comms_brain_target() -> Tuple[str, int]:
     return host, int(os.getenv("VOICE_BRIDGE_PORT", "18797"))
 
 
+def _check_registered(gateway_id: str):
+    """The registered framework's own cheap probe, or None when no framework of that name is registered."""
+    try:
+        from services.gateway_manager import gateway_manager
+        gw = gateway_manager.get(gateway_id)
+        if gw is None:
+            return None
+        if not gw.is_configured():
+            return CheckResult(healthy=False, message=f"{gateway_id} is not set up")
+        healthy, latency = gw.check_health()
+    except Exception:   # no detail: /health/ready is answered without a sign-in
+        return CheckResult(healthy=False, message=f"{gateway_id} could not be checked")
+    if not healthy:
+        return CheckResult(healthy=False, message=f"{gateway_id} is not reachable")
+    if latency is None:   # the framework has no live probe: its settings are all that was looked at
+        return CheckResult(healthy=True, message=f"{gateway_id} is set up", details={"checked": "settings"})
+    return CheckResult(healthy=True, message=f"{gateway_id} is reachable", details={"checked": "live"})
+
+
 def _check_comms_brain() -> CheckResult:
     """Cheap local HTTP /health probe for comms-brain voice-bridge (:18797)."""
     host, port = _comms_brain_target()
@@ -202,8 +221,13 @@ def _check_gateway() -> CheckResult:
     persistent GatewayConnection's live `_connected` flag, else fall back to a
     cheap local TCP connect to the OpenClaw gateway host:port.
     """
-    if _active_gateway_id() == "comms-brain":
+    active = _active_gateway_id()
+    if active == "comms-brain":
         return _check_comms_brain()
+    if active != "openclaw":
+        registered = _check_registered(active)
+        if registered is not None:
+            return registered
 
     token = os.getenv("CLAWDBOT_AUTH_TOKEN")
     if not token:

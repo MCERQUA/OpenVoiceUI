@@ -56,6 +56,9 @@ METRICS_PATH = REFACTOR_STATE_DIR / 'metrics.json'
 # ---------------------------------------------------------------------------
 
 GATEWAY_URL = os.getenv('CLAWDBOT_GATEWAY_URL', 'ws://127.0.0.1:18791')
+# The one framework this module's RPC connection speaks to (sessions, AI config). The admin page is told, so it
+# never shows that framework's answers as those of another one.
+RPC_GATEWAY_ID = 'openclaw'
 GATEWAY_AUTH_TOKEN = None  # read at call time so env changes propagate
 
 
@@ -236,11 +239,18 @@ def gateway_status():
     Ping the Gateway — connect, handshake, disconnect.
     Returns 200 with {"connected": true} on success.
     """
+    active = _active_gateway_id()
+    if active and active != RPC_GATEWAY_ID:
+        from services.health import _check_gateway
+        check = _check_gateway()
+        return jsonify({"connected": bool(check.healthy), "gateway": active, "rpc_gateway": RPC_GATEWAY_ID,
+                        "message": check.message, "checked": (check.details or {}).get("checked")})
+    which = {"gateway": RPC_GATEWAY_ID, "rpc_gateway": RPC_GATEWAY_ID}
     result = _run_rpc('ping', {}, timeout=8.0)
     # A 'ping' method may not exist on all gateways; what matters is whether
     # the handshake succeeded.  The helper returns ok=True if auth worked.
     if result['ok']:
-        return jsonify({"connected": True, "gateway_url": GATEWAY_URL})
+        return jsonify({"connected": True, "gateway_url": GATEWAY_URL, **which})
     # If ping method not found but handshake worked the error will say so
     err = result.get('error', '')
     err_str = str(err).lower() if err else ''
@@ -259,9 +269,10 @@ def gateway_status():
     )
     return jsonify({
         "connected": auth_ok,
-        "message": "Handshake OK (ping restricted)" if auth_ok else "Auth failed",
+        "message": "Handshake OK (ping restricted)" if auth_ok else str(err or "Not connected"),
         "gateway_url": GATEWAY_URL,
         "detail": err,
+        **which,
     }), 200
 
 
@@ -590,6 +601,16 @@ def install_start():
     return _Response(generate(), mimetype='text/event-stream', headers={'Cache-Control':'no-cache','X-Accel-Buffering':'no'})
 
 
+def _within_hours(stamp, hours) -> bool:
+    try:
+        when = datetime.fromisoformat(str(stamp).replace('Z', '+00:00'))
+    except ValueError:
+        return False
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - when).total_seconds() <= hours * 3600
+
+
 # ---------------------------------------------------------------------------
 # GET /api/admin/clients — list all clients with status
 # ---------------------------------------------------------------------------
@@ -597,7 +618,7 @@ def install_start():
 @admin_bp.route('/api/admin/clients', methods=['GET'])
 def list_clients():
     """Scan OVU_CLIENTS_ROOT for all client directories and report status."""
-    from services.paths import clients_root
+    from services.paths import RUNTIME_DIR, clients_root
     clients_dir = clients_root()
     if clients_dir is None or not clients_dir.is_dir():
         return jsonify({"clients": [], "error": "No clients root configured (OVU_CLIENTS_ROOT)"})
@@ -610,7 +631,16 @@ def list_clients():
             continue
 
         username = entry.name
-        client = {"username": username, "domain": f"{username}.jam-bot.com"}
+        # The address the client's own compose settings name; none is guessed.
+        domain = None
+        try:
+            for line in (entry / 'compose' / '.env').read_text().splitlines():
+                if line.startswith('DOMAIN='):
+                    value = line.split('=', 1)[1].strip().strip('"\'')
+                    domain = value if value and all(c.isalnum() or c in '.-' for c in value) else None
+        except (OSError, UnicodeDecodeError):
+            pass
+        client = {"username": username, "domain": domain}
 
         # Read host port from docker-compose.yml (format: "5003:5001")
         compose_file = entry / 'compose' / 'docker-compose.yml'
@@ -627,7 +657,7 @@ def list_clients():
         client['port'] = port
 
         # Check monitoring events for last activity
-        events_file = Path(f'/app/runtime/monitoring-events/{username}.jsonl')
+        events_file = RUNTIME_DIR / 'monitoring-events' / f'{username}.jsonl'
         last_activity = None
         ovu_status = 'unknown'
         oc_status = 'unknown'
@@ -640,6 +670,10 @@ def list_clients():
                         evt = json.loads(line)
                         if not last_activity:
                             last_activity = evt.get('ts', '')
+                        # A log says what happened, not what runs now: only a sign from the last
+                        # two hours counts, and silence is "unknown", never "stopped".
+                        if not _within_hours(evt.get('ts'), 2):
+                            continue
                         etype = evt.get('type', '')
                         if etype == 'startup' and evt.get('source') == 'ovu':
                             ovu_status = 'running'
@@ -650,20 +684,8 @@ def list_clients():
             except Exception:
                 pass
 
-        # If no recent events (>2h old), mark as likely suspended
-        if last_activity and ovu_status == 'unknown' and oc_status == 'unknown':
-            try:
-                from datetime import datetime as _dt
-                last_ts = _dt.fromisoformat(last_activity.replace('Z', '+00:00'))
-                age_hours = (datetime.now(timezone.utc) - last_ts).total_seconds() / 3600
-                if age_hours > 2:
-                    ovu_status = 'suspended'
-                    oc_status = 'suspended'
-            except Exception:
-                pass
-
         client['ovu_status'] = ovu_status
-        client['openclaw_status'] = oc_status
+        client['agent_status'] = oc_status
         client['last_activity'] = last_activity
 
         clients.append(client)
@@ -1066,6 +1088,7 @@ def admin_gateways():
     return jsonify({
         'gateways': gateways,
         'active_gateway': _active_gateway_id(),
+        'rpc_gateway': RPC_GATEWAY_ID,
     })
 
 
@@ -1236,13 +1259,16 @@ def admin_update_status():
                 pkg_version = json.loads(pf.read_text()).get('version', '')
             except Exception:
                 pass
+        is_git = (_PROJECT_ROOT / '.git').is_dir()
+        if is_git:   # version.json is written by an update, not by a rollback: the checkout itself is now
+            version = {**version, 'commit': mgr._current_commit(), 'branch': mgr._current_branch()}
         return jsonify({
             'commit': version.get('commit', 'unknown'),
             'branch': version.get('branch', 'unknown'),
             'date': version.get('date', 'unknown'),
             'version': pkg_version,
             'deployment_type': mgr.detect_deployment_type(),
-            'is_git_repo': (_PROJECT_ROOT / '.git').is_dir(),
+            'is_git_repo': is_git,
         })
     except Exception as exc:
         logger.error("admin update status failed: %s", exc)
@@ -1304,7 +1330,8 @@ def admin_update_rollback():
         return jsonify({'ok': False, 'error': 'target_commit must be a git SHA (7-40 hex chars)'}), 400
     try:
         mgr = _update_manager()
-        mgr.rollback(target)
+        if not mgr.rollback(target):
+            return jsonify({'ok': False, 'error': f'Could not go back to {target}. Nothing was changed.'}), 500
         return jsonify({'ok': True, 'rolled_back_to': target,
                         'message': 'Rolled back. Restart the app to load the reverted code.'})
     except Exception as exc:
