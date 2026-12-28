@@ -2185,14 +2185,28 @@ const Tests={
 // (or an old backend without the endpoint) still shows sensible options.
 const Catalog={
   _data:null,
-  async get(force){
-    if(this._data&&!force)return this._data;
-    try{const r=await fetch('/api/services/catalog');if(r.ok){this._data=await r.json();return this._data}}catch(e){}
-    return this._data||{services:[],credential_status:{}};
+  // Always asks the server: a kept copy showed a key or a framework as it was before the last save.
+  // When the server cannot be asked, `error` says why (the last answer comes with it).
+  async get(){
+    let why='';
+    try{const r=await fetch('/api/services/catalog');if(r.ok){this._data=await r.json();return this._data}why='HTTP '+r.status}
+    catch(e){why=e.message}
+    return {...(this._data||{services:[],credential_status:{}}),error:why};
   },
   // Return [{id,name,...descriptor}] for a service type, or [] if unavailable.
   list(type,data){return ((data||this._data||{}).services||[]).filter(s=>s.service===type)},
-  cred(id,data){return ((data||this._data||{}).credential_status||{})[id]||null}
+  cred(id,data){return ((data||this._data||{}).credential_status||{})[id]||null},
+  // The one set of words for the state of a voice, speech service or key: Health and the voice screens use it.
+  state(healthy,h){
+    h=h||{};
+    if(h.configured===false)return {word:'not set up',cls:'b-gray'};
+    if(h.checked==='browser')return {word:'in the browser',cls:'b-gray'};
+    if(h.checked==='key'||h.checked==='none'){
+      const k=h.key||(h.checked==='none'?{state:'not_needed',words:'no key needed'}:healthy?{state:'saved',words:'key saved'}:{state:'none',words:'no key'});
+      return {word:k.words,cls:{saved:'b-gray',not_needed:'b-gray',none:'b-red'}[k.state]||'b-yellow'};
+    }
+    return healthy?{word:'healthy',cls:'b-green'}:{word:'unhealthy',cls:'b-red'};
+  }
 };
 
 // Agent Framework — cards per registered gateway (WO-2.2)
@@ -2496,91 +2510,105 @@ const Providers={
 
 // Voice: TTS (WO-3.1) — provider/voice override, fallback-chain editor, test-speak
 const TTS={
-  profileId:null, providers:[], voicesByProv:{}, sel:{provider:'supertonic',voice:''},
-  fallback:{chain:{},voice_gender:{},provider_ids:[]}, credStatus:{},
-  defaultProvider:'', clones:[],
+  profileId:null, providers:[], voicesByProv:{}, sel:{provider:'',voice:''}, saved:{provider:'',voice:''},
+  fallback:{chain:{},voice_gender:{},provider_ids:[]}, catalog:{},
+  defaultProvider:'', savedDefaultProvider:'', defaultVoices:{}, clones:[], errors:{},
+  async _ask(url){
+    try{const r=await fetch(url);if(!r.ok)return {error:'HTTP '+r.status};return {d:await r.json()}}
+    catch(e){return {error:e.message}}
+  },
   async load(){
     const el=$('tts-content');
     el.innerHTML='<div class="loading"><div class="spin"></div>Loading...</div>';
     try{
       const[cat,provR,profR,fbR,voicesR]=await Promise.all([
-        Catalog.get(true),
-        fetch('/api/tts/providers').then(r=>r.ok?r.json():{providers:[]}).catch(()=>({providers:[]})),
-        fetch('/api/profiles/active').then(r=>r.ok?r.json():null).catch(()=>null),
-        fetch('/api/admin/tts-fallback').then(r=>r.ok?r.json():null).catch(()=>null),
-        fetch('/api/tts/voices').then(r=>r.ok?r.json():null).catch(()=>null)
+        Catalog.get(),
+        this._ask('/api/tts/providers'),
+        this._ask('/api/profiles/active'),
+        this._ask('/api/admin/tts-fallback'),
+        this._ask('/api/tts/voices')
       ]);
-      this.credStatus=(cat&&cat.credential_status)||{};
-      this.defaultProvider=(provR&&provR.default_provider)||'';
-      // Collect cloned voices across providers for the clone manager.
+      if(provR.error)throw new Error('Could not load the voices ('+provR.error+')');
+      this.errors={catalog:cat.error||'',profile:profR.error||'',fallback:fbR.error||'',voices:voicesR.error||''};
+      // The state of each engine comes from the same place as Service Health.
+      this.catalog={};
+      if(!cat.error)Catalog.list('tts',cat).forEach(x=>{this.catalog[x.id]=x});
+      this.providers=provR.d.providers||[];
+      this.defaultProvider=this.savedDefaultProvider=provR.d.default_provider||'';
+      this.defaultVoices=provR.d.default_voices||{};
+      const allCloned=(voicesR.d&&voicesR.d.voices)||{};
+      const one=v=>typeof v==='string'?{id:v,label:v}:{id:v.id||v.voice_id||v.name||'',label:v.name||v.id||v.voice_id||''};
       this.clones=[];
-      if(voicesR&&voicesR.voices){
-        Object.entries(voicesR.voices).forEach(([pid,v])=>{
-          (v.cloned||[]).forEach(c=>{
-            const cid=(typeof c==='string')?c:(c.id||c.voice_id||c.name||'');
-            const label=(typeof c==='string')?c:(c.name||c.id||c.voice_id||'');
-            if(cid)this.clones.push({provider:pid,id:cid,label:label});
-          });
-        });
-      }
-      // Prefer the live registry (voices, status); fall back to catalog tts ids.
-      let provs=(provR&&provR.providers)||[];
-      if(!provs.length){provs=Catalog.list('tts',cat).map(s=>({provider_id:s.id,name:s.name,voices:[],status:s.health&&s.health.healthy?'active':'inactive'}))}
-      this.providers=provs;
+      Object.entries(allCloned).forEach(([pid,v])=>(v.cloned||[]).map(one).forEach(c=>{if(c.id)this.clones.push({provider:pid,id:c.id,label:c.label})}));
       this.voicesByProv={};
-      provs.forEach(p=>{
-        const id=p.provider_id||p.id;
-        const vs=(p.voices||[]).map(v=>{
-          if(typeof v==='string')return {id:v,label:v};
-          return {id:v.id||v.voice_id||v.name||'',label:v.name||v.id||v.voice_id||''};
-        }).filter(v=>v.id);
-        this.voicesByProv[id]=vs;
+      this.providers.forEach(p=>{
+        const id=p.provider_id||p.id, seen={};
+        this.voicesByProv[id]=(p.voices||[]).concat(p.cloned_voices||[],(allCloned[id]||{}).cloned||[]).map(one)
+          .filter(v=>v.id&&!seen[v.id]&&(seen[v.id]=1));
       });
-      if(profR){
-        this.profileId=profR.id;
-        this.sel.provider=profR.voice?.tts_provider||provR.default_provider||'supertonic';
-        this.sel.voice=profR.voice?.voice_id||'';
-        $('tts-active').innerHTML='Active profile: <span style="color:var(--green)">'+esc(profR.id)+'</span>';
-      }
-      if(fbR){this.fallback={chain:fbR.chain||{},voice_gender:fbR.voice_gender||{},provider_ids:fbR.provider_ids||[]}}
+      const prof=profR.d;
+      this.profileId=prof?prof.id:null;
+      this.saved={provider:(prof&&prof.voice&&prof.voice.tts_provider)||'',voice:(prof&&prof.voice&&prof.voice.voice_id)||''};
+      this.sel={...this.saved};
+      $('tts-active').innerHTML=prof?'Active profile: <span style="color:var(--green)">'+esc(prof.id)+'</span>':'';
+      this.fallback=fbR.d?{chain:fbR.d.chain||{},voice_gender:fbR.d.voice_gender||{},provider_ids:fbR.d.provider_ids||[]}
+        :{chain:{},voice_gender:{},provider_ids:[]};
       this.render();
-    }catch(e){el.innerHTML='<div class="empty"><div class="empty-icon">'+ic('triangle-alert')+'</div>'+esc(e.message)+'</div>'}
+    }catch(e){$('tts-active').innerHTML='';el.innerHTML='<div class="empty"><div class="empty-icon">'+ic('triangle-alert')+'</div>'+esc(e.message)+'</div>'}
+  },
+  _name(id){const p=this.providers.find(x=>(x.provider_id||x.id)===id);return (p&&p.name)||id},
+  _opt(value,label,selected){return '<option value="'+esc(value)+'"'+(value===selected?' selected':'')+'>'+esc(label)+'</option>'},
+  // What is saved is always one of the choices, also when the server's list does not have it.
+  _provOpts(selected){
+    const ids=this.providers.map(p=>p.provider_id||p.id);
+    let h=selected?'':this._opt('','(not set)',selected);
+    h+=ids.map(id=>this._opt(id,this._name(id),selected)).join('');
+    if(selected&&!ids.includes(selected))h+=this._opt(selected,selected+' (saved, not in the list)',selected);
+    return h;
   },
   _voiceOpts(pid,selected){
     const vs=this.voicesByProv[pid]||[];
-    if(!vs.length)return '<option value="">(provider default)</option>';
-    return '<option value="">(provider default)</option>'+vs.map(v=>'<option value="'+esc(v.id)+'"'+(v.id===selected?' selected':'')+'>'+esc(v.label)+'</option>').join('');
+    let h=this._opt('','(provider default)',selected)+vs.map(v=>this._opt(v.id,v.label,selected)).join('');
+    if(selected&&!vs.some(v=>v.id===selected))h+=this._opt(selected,selected+' (saved, not in the list)',selected);
+    return h;
   },
+  _problem(what,why){return '<div style="font-size:12px;color:var(--yellow);margin:6px 0">'+ic('triangle-alert')+' Could not load '+what+' ('+esc(why)+').</div>'},
   render(){
-    const provOpts=this.providers.map(p=>{const id=p.provider_id||p.id;return '<option value="'+esc(id)+'"'+(id===this.sel.provider?' selected':'')+'>'+esc(p.name||id)+'</option>'}).join('');
     // ── Active-profile override ──
     let html='<div class="box" style="padding:16px;margin-bottom:16px">'+
-      '<div class="sect-label" style="margin-top:0">Active Profile Voice</div>'+
-      '<div class="g2" style="margin-bottom:10px">'+
-        '<div class="fg"><label class="fl">TTS Provider</label><select id="tts-prov" onchange="TTS.onProv(this.value)">'+provOpts+'</select></div>'+
+      '<div class="sect-label" style="margin-top:0">Active Profile Voice</div>';
+    if(this.profileId){
+      html+='<div class="g2" style="margin-bottom:10px">'+
+        '<div class="fg"><label class="fl">TTS Provider</label><select id="tts-prov" onchange="TTS.onProv(this.value)">'+this._provOpts(this.sel.provider)+'</select></div>'+
         '<div class="fg"><label class="fl">Voice</label><select id="tts-voice">'+this._voiceOpts(this.sel.provider,this.sel.voice)+'</select></div>'+
       '</div>'+
       '<div style="display:flex;gap:8px;align-items:center">'+
         '<button class="btn btn-g" onclick="TTS.saveOverride()">Save to Active Profile</button>'+
         '<span id="tts-ov-status" style="font-size:12px;color:var(--dim)"></span>'+
-      '</div>'+
-      (this.profileId?'':'<div style="font-size:11px;color:var(--yellow);margin-top:6px">No active profile loaded — save disabled.</div>')+
-    '</div>';
-    // ── Provider cards: key status + test-speak ──
-    html+='<div class="sect-label">Providers &mdash; status &amp; test</div><div class="g2" style="align-items:start;gap:12px">';
+      '</div>';
+    }else{
+      html+=this._problem('the active agent, so its voice is not shown and cannot be saved',this.errors.profile||'no profile');
+    }
+    html+='</div>';
+    // ── Provider cards: the same state and words as Service Health, and test-speak ──
+    html+='<div class="sect-label">Providers &mdash; status &amp; test</div>'+
+      (this.errors.catalog?this._problem('the state of the voices',this.errors.catalog):'')+
+      '<div class="g2" style="align-items:start;gap:12px">';
     html+=this.providers.map(p=>{
       const id=p.provider_id||p.id;
-      const active=(p.status||'active')==='active';
-      const ring='<span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:'+(active?'var(--green)':'var(--red)')+'"></span>';
-      const needsKey=p.requires_api_key;
-      const keyChip=needsKey?('<span class="badge '+(p.has_key===false?'b-gray':'b-blue')+'" style="font-size:10px">'+(p.has_key===false?'no key':'key set')+'</span>'):'<span class="badge b-gray" style="font-size:10px">no key needed</span>';
-      const vopts=this._voiceOpts(id,'');
+      const h=(this.catalog[id]||{}).health;
+      const st=h?Catalog.state(h.healthy,h):{word:'state unknown',cls:'b-yellow'};
+      const color={'b-green':'var(--green)','b-red':'var(--red)'}[st.cls]||'var(--yellow)';
+      const ring='<span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:'+color+'"></span>';
+      const key=h&&h.key;
+      const keyChip=key?'<span class="badge '+({none:'b-gray',saved:'b-blue',not_needed:'b-gray'}[key.state]||'b-yellow')+'" style="font-size:10px">'+esc(key.words)+'</span>':'';
+      const why=h&&!h.healthy?[h.error,key&&key.message].filter(Boolean).join(' \u00b7 '):(key&&key.message)||'';
       return '<div class="box" style="padding:12px">'+
-        '<div style="display:flex;align-items:center;gap:8px">'+ring+'<span style="font-weight:600;color:var(--bright)">'+esc(p.name||id)+'</span>'+(active?'<span class="badge b-green">'+ic('check')+' active</span>':'<span class="badge b-red">'+ic('x')+' inactive</span>')+keyChip+'</div>'+
-        (!active&&p.error?'<div style="font-size:11px;color:var(--yellow);margin-top:4px">'+esc(p.error)+'</div>':'')+
+        '<div style="display:flex;align-items:center;gap:8px">'+ring+'<span style="font-weight:600;color:var(--bright)">'+esc(p.name||id)+'</span><span class="badge '+st.cls+'">'+esc(st.word)+'</span>'+keyChip+'</div>'+
+        (why?'<div style="font-size:11px;color:var(--yellow);margin-top:4px">'+esc(why)+'</div>':'')+
         '<div style="font-size:11px;color:var(--dim);margin-top:3px">'+esc(id)+(p.latency?' &middot; '+esc(p.latency):'')+(p.cost_per_minute!=null?' &middot; $'+esc(String(p.cost_per_minute))+'/min':'')+'</div>'+
         '<div style="display:flex;gap:6px;align-items:center;margin-top:10px;flex-wrap:wrap">'+
-          '<select id="tts-test-voice-'+esc(id)+'" style="background:var(--panel3);border:1px solid var(--border);border-radius:6px;padding:5px 8px;color:var(--text);font-size:12px;max-width:150px">'+vopts+'</select>'+
+          '<select id="tts-test-voice-'+esc(id)+'" style="background:var(--panel3);border:1px solid var(--border);border-radius:6px;padding:5px 8px;color:var(--text);font-size:12px;max-width:150px">'+this._voiceOpts(id,'')+'</select>'+
           '<button class="btn btn-o btn-sm" data-a="'+esc(id)+'" onclick="TTS.testSpeak(this.dataset.a)">'+ic('play')+' Test speak</button>'+
           '<span id="tts-test-status-'+esc(id)+'" style="font-size:11px;color:var(--dim)"></span>'+
         '</div>'+
@@ -2596,13 +2624,12 @@ const TTS={
     $('tts-content').innerHTML=html;
   },
   _serverDefaults(){
-    const provOpts=this.providers.map(p=>{const id=p.provider_id||p.id;return '<option value="'+esc(id)+'"'+(id===this.defaultProvider?' selected':'')+'>'+esc(p.name||id)+'</option>'}).join('');
     return '<div class="box" style="padding:16px;margin-top:16px">'+
       '<div class="sect-label" style="margin-top:0">Server Defaults</div>'+
-      '<div style="font-size:11px;color:var(--dim);margin-bottom:10px">The instance-wide default provider + voice used when a request/profile does not specify one. Written to providers_config.json (survives restart).</div>'+
+      '<div style="font-size:11px;color:var(--dim);margin-bottom:10px">Used when a request to speak names no engine or no voice, such as Test speak with "(provider default)". The agent\'s own voice is the one under Active Profile Voice.</div>'+
       '<div class="g2" style="margin-bottom:10px">'+
-        '<div class="fg"><label class="fl">Default Provider</label><select id="tts-def-prov" onchange="TTS.onDefProv(this.value)">'+provOpts+'</select></div>'+
-        '<div class="fg"><label class="fl">Default Voice</label><select id="tts-def-voice">'+this._voiceOpts(this.defaultProvider,'')+'</select></div>'+
+        '<div class="fg"><label class="fl">Default Provider</label><select id="tts-def-prov" onchange="TTS.onDefProv(this.value)">'+this._provOpts(this.defaultProvider)+'</select></div>'+
+        '<div class="fg"><label class="fl">Default Voice</label><select id="tts-def-voice">'+this._voiceOpts(this.defaultProvider,this.defaultVoices[this.defaultProvider]||'')+'</select></div>'+
       '</div>'+
       '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+
         '<button class="btn btn-g btn-sm" onclick="TTS.saveDefaultProvider()">Save Default Provider</button>'+
@@ -2611,24 +2638,28 @@ const TTS={
         '<span id="tts-def-status" style="font-size:12px;color:var(--dim)"></span>'+
       '</div></div>';
   },
-  onDefProv(pid){this.defaultProvider=pid;const v=$('tts-def-voice');if(v)v.innerHTML=this._voiceOpts(pid,'')},
+  onDefProv(pid){this.defaultProvider=pid;const v=$('tts-def-voice');if(v)v.innerHTML=this._voiceOpts(pid,this.defaultVoices[pid]||'')},
   async saveDefaultProvider(){
-    const provider=$('tts-def-prov')?.value;const st=$('tts-def-status');if(st)st.textContent='Saving...';
+    const provider=$('tts-def-prov')?.value;const st=$('tts-def-status');
+    if(!provider||provider===this.savedDefaultProvider){if(st)st.textContent='Nothing changed';return}
+    if(st)st.textContent='Saving...';
     try{
       const r=await fetch('/api/tts/default-provider',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({provider})});
       const d=await r.json();
-      if(d.ok){if(st)st.textContent='Default provider saved';toast('Default provider → '+provider,'green')}
+      if(r.ok&&d.ok){this.savedDefaultProvider=provider;if(st)st.textContent='Default provider saved';toast('Default provider → '+provider,'green')}
       else{if(st)st.textContent=d.error||'Failed';toast(d.error||'Save failed','red')}
     }catch(e){if(st)st.textContent=e.message;toast(e.message,'red')}
   },
   async saveDefaultVoice(){
     const provider=$('tts-def-prov')?.value;const voice=$('tts-def-voice')?.value;
     if(!voice){toast('Pick a voice','yellow');return}
-    const st=$('tts-def-status');if(st)st.textContent='Saving...';
+    const st=$('tts-def-status');
+    if(voice===this.defaultVoices[provider]){if(st)st.textContent='Nothing changed';return}
+    if(st)st.textContent='Saving...';
     try{
       const r=await fetch('/api/tts/default-voice',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({provider,voice})});
       const d=await r.json();
-      if(d.ok){if(st)st.textContent='Default voice saved';toast('Default voice saved','green')}
+      if(r.ok&&d.ok){this.defaultVoices[provider]=voice;if(st)st.textContent='Default voice saved';toast('Default voice saved','green')}
       else{if(st)st.textContent=d.error||'Failed';toast(d.error||'Save failed','red')}
     }catch(e){if(st)st.textContent=e.message;toast(e.message,'red')}
   },
@@ -2636,10 +2667,10 @@ const TTS={
     let h='<div class="box" style="padding:16px;margin-top:16px">'+
       '<div class="sect-label" style="margin-top:0">Cloned Voices</div>'+
       '<div style="font-size:11px;color:var(--dim);margin-bottom:10px">Upload a WAV/MP3 sample to clone a voice. Retiring a clone renames it (never deletes) &mdash; it can be restored on disk.</div>';
-    h+=this.clones.length?this.clones.map(c=>
+    h+=this.errors.voices?this._problem('the cloned voices',this.errors.voices):this.clones.length?this.clones.map(c=>
       '<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;flex-wrap:wrap">'+
         '<span style="min-width:160px;font-size:13px;color:var(--text)">'+esc(c.label||c.id)+'</span>'+
-        '<span class="badge b-gray" style="font-size:10px">'+esc(c.provider)+'</span>'+
+        '<span class="badge b-gray" style="font-size:10px">'+esc(this._name(c.provider))+'</span>'+
         '<span style="font-family:var(--mono);font-size:11px;color:var(--dim)">'+esc(c.id)+'</span>'+
         (c.id.indexOf('clone_')===0?'<button class="btn btn-d btn-sm" data-a="'+esc(c.id)+'" onclick="TTS.retireClone(this.dataset.a)">Retire</button>':'')+
       '</div>').join(''):'<div style="font-size:12px;color:var(--dim);margin-bottom:8px">No cloned voices yet.</div>';
@@ -2676,16 +2707,22 @@ const TTS={
   },
   onProv(pid){
     this.sel.provider=pid;
-    const v=$('tts-voice');if(v)v.innerHTML=this._voiceOpts(pid,'');
+    const v=$('tts-voice');if(v)v.innerHTML=this._voiceOpts(pid,pid===this.saved.provider?this.saved.voice:'');
   },
   async saveOverride(){
     if(!this.profileId){toast('No active profile','red');return}
-    const provider=$('tts-prov')?.value; const voice=$('tts-voice')?.value||undefined;
-    const st=$('tts-ov-status');if(st)st.textContent='Saving...';
+    const provider=$('tts-prov')?.value; const voice=$('tts-voice')?.value||'';
+    const st=$('tts-ov-status');
+    // Only what was changed. A new engine takes its voice with it: the old engine's voice would not speak on it.
+    const change={};
+    if(provider&&provider!==this.saved.provider){change.tts_provider=provider;change.voice_id=voice}
+    else if(voice!==this.saved.voice)change.voice_id=voice;
+    if(!Object.keys(change).length){if(st)st.textContent='Nothing changed';return}
+    if(st)st.textContent='Saving...';
     try{
-      const r=await fetch('/api/profiles/'+encodeURIComponent(this.profileId),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({voice:{tts_provider:provider,voice_id:voice}})});
+      const r=await fetch('/api/profiles/'+encodeURIComponent(this.profileId),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({voice:change})});
       const d=await r.json();
-      if(d.id||d.name){if(st)st.textContent='Saved (refresh voice app to apply)';toast('TTS saved to '+this.profileId,'green')}
+      if(r.ok&&(d.id||d.name)){this.saved={provider,voice};if(st)st.textContent='Saved (refresh voice app to apply)';toast('TTS saved to '+this.profileId,'green')}
       else{if(st)st.textContent=d.error||'Failed';toast(d.error||'Save failed','red')}
     }catch(e){if(st)st.textContent=e.message;toast(e.message,'red')}
   },
@@ -2707,16 +2744,18 @@ const TTS={
     }catch(e){if(st)st.textContent=e.message;toast(e.message,'red')}
   },
   _fallbackEditor(){
-    const ids=this.fallback.provider_ids.length?this.fallback.provider_ids:this.providers.map(p=>p.provider_id||p.id);
     const chain=this.fallback.chain||{};
+    const ids=this.fallback.provider_ids;
     let h='<div class="box" style="padding:16px;margin-top:16px">'+
       '<div class="sect-label" style="margin-top:0">Fallback Chain</div>'+
       '<div style="font-size:11px;color:var(--dim);margin-bottom:10px">When a provider fails, the next hop is tried (followed transitively, cycle-checked on save). Takes effect on the next utterance &mdash; no restart.</div>';
-    h+=ids.map(id=>{
+    if(this.errors.fallback)return h+this._problem('the saved chain, so nothing can be changed here',this.errors.fallback)+'</div>';
+    h+=[...new Set(ids.concat(Object.keys(chain)))].map(id=>{
       const cur=chain[id]||'';
-      const opts='<option value="">(no fallback)</option>'+ids.filter(o=>o!==id).map(o=>'<option value="'+esc(o)+'"'+(o===cur?' selected':'')+'>'+esc(o)+'</option>').join('');
+      let opts=this._opt('','(no fallback)',cur)+ids.filter(o=>o!==id).map(o=>this._opt(o,this._name(o),cur)).join('');
+      if(cur&&!ids.includes(cur))opts+=this._opt(cur,cur+' (saved, not in the list)',cur);
       return '<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">'+
-        '<span style="min-width:120px;font-size:12px;color:var(--text)">'+esc(id)+'</span>'+
+        '<span style="min-width:120px;font-size:12px;color:var(--text)">'+esc(this._name(id))+'</span>'+
         '<span style="color:var(--dim)">&rarr;</span>'+
         '<select id="tts-fb-'+esc(id)+'" style="background:var(--panel3);border:1px solid var(--border);border-radius:6px;padding:5px 9px;color:var(--text);font-size:12px">'+opts+'</select>'+
       '</div>';
@@ -2729,14 +2768,22 @@ const TTS={
     return h;
   },
   async saveFallback(){
-    const ids=this.fallback.provider_ids.length?this.fallback.provider_ids:this.providers.map(p=>p.provider_id||p.id);
-    const chain={};
-    ids.forEach(id=>{const v=$('tts-fb-'+id)?.value;if(v)chain[id]=v});
-    const st=$('tts-fb-status');if(st)st.textContent='Saving...';
+    const was=this.fallback.chain||{}, changed={};
+    [...new Set(this.fallback.provider_ids.concat(Object.keys(was)))].forEach(id=>{
+      const el=$('tts-fb-'+id);if(el&&el.value!==(was[id]||''))changed[id]=el.value;
+    });
+    const st=$('tts-fb-status');
+    if(!Object.keys(changed).length){if(st)st.textContent='Nothing changed';return}
+    if(st)st.textContent='Saving...';
     try{
-      const r=await fetch('/api/admin/tts-fallback',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({chain:chain,voice_gender:this.fallback.voice_gender})});
+      // The save replaces the whole file: start from what is there now and put in only the rows changed here.
+      const now=await this._ask('/api/admin/tts-fallback');
+      if(now.error)throw new Error('Not saved: could not read the chain first ('+now.error+')');
+      const chain={...(now.d.chain||{})};
+      Object.entries(changed).forEach(([id,v])=>{if(v)chain[id]=v;else delete chain[id]});
+      const r=await fetch('/api/admin/tts-fallback',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({chain:chain,voice_gender:now.d.voice_gender||{}})});
       const d=await r.json();
-      if(d.ok){this.fallback.chain=d.chain||chain;if(st)st.textContent='Saved';toast('Fallback chain saved','green')}
+      if(r.ok&&d.ok){this.fallback.chain=d.chain||chain;if(st)st.textContent='Saved';toast('Fallback chain saved','green')}
       else{if(st)st.textContent=d.error||'Failed';toast(d.error||'Save failed','red')}
     }catch(e){if(st)st.textContent=e.message;toast(e.message,'red')}
   }
@@ -2745,102 +2792,111 @@ const TTS={
 
 // Voice: STT & Wake (WO-3.2) — provider per profile, wake phrases, honest tests
 const STT={
-  profileId:null, sel:'webspeech', wake:[], descriptors:[], credStatus:{},
-  // STT provider id -> vault credential id (where the key is managed via vault).
-  VAULT_CRED:{deepgram:'deepgram',groq_whisper:'groq_tts'},
+  profileId:null, sel:null, saved:null, wake:[], savedWake:null, descriptors:[], credStatus:{}, profileError:'',
   async load(){
     const el=$('stt-content');
     el.innerHTML='<div class="loading"><div class="spin"></div>Loading...</div>';
     try{
       const[cat,profR]=await Promise.all([
-        Catalog.get(true),
-        fetch('/api/profiles/active').then(r=>r.ok?r.json():null).catch(()=>null)
+        Catalog.get(),
+        fetch('/api/profiles/active').then(async r=>r.ok?{p:await r.json()}:{error:'HTTP '+r.status}).catch(e=>({error:e.message}))
       ]);
+      // No made-up list: the server says which speech services there are.
+      if(cat.error)throw new Error('Could not load the speech services ('+cat.error+')');
       this.descriptors=Catalog.list('stt',cat);
-      this.credStatus=(cat&&cat.credential_status)||{};
-      if(!this.descriptors.length){
-        this.descriptors=[{id:'webspeech',name:'Web Speech API'},{id:'deepgram',name:'Deepgram'},{id:'groq_whisper',name:'Groq Whisper'},{id:'external',name:'External STT'}];
-      }
-      if(profR){
-        this.profileId=profR.id;
-        this.sel=profR.stt?.provider||'webspeech';
-        this.wake=Array.isArray(profR.stt?.wake_words)?profR.stt.wake_words:[];
-        $('stt-active').innerHTML='Active profile: <span style="color:var(--green)">'+esc(profR.id)+'</span>';
-      }
+      this.credStatus=cat.credential_status||{};
+      const p=profR.p;
+      this.profileError=profR.error||'';
+      this.profileId=p?p.id:null;
+      this.sel=this.saved=p?((p.stt&&p.stt.provider)||'webspeech'):null;
+      this.savedWake=p&&p.stt&&Array.isArray(p.stt.wake_words)?p.stt.wake_words:null;
+      this.wake=this.savedWake||[];
+      $('stt-active').innerHTML=p?'Active profile: <span style="color:var(--green)">'+esc(p.id)+'</span>':'';
       this.render();
-    }catch(e){el.innerHTML='<div class="empty"><div class="empty-icon">'+ic('triangle-alert')+'</div>'+esc(e.message)+'</div>'}
+    }catch(e){$('stt-active').innerHTML='';el.innerHTML='<div class="empty"><div class="empty-icon">'+ic('triangle-alert')+'</div>'+esc(e.message)+'</div>'}
   },
+  // The key of a service, in the words the server gives every screen.
   _keyState(id){
-    // Returns {managed:bool, hasKey:bool, credId:string|null, label:string}
-    const cid=this.VAULT_CRED[id];
-    if(cid){const c=this.credStatus[cid];return {managed:true,hasKey:!!(c&&c.has_value),off:(c&&c.not_active)||'',credId:cid,label:(c&&c.name)||cid}}
-    const d=this.descriptors.find(s=>s.id===id);
-    const h=d&&d.health||{};
-    if(id==='external')return {managed:false,hasKey:!!h.has_key,credId:null,label:'STT_API_URL / STT_API_KEY (env)'};
-    return {managed:false,hasKey:true,credId:null,label:''};
+    const d=this.descriptors.find(s=>s.id===id)||{};
+    const k=d.health&&d.health.key;
+    if(k)return {state:k.state,words:k.words,message:k.message||'',credId:k.cred_id||null};
+    const c=this.credStatus[id];
+    if(!c)return {state:'',words:'',message:'',credId:null};
+    const state=c.not_active?'not_active':c.has_value?'saved':'none';
+    return {state,words:{not_active:'not active yet',saved:'key saved',none:'no key'}[state],message:c.not_active||'',credId:id};
   },
+  // What Service Health says about this service: asked now where it can be, else what is known about its key.
+  _word(id){
+    const h=(this.descriptors.find(s=>s.id===id)||{}).health||{};
+    if(h.checked==='live')return h.healthy?{words:'healthy',cls:'b-green'}:{words:'unhealthy',cls:'b-red'};
+    if(h.checked==='browser')return {words:'in the browser',cls:'b-gray'};
+    const k=this._keyState(id);
+    return {words:k.words,cls:{saved:'b-blue',none:'b-gray',not_needed:'b-gray'}[k.state]||'b-yellow'};
+  },
+  _chip(id){const w=this._word(id);return w.words?'<span class="badge '+w.cls+'" style="font-size:10px">'+esc(w.words)+'</span>':''},
   render(){
     // ── Provider radio list ──
     let html='<div class="box" style="padding:16px;margin-bottom:16px">'+
       '<div class="sect-label" style="margin-top:0">STT Provider (active profile)</div>'+
       '<div class="prov-list">';
-    html+=this.descriptors.map(s=>{
+    const rows=this.descriptors.slice();
+    if(this.saved&&!rows.some(s=>s.id===this.saved))rows.unshift({id:this.saved,name:this.saved+' (saved, not in the list)'});
+    html+=rows.map(s=>{
       const id=s.id;
-      const ks=this._keyState(id);
-      let chip='';
-      if(ks.managed)chip='<span class="badge '+(ks.off?'b-yellow':ks.hasKey?'b-blue':'b-gray')+'" style="font-size:10px">'+(ks.off?'not active yet':ks.hasKey?'key set':'no key')+'</span>';
-      else if(id==='external')chip='<span class="badge '+(ks.hasKey?'b-blue':'b-gray')+'" style="font-size:10px">'+(ks.hasKey?'env set':'env unset')+'</span>';
-      else if(id==='webspeech'||id==='whisper')chip='<span class="badge b-gray" style="font-size:10px">no key needed</span>';
-      const note=(s.meta&&s.meta.note)?s.meta.note:'';
-      return '<div class="prov-item'+(this.sel===id?' sel':'')+'" id="si-'+esc(id)+'" data-a="'+esc(id)+'" onclick="STT.select(this.dataset.a)">'+
+      const cannot=s.meta&&s.meta.app_uses===false;
+      const note=cannot?'The voice app cannot use this one yet: with it chosen, the browser\u2019s own speech listens.':(s.meta&&s.meta.note)||id;
+      const pick=cannot&&id!==this.saved?' style="opacity:.55"':' onclick="STT.select(this.dataset.a)"';
+      return '<div class="prov-item'+(this.sel===id?' sel':'')+'" id="si-'+esc(id)+'" data-a="'+esc(id)+'"'+pick+'>'+
         '<div class="prov-radio"></div>'+
         '<div style="flex:1;min-width:0">'+
-          '<div class="prov-info-name">'+esc(s.name||id)+' '+chip+'</div>'+
-          '<div class="prov-info-detail">'+esc(note||id)+'</div>'+
+          '<div class="prov-info-name">'+esc(s.name||id)+' '+this._chip(id)+'</div>'+
+          '<div class="prov-info-detail">'+esc(note)+'</div>'+
         '</div>'+
       '</div>';
     }).join('');
     html+='</div>'+
-      '<div style="display:flex;gap:8px;align-items:center;margin-top:12px">'+
-        '<button class="btn btn-g" onclick="STT.save()">Save to Active Profile</button>'+
-        '<button class="btn btn-o" onclick="STT.testSel()">Test Selected</button>'+
-        '<span id="stt-status" style="font-size:12px;color:var(--dim)"></span>'+
-      '</div>'+
-      (this.profileId?'':'<div style="font-size:11px;color:var(--yellow);margin-top:6px">No active profile loaded — save disabled.</div>')+
+      (this.profileId?
+        '<div style="display:flex;gap:8px;align-items:center;margin-top:12px">'+
+          '<button class="btn btn-g" onclick="STT.save()">Save to Active Profile</button>'+
+          '<button class="btn btn-o" onclick="STT.testSel()">Test Selected</button>'+
+          '<span id="stt-status" style="font-size:12px;color:var(--dim)"></span>'+
+        '</div>'
+        :'<div style="font-size:12px;color:var(--yellow);margin-top:6px">Could not load the active agent ('+esc(this.profileError||'no profile')+'): nothing is shown as chosen and nothing can be saved.</div>')+
     '</div>';
     // ── Key management (vault-backed providers only) ──
     html+='<div class="box" style="padding:16px;margin-bottom:16px">'+
       '<div class="sect-label" style="margin-top:0">API Keys</div>'+
-      '<div style="font-size:11px;color:var(--dim);margin-bottom:10px">Cloud STT keys are stored in the vault (same store as the Connections tab). External STT uses env vars (<code>STT_API_URL</code> / <code>STT_API_KEY</code>) and is shown read-only here.</div>';
-    const keyed=this.descriptors.filter(s=>this.VAULT_CRED[s.id]||s.id==='external');
+      '<div style="font-size:11px;color:var(--dim);margin-bottom:10px">These are the same saved keys as under Connections. The external service is set up on the server (<code>STT_API_URL</code> / <code>STT_API_KEY</code>).</div>';
+    const keyed=this.descriptors.filter(s=>s.id==='external'||(s.credentials||[]).length||this._keyState(s.id).credId);
     html+=keyed.map(s=>{
       const id=s.id;const ks=this._keyState(id);
-      if(!ks.managed){
-        return '<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">'+
-          '<span style="min-width:130px;font-size:12px">'+esc(s.name||id)+'</span>'+
-          '<span class="badge '+(ks.hasKey?'b-blue':'b-gray')+'" style="font-size:10px">'+(ks.hasKey?'env set':'env unset')+'</span>'+
-          '<span style="font-size:11px;color:var(--dim)">'+esc(ks.label)+' — read-only</span>'+
+      const chip='<span class="badge '+({saved:'b-blue',none:'b-gray'}[ks.state]||'b-yellow')+'" style="font-size:10px">'+esc(ks.words)+'</span>';
+      const name='<span style="min-width:130px;font-size:12px">'+esc(s.name||id)+'</span>';
+      const why=ks.message?'<div role="status" style="flex-basis:100%;font-size:12px;color:var(--orange)">'+esc(ks.message)+'</div>':'';
+      if(!ks.credId){
+        return '<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap">'+name+chip+
+          '<span style="font-size:11px;color:var(--dim)">'+(id==='external'?'set on the server, not here':'cannot be saved from this page')+'</span>'+why+
         '</div>';
       }
-      return '<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap">'+
-        '<span style="min-width:130px;font-size:12px">'+esc(s.name||id)+'</span>'+
-        '<span class="badge '+(ks.off?'b-yellow':ks.hasKey?'b-blue':'b-gray')+'" style="font-size:10px">'+(ks.off?'not active yet':ks.hasKey?'key set':'no key')+'</span>'+
-        '<input type="password" id="stt-key-'+esc(id)+'" placeholder="'+(ks.hasKey?'replace key…':'set key…')+'" autocomplete="off" style="flex:1;min-width:150px;background:var(--panel3);border:1px solid var(--border);border-radius:6px;padding:6px 10px;color:var(--text);font-family:var(--mono);font-size:12px">'+
+      return '<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap">'+name+chip+
+        '<input type="password" id="stt-key-'+esc(id)+'" placeholder="'+(ks.state==='none'?'set key…':'replace key…')+'" autocomplete="off" style="flex:1;min-width:150px;background:var(--panel3);border:1px solid var(--border);border-radius:6px;padding:6px 10px;color:var(--text);font-family:var(--mono);font-size:12px">'+
         '<button class="btn btn-o btn-sm" data-a="'+esc(id)+'" onclick="STT.saveKey(this.dataset.a)">Save Key</button>'+
-        '<span id="stt-key-status-'+esc(id)+'" style="font-size:11px;color:var(--dim)"></span>'+
-        (ks.off?'<div role="status" style="flex-basis:100%;font-size:12px;color:var(--orange)">'+esc(ks.off)+'</div>':'')+
+        '<span id="stt-key-status-'+esc(id)+'" style="font-size:11px;color:var(--dim)"></span>'+why+
       '</div>';
     }).join('')||'<div style="font-size:12px;color:var(--dim)">No keyed STT providers.</div>';
     html+='</div>';
     // ── Wake phrases ──
-    html+='<div class="box" style="padding:16px">'+
-      '<div class="sect-label" style="margin-top:0">Wake Words</div>'+
-      '<div style="font-size:11px;color:var(--dim);margin-bottom:8px">Comma-separated phrases that activate this agent. Empty = platform default.</div>'+
-      '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+
-        '<input type="text" id="stt-wake" value="'+esc(this.wake.join(', '))+'" placeholder="wake up, hey jarvis" style="flex:1;min-width:200px;background:var(--panel3);border:1px solid var(--border);border-radius:6px;padding:7px 11px;color:var(--text);font-size:13px">'+
-        '<button class="btn btn-g" onclick="STT.saveWake()">Save Wake Words</button>'+
-        '<span id="stt-wake-status" style="font-size:12px;color:var(--dim)"></span>'+
-      '</div></div>';
+    if(this.profileId){
+      const off=this.savedWake&&!this.savedWake.length;
+      html+='<div class="box" style="padding:16px">'+
+        '<div class="sect-label" style="margin-top:0">Wake Words</div>'+
+        '<div style="font-size:11px;color:var(--dim);margin-bottom:8px">Comma-separated phrases that activate this agent. '+(off?'Wake words are switched off for this agent.':'Empty = platform default.')+'</div>'+
+        '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+
+          '<input type="text" id="stt-wake" value="'+esc(this.wake.join(', '))+'" placeholder="wake up, hey jarvis" style="flex:1;min-width:200px;background:var(--panel3);border:1px solid var(--border);border-radius:6px;padding:7px 11px;color:var(--text);font-size:13px">'+
+          '<button class="btn btn-g" onclick="STT.saveWake()">Save Wake Words</button>'+
+          '<span id="stt-wake-status" style="font-size:12px;color:var(--dim)"></span>'+
+        '</div></div>';
+    }
     $('stt-content').innerHTML=html;
   },
   select(id){
@@ -2850,16 +2906,18 @@ const STT={
   },
   async save(){
     if(!this.profileId){toast('No active profile','red');return}
-    const st=$('stt-status');if(st)st.textContent='Saving...';
+    const st=$('stt-status');
+    if(this.sel===this.saved){if(st)st.textContent='Nothing changed';return}
+    if(st)st.textContent='Saving...';
     try{
       const r=await fetch('/api/profiles/'+encodeURIComponent(this.profileId),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({stt:{provider:this.sel}})});
       const d=await r.json();
-      if(d.id||d.name){if(st)st.textContent='Saved (refresh voice app to apply)';toast('STT provider saved','green')}
+      if(r.ok&&(d.id||d.name)){this.saved=this.sel;if(st)st.textContent='Saved (refresh voice app to apply)';toast('STT provider saved','green')}
       else{if(st)st.textContent=d.error||'Failed';toast(d.error||'Save failed','red')}
     }catch(e){if(st)st.textContent=e.message;toast(e.message,'red')}
   },
   async saveKey(id){
-    const cid=this.VAULT_CRED[id];if(!cid){toast('Key managed via env (read-only)','yellow');return}
+    const cid=this._keyState(id).credId;if(!cid){toast('This key cannot be saved from this page','yellow');return}
     const val=$('stt-key-'+id)?.value.trim();
     if(!val){toast('Enter a key','yellow');return}
     const st=$('stt-key-status-'+id);if(st)st.textContent='Saving...';
@@ -2874,22 +2932,27 @@ const STT={
     if(!this.profileId){toast('No active profile','red');return}
     const raw=($('stt-wake')?.value||'').trim();
     const words=raw?raw.split(',').map(w=>w.trim()).filter(Boolean):[];
-    const st=$('stt-wake-status');if(st)st.textContent='Saving...';
+    const st=$('stt-wake-status');
+    if(JSON.stringify(words)===JSON.stringify(this.savedWake||[])){if(st)st.textContent='Nothing changed';return}
+    if(st)st.textContent='Saving...';
     try{
       const r=await fetch('/api/profiles/'+encodeURIComponent(this.profileId),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({stt:{wake_words:words.length?words:null}})});
       const d=await r.json();
-      if(d.id||d.name){this.wake=words;if(st)st.textContent='Saved';toast('Wake words saved','green')}
+      if(r.ok&&(d.id||d.name)){this.wake=words;this.savedWake=words.length?words:null;if(st)st.textContent='Saved';toast('Wake words saved','green')}
       else{if(st)st.textContent=d.error||'Failed';toast(d.error||'Save failed','red')}
     }catch(e){if(st)st.textContent=e.message;toast(e.message,'red')}
   },
   async testSel(){
     const id=this.sel;const st=$('stt-status');
-    // ADMIN-BUG-4 — honest STT test (no hardcoded pass).
-    if(id==='webspeech'){if(st)st.textContent='Web Speech is a browser API — can’t test server-side';toast('WebSpeech: browser API (client-side)','blue');return}
-    if(id==='whisper'){if(st)st.textContent='Local whisper — no key required';toast('whisper: local, no key','blue');return}
-    const ks=this._keyState(id);
-    const msg=id+': '+(ks.hasKey?(ks.managed?'key present':'env set'):'not configured')+' (key check only)';
-    if(st)st.textContent=msg;toast(msg,ks.hasKey?'green':'yellow');
+    const say=(msg,color)=>{if(st)st.textContent=msg;toast(msg,color)};
+    const cat=await Catalog.get();
+    if(cat.error){say('Could not check ('+cat.error+')','red');return}
+    this.descriptors=Catalog.list('stt',cat);this.credStatus=cat.credential_status||{};
+    const d=this.descriptors.find(s=>s.id===id);
+    if(!d){say(id+' is not in the list, so it cannot be checked','yellow');return}
+    const h=d.health||{}, w=this._word(id);
+    say((d.name||id)+': '+w.words+(h.checked==='key'?' (the service itself was not asked)':h.checked==='browser'?' (it cannot be tested from here)':''),
+      h.healthy?(h.checked==='live'?'green':'blue'):'yellow');
   }
 };
 
@@ -3207,6 +3270,7 @@ const Connections={
     el.innerHTML='<div class="loading"><div class="spin"></div>Loading...</div>';
     try{
       const r=await fetch('/api/vault/credentials');
+      if(!r.ok)throw new Error('Could not load your logins and keys (HTTP '+r.status+')');
       this.data=await r.json();
       this.render();
     }catch(e){
@@ -3240,9 +3304,15 @@ const Connections={
     const sel=d.model_selection||{};
     const mkOpt=(val)=>models.map(m=>
       '<option value="'+esc(m.id)+'"'+(m.id===val?' selected':'')+'>'+esc(m.provider)+' \u2014 '+esc(m.name)+'</option>'
-    ).join('');
+    ).join('')+(val&&!models.some(m=>m.id===val)?'<option value="'+esc(val)+'" selected>'+esc(val)+' (saved, not in the list)</option>':'');
 
-    html+='<div class="g2" style="margin-bottom:24px;gap:16px">'+
+    const choice=d.model_choice||{supported:true};
+    if(!choice.supported){
+      html+='<div class="cx-banner"><div class="cx-banner-text"><b>Models:</b> the agent framework in use'+(choice.name?' ('+esc(choice.name)+')':'')+
+        ' does not take its model choice from this page.</div><button class="cx-btn ghost" onclick="show(\'framework\')">Open Agent Framework</button></div>';
+    }else if(sel.unreadable){
+      html+='<div class="cx-banner"><div class="cx-banner-text"><b>Models:</b> the saved model choice could not be read, so it is not shown and cannot be changed here.</div></div>';
+    }else html+='<div class="g2" style="margin-bottom:24px;gap:16px">'+
       '<div class="box"><div class="box-title">Primary Model</div><div class="box-body">'+
         '<select id="vault-primary" style="width:100%;background:var(--panel3);border:1px solid var(--border);border-radius:var(--radius);padding:10px 12px;color:var(--text);font-size:13px" onchange="Connections.saveModels()">'+
           '<option value="">-- Select primary model --</option>'+mkOpt(sel.primary||'')+
@@ -3256,7 +3326,7 @@ const Connections={
         '<div style="margin-top:6px;font-size:11px;color:var(--dim)">Used when primary model fails or is rate-limited</div>'+
       '</div></div>'+
     '</div>'+
-    '<div style="margin:-12px 0 20px;display:flex;align-items:center;gap:8px"><span style="font-size:11px;color:var(--dim)">Model changes route through the gateway config API:</span>'+restartScopeBadge('none')+'</div>';
+    '<div style="margin:-12px 0 20px;display:flex;align-items:center;gap:8px"><span style="font-size:11px;color:var(--dim)">A model change applies without a restart.</span>'+restartScopeBadge('none')+'</div>';
 
     // Credential groups
     for(const group of d.groups){
@@ -3287,7 +3357,8 @@ const Connections={
     const id=c.id;
     let statusDot=c.has_value
       ?'<span style="color:var(--ok)">'+ic('check')+(c.type==='oauth2'?' Connected':' Saved')+'</span>'
-      :'<span style="color:var(--warn)">'+ic('triangle-alert')+' Not configured</span>';
+      :'<span style="color:var(--warn)">'+ic('triangle-alert')+(c.type==='oauth2'?' Not connected':c.not_removed?' Being removed':c.type==='api_key'?' No key':' Not configured')+'</span>';
+    if(c.type==='oauth2'&&c.has_value&&c.enabled===false)statusDot='<span style="color:var(--warn)">'+ic('triangle-alert')+' Paused</span>';
     // Credentials the provider can check (Supabase) show the VERDICT about the saved
     // values, never just "has a value": a rejected key must not read as working.
     let verdictLine='';
@@ -3478,8 +3549,8 @@ const Connections={
         if(st) st.textContent='Restarting agent... '+Math.max(0,eta-elapsed)+'s';
         if(elapsed >= eta + 5){
           clearInterval(poll);
-          if(st) st.textContent='Agent now using new value';
-          toast('Agent live with new value','green');
+          if(st) st.textContent='Restart time is over';
+          toast('The restart time is over. Service Health shows whether the agent is back.','blue');
           this.load();
           setTimeout(()=>{ if(st) st.textContent=''; }, 4000);
         }
@@ -3492,6 +3563,11 @@ const Connections={
   async saveModels(){
     const primary=$('vault-primary')?.value||'';
     const fallback=$('vault-fallback')?.value||'';
+    const was=(this.data&&this.data.model_selection)||{};
+    const change={};
+    if(primary&&primary!==(was.primary||''))change.primary=primary;
+    if(fallback!==(was.fallback||''))change.fallback=fallback;
+    if(!Object.keys(change).length){toast('Nothing changed','blue');this.render();return}
     try{
       // WO-0.1: write through the hardened gateway config.patch path
       // (PUT /api/admin/ai-config), NOT /api/vault/credentials/_model_selection.
@@ -3500,7 +3576,7 @@ const Connections={
       // change. This path is schema-validated and hot-applied by openclaw.
       const r=await fetch('/api/admin/ai-config',{
         method:'PUT',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({primary,fallback})
+        body:JSON.stringify(change)
       });
       const d=await r.json();
       if(!r.ok||!d.ok){ toast(d.error||d.message||('Failed ('+r.status+')'),'red'); return; }
@@ -3509,12 +3585,13 @@ const Connections={
       try{
         const c=await fetch('/api/admin/ai-config');
         const cd=await c.json();
-        if(cd&&cd.primary===primary){
+        if(c.ok&&Object.keys(change).every(k=>(cd[k]||'')===change[k])){
+          this.data.model_selection={...was,...change};
           toast('Model saved: '+cd.primary+(cd.fallback?' → '+cd.fallback:''),'green');
         }else{
-          toast('Saved, but applied primary is '+((cd&&cd.primary)||'unknown')+' — verify','red');
+          toast('Sent, but the agent does not show it yet. In use: '+((cd&&cd.primary)||'unknown'),'red');
         }
-      }catch(_){ toast('Model selection saved','green'); }
+      }catch(_){ toast('Sent, but it could not be read back','yellow'); }
     }catch(e){toast(e.message,'red')}
   },
   async test(id){
@@ -3640,7 +3717,8 @@ const PlatformSetup={
     const el=$('platform-setup-content');
     const providers=d.providers||[];
     $('platform-setup-title').textContent='Platform Setup';
-    $('platform-setup-sub').textContent='Register OAuth apps with Google, Facebook, QuickBooks, and LinkedIn so your clients can connect their accounts. This is operator-level configuration — done once, applies to every client on this instance. OAuth is optional; if you skip this, the OAuth section of the Connections page stays disabled and everything else works.';
+    const names=providers.map(p=>p.name).join(', ');
+    $('platform-setup-sub').textContent='Register OAuth apps'+(names?' ('+names+')':'')+' so your clients can connect their accounts. This is operator-level configuration — done once, applies to every client on this instance. OAuth is optional; without it the Connect buttons for these accounts are not shown and everything else works.';
     let html='<div style="display:flex;flex-direction:column;gap:16px">';
 
     // Top-of-page summary
@@ -3844,25 +3922,29 @@ const Health={
     try{
       const[hR,cR]=await Promise.all([
         fetch('/api/services/health'),
-        Catalog.get(true)
+        Catalog.get()
       ]);
-      const hd=hR.ok?await hR.json():{services:[],summary:{}};
+      if(!hR.ok)throw new Error('Could not check the services (HTTP '+hR.status+')');
+      const hd=await hR.json();
       // restart_scope lives on the catalog descriptor, not the health row — join by id.
       const scopeById={};(cR.services||[]).forEach(s=>{scopeById[s.service+':'+s.id]=s.restart_scope||'none'});
       const rows=hd.services||[];
-      const s=hd.summary||{};
-      $('health-summary').innerHTML=rows.length?('<span style="color:var(--green)">'+(s.healthy||0)+'</span> / '+(s.total||rows.length)+' healthy &middot; updated '+new Date().toLocaleTimeString()):'';
+      // Counted in the words of the rows: a saved key is not counted as healthy.
+      const counts={};rows.forEach(r=>{const w=Catalog.state(r.healthy,r.detail).word;counts[w]=(counts[w]||0)+1});
+      $('health-summary').innerHTML=rows.length?(Object.entries(counts).map(([w,n])=>n+' '+esc(w)).join(' &middot; ')+' &middot; '+rows.length+' in all &middot; updated '+new Date().toLocaleTimeString()):'';
       if(!rows.length){tb.innerHTML='<tr><td colspan="7"><div class="empty" style="padding:14px">No services reported</div></td></tr>';return;}
       const typeColor={gateway:'b-blue',llm:'b-green',tts:'b-yellow',stt:'b-gray'};
       tb.innerHTML=rows.map(r=>{
-        const ring='<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:'+(r.healthy?'var(--green)':'var(--red)')+';box-shadow:0 0 6px '+(r.healthy?'var(--green)':'transparent')+'"></span>';
         const det=r.detail||{};
-        const lastErr=det.error||det.message||(det.status&&det.status!=='active'?det.status:'');
         // Green "healthy" only for what was asked just now; a saved key is not proof that the service answers.
-        const word=det.checked==='key'?(r.healthy?'key saved':'no key'):det.checked==='browser'?'in the browser':(r.healthy?'healthy':'unhealthy');
+        const st=Catalog.state(r.healthy,det);
+        const color={'b-green':'var(--green)','b-red':'var(--red)','b-gray':'var(--dim)'}[st.cls]||'var(--yellow)';
+        const ring='<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:'+color+';box-shadow:0 0 6px '+(st.cls==='b-green'?color:'transparent')+'"></span>';
+        const lastErr=det.error||(det.status&&det.status!=='active'?det.status:'');
         const detailBits=[];
-        if(det.has_key===false)detailBits.push('no key');
-        else if(det.has_key===true&&(r.service==='llm'||r.service==='stt'||r.service==='tts'))detailBits.push('key set');
+        const key=det.key;
+        if(key&&det.checked==='live'&&key.state!=='not_needed')detailBits.push(esc(key.words));
+        if(key&&key.message)detailBits.push(esc(key.message));
         if(det.configured===false)detailBits.push('not configured');
         if(det.in_registry===false&&r.service==='stt')detailBits.push('not in registry');
         if(lastErr)detailBits.push(esc(String(lastErr)));
@@ -3871,13 +3953,13 @@ const Health={
           '<td style="padding:9px 12px">'+ring+' '+esc(r.name||r.id)+'</td>'+
           '<td style="padding:9px 12px;font-family:var(--mono);font-size:11px;color:var(--dim)">'+esc(r.id)+'</td>'+
           '<td style="padding:9px 12px"><span class="badge '+(typeColor[r.service]||'b-gray')+'" style="font-size:10px">'+esc(r.service)+'</span></td>'+
-          '<td style="padding:9px 12px"><span class="badge '+(r.healthy?(det.checked==='key'||det.checked==='browser'?'b-gray':'b-green'):'b-red')+'" style="font-size:10px">'+word+'</span></td>'+
+          '<td style="padding:9px 12px"><span class="badge '+st.cls+'" style="font-size:10px">'+esc(st.word)+'</span></td>'+
           '<td style="padding:9px 12px;color:var(--dim);font-size:12px">'+(r.latency_ms!=null?r.latency_ms+'ms':'&mdash;')+'</td>'+
           '<td style="padding:9px 12px;color:var(--dim);font-size:12px">'+(detailBits.join(' &middot; ')||'&mdash;')+'</td>'+
-          '<td style="padding:9px 12px">'+restartScopeBadge(scope)+'</td>'+
+          '<td style="padding:9px 12px">'+(cR.error?'&mdash;':restartScopeBadge(scope))+'</td>'+
         '</tr>';
       }).join('');
-    }catch(e){tb.innerHTML='<tr><td colspan="7"><div class="empty" style="padding:14px">'+esc(e.message)+'</div></td></tr>';}
+    }catch(e){$('health-summary').textContent='';tb.innerHTML='<tr><td colspan="7"><div class="empty" style="padding:14px">'+esc(e.message)+'</div></td></tr>';}
   }
 };
 
