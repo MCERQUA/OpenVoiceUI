@@ -359,7 +359,7 @@ async function run() {
   const Cx = new Function('$', 'esc', 'CX_ICONS', 'CX_ICON_BY_ID', cxSrc + ';return Connectors')($, String, {}, {});
   const adminFor = (data) => { Cx.data = data; Cx.render(); return { text: page['connectors-content'].innerHTML, intro: page['cx-intro'].style.display !== 'none' }; };
   let a = adminFor({ connectors: [], can_create: false });
-  check('admin page, nothing usable: one plain sentence and no "Press Connect"', /nothing to connect/.test(a.text) && !a.intro && !/server/.test(a.text), a.text);
+  check('admin page, nothing usable: one plain sentence and no "Press Connect"', /No app here connects in one click yet/.test(a.text) && !a.intro && !/server/.test(a.text), a.text);
   a = adminFor({ connectors: [], can_create: true });
   check('admin page, only own connectors possible: it says where', /Create a connector/.test(a.text) && !a.intro && !/nothing to connect/.test(a.text), a.text);
   a = adminFor({ connectors: [svc('github')], can_create: false });
