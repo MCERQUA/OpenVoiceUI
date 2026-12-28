@@ -94,6 +94,14 @@ const cases = {
     assert.strictEqual(a.tags.length, 2);
     assert.match(a.button(), /Sam/);
   },
+  'script never comes: after the wait the menu says reload': async () => {
+    const a = app({ key: true, arrivesAt: 600000 });
+    await a.until(12000);
+    assert.match(a.button(), /still loading/);
+    await a.until(310000);
+    assert.doesNotMatch(a.button(), /still loading/);
+    assert.match(a.button(), /reload the page to try again/i);
+  },
 };
 
 (async () => {
