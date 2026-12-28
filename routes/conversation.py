@@ -375,6 +375,11 @@ _VOICE_INSTRUCTIONS = (
     "MUSIC TAGS: "
     "[MUSIC_PLAY] — play a random track. "
     "[MUSIC_PLAY:track name] — play specific track (use exact title from [Available tracks:] list above). "
+    'For "the song we made", "my song", "the new song" or "the new one", '
+    "use [MUSIC_PLAY:<title of the newest generated song>] "
+    '(the title after "Newest generated song:"), or the title the user named; '
+    "never use a bare [MUSIC_PLAY] for that; "
+    "if a note says the song is still being made, say so and play nothing. "
     "[MUSIC_STOP] — stop music. "
     "[MUSIC_NEXT] — skip to next track. "
     "Only use music tags when the user explicitly asks — "
@@ -771,7 +776,7 @@ _session_recovery_key: str | None = None  # Set after double-empty to escape poi
 # directly, so they stay fully fresh. 10s staleness in the agent's track list
 # is immaterial (Suno completions are announced separately via the
 # completed/failed queues), and matches the existing FIND-0x perf caching.
-_music_names_cache: dict = {}          # playlist -> {'ts': float, 'names': list[str]}
+_music_names_cache: dict = {}          # playlist -> {'ts': float, 'names': list[str], 'newest': str | None}
 _music_names_lock = threading.Lock()
 _MUSIC_NAMES_TTL_SECONDS: float = 10.0
 
@@ -787,12 +792,61 @@ def _cached_music_names(playlist: str) -> list[str]:
     try:
         from routes.music import get_music_files
         tracks = get_music_files(playlist)
-        names = [n for n in (t.get('title') or t.get('name', '') for t in tracks) if n]
+        names = []
+        newest = None
+        newest_mtime = None
+        for t in tracks:
+            n = t.get('title') or t.get('name', '')
+            if n:
+                names.append(n)
+            try:
+                mtime = float(t.get('mtime'))
+            except (TypeError, ValueError):
+                continue
+            # Newest by file time — the same rule as get_latest_generated_track().
+            # The mtime is read by get_music_files() itself, so this costs no
+            # second walk over the folder; it is cached with the names.
+            if n and (newest_mtime is None or mtime > newest_mtime):
+                newest, newest_mtime = n, mtime
     except Exception:  # noqa: BLE001
         names = []
+        newest = None
     with _music_names_lock:
-        _music_names_cache[playlist] = {'ts': now, 'names': names}
+        _music_names_cache[playlist] = {'ts': now, 'names': names, 'newest': newest}
     return names
+
+
+def _cached_newest_name(playlist: str):
+    """Display name of the newest track in `playlist` by file time, or None
+    when no track carries a file time. Reads the same 10s cache as
+    _cached_music_names() — no second folder walk."""
+    _cached_music_names(playlist)  # populates the cache on a miss
+    with _music_names_lock:
+        ent = _music_names_cache.get(playlist)
+    return ent.get('newest') if ent else None
+
+
+def _available_tracks_text() -> str:
+    """The '[Available tracks ...]' context line, or '' when there are no tracks.
+    The newest generated song is named from the same cached read as the list,
+    in the same _tag_name cleaned form as the list, so 'play the song we made'
+    can use [MUSIC_PLAY:<that title>] instead of guessing."""
+    try:
+        _lib_names = [_tag_name(n) for n in _cached_music_names('library')]
+        _gen_names = [_tag_name(n) for n in _cached_music_names('generated')]
+        _parts = []
+        if _lib_names:
+            _parts.append(f'Library ({len(_lib_names)}): {_cap_list(_lib_names, max_chars=2000)}')
+        if _gen_names:
+            _parts.append(f'Generated ({len(_gen_names)}): {_cap_list(_gen_names, max_chars=2000)}')
+            _newest = _cached_newest_name('generated')
+            if _newest:
+                _parts.append(f'Newest generated song: {_tag_name(_newest)}')
+        if _parts:
+            return f'[Available tracks — {" | ".join(_parts)}]'
+    except Exception:
+        pass
+    return ''
 
 # ---------------------------------------------------------------------------
 # Conversation state (module-level singletons)
@@ -2491,18 +2545,9 @@ def _conversation_inner():
         # Available music tracks (so agent can use [MUSIC_PLAY:exact name])
         # Names come from a 10s TTL cache (_cached_music_names) so a full
         # dir-scan isn't paid on every turn — voice-latency finding #6.
-        try:
-            _lib_names = [_tag_name(n) for n in _cached_music_names('library')]
-            _gen_names = [_tag_name(n) for n in _cached_music_names('generated')]
-            _parts = []
-            if _lib_names:
-                _parts.append(f'Library ({len(_lib_names)}): {_cap_list(_lib_names, max_chars=2000)}')
-            if _gen_names:
-                _parts.append(f'Generated ({len(_gen_names)}): {_cap_list(_gen_names, max_chars=2000)}')
-            if _parts:
-                static_parts.append(f'[Available tracks — {" | ".join(_parts)}]')
-        except Exception:
-            pass
+        _available = _available_tracks_text()
+        if _available:
+            static_parts.append(_available)
 
         # Authoritative "last track you made" — newest generated song by file
         # mtime (created_date metadata is date-only and useless for recency).
