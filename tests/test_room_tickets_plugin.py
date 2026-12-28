@@ -76,3 +76,11 @@ def test_two_rooms_need_a_name(call):
 @pytest.mark.parametrize("conf", ["{", "[]", json.dumps({"secret": "short", "rooms": {}}), json.dumps({"secret": SECRET})])
 def test_a_broken_file_is_said_and_gives_nothing(call, conf):
     assert call(conf=conf).status_code == 503
+
+
+def test_settings_behind_a_link_are_not_read(call, tmp_path):
+    other = tmp_path / "elsewhere.json"
+    other.write_text(json.dumps(CONF))
+    (tmp_path / ".room-tickets").mkdir()
+    (tmp_path / ".room-tickets" / "config.json").symlink_to(other)
+    assert call(conf=None).status_code == 503

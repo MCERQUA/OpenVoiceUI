@@ -25,6 +25,7 @@ import time
 from flask import Blueprint, g, jsonify, request
 
 from services.paths import UPLOADS_DIR
+from services.safe_open import read_beneath
 
 logger = logging.getLogger(__name__)
 room_tickets_bp = Blueprint("room_tickets", __name__)
@@ -44,9 +45,9 @@ def make_ticket(secret, who, room, now=None):
 
 
 def _settings():
-    """The settings, None when there are none. A broken file raises: it must not look like 'not set up'."""
+    """The settings, None when there are none. A broken file raises: it must not look like 'not set up'. A link is never followed."""
     try:
-        text = (UPLOADS_DIR / ".room-tickets" / "config.json").read_text(encoding="utf-8")
+        text = read_beneath(UPLOADS_DIR, ".room-tickets/config.json", 65536).decode("utf-8")
     except FileNotFoundError:
         return None
     conf = json.loads(text)
