@@ -24,6 +24,16 @@ from services.safe_open import Anchored   # no-follow I/O: canvas-pages is agent
 logger = logging.getLogger(__name__)
 
 SHIPPED_LIST = '.shipped.json'
+
+# Pages for play, not for everybody's desktop: they are placed only where the EXTRA_PAGES setting names them
+# (EXTRA_PAGES=dj-booth,beat-game). An installation that already has one keeps it and gets its updates.
+ON_REQUEST = frozenset({'beat-game.html', 'dance-stage.html', 'dj-booth.html'})
+
+
+def not_asked_for(name: str) -> bool:
+    """True for a page that is placed on request only and that this installation did not ask for."""
+    asked = {p.strip().removesuffix('.html') for p in os.environ.get('EXTRA_PAGES', '').split(',')}
+    return name in ON_REQUEST and name.removesuffix('.html') not in asked
 VERSION_RE = re.compile(r'<!--\s*openvoiceui-version:\s*(\S+)\s*-->')
 
 # A desktop shortcut a hosting setup may place under the Business Hub one. An update keeps it.
@@ -136,6 +146,8 @@ def seed_default_pages(source_dir: Path, dest_dir: Path, state_path: Path) -> No
         try:
             dest, shipped_page = Anchored(dest_dir, src.name), Anchored(source_dir, src.name)
             if not dest.exists():
+                if not_asked_for(src.name):
+                    continue
                 dest.atomic_write_bytes(shipped_page.read_bytes())   # a full disk leaves no page, not an empty one
                 logger.info('Seeded default page: %s', src.name)
                 continue
