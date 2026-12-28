@@ -77,9 +77,10 @@ def list_profiles():
     profiles = get_profile_manager().list_profiles()
     if g.get("signed_out", False):   # app.py: names only, no description and no adapter settings
         profiles = [{"id": p["id"], "name": p["name"]} for p in profiles]
+    answering = get_profile_manager().get_profile(_active_profile_id)   # a saved id with no profile: the default answers
     return jsonify({
         "profiles": profiles,
-        "active": _active_profile_id,
+        "active": answering.id if answering else _active_profile_id,
     })
 
 
@@ -108,7 +109,7 @@ def get_active_profile():
     profile = manager.get_profile(_active_profile_id)
     if not profile:
         return jsonify({"error": f"Active profile '{_active_profile_id}' not found"}), 404
-    return jsonify(profile.to_dict())
+    return jsonify(manager.full_dict(profile))
 
 
 # ---------------------------------------------------------------------------
@@ -125,7 +126,7 @@ def get_profile(profile_id):
     profile = manager.get_profile(profile_id)
     if not profile or profile.id != profile_id:
         return jsonify({"error": f"Profile '{profile_id}' not found"}), 404
-    return jsonify(profile.to_dict())
+    return jsonify(manager.full_dict(profile))
 
 
 # ---------------------------------------------------------------------------
@@ -229,7 +230,7 @@ def update_profile(profile_id):
         return jsonify({"error": "Failed to update profile"}), 500
 
     logger.info("Updated profile: %s", profile_id)
-    return jsonify(updated.to_dict())
+    return jsonify(manager.full_dict(updated))
 
 
 # ---------------------------------------------------------------------------

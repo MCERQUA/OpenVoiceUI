@@ -328,6 +328,10 @@ class ProfileManager:
             return {}
         return data if isinstance(data, dict) else {}
 
+    def full_dict(self, profile: Profile) -> Dict:
+        """The profile as it is saved: to_dict() plus the keys of its file that have no field here."""
+        return _keep_unknown(profile.to_dict(), self._stored(profile.id), _SCHEMA)
+
     def save_profile(self, profile: Profile, data: Optional[Dict] = None) -> bool:
         """Write the profile. Keys without a field here (other code reads them from the file) stay in the file;
         `data` brings new values for such keys."""
@@ -404,8 +408,10 @@ class ProfileManager:
         if not profile:
             return None
 
-        # Merge at the top-level sub-dict level (one level deep)
-        base = _keep_unknown(profile.to_dict(), self._stored(profile_id), _SCHEMA)
+        # Merge at the top-level sub-dict level (one level deep), into the file as it stands: a
+        # field nobody changed keeps its saved value, and no default is written for one never saved.
+        stored = self._stored(profile_id)
+        base = copy.deepcopy(stored) if stored else profile.to_dict()
         for key, value in updates.items():
             if isinstance(value, dict) and isinstance(base.get(key), dict):
                 base[key] = {**base[key], **value}
@@ -416,7 +422,7 @@ class ProfileManager:
         # them can strand the other (tenant-g 2026-09-23..10-02: groq+"M1", then
         # supertonic+"troy" -> ten days of silent replies). Judge the MERGED result.
         from services.voice_catalog import voice_mismatch
-        merged_voice = base.get("voice") or {}
+        merged_voice = Profile.from_dict(copy.deepcopy(base)).to_dict()["voice"]
         mismatch = voice_mismatch(merged_voice.get("tts_provider"), merged_voice.get("voice_id"))
         if mismatch:
             raise ValueError(mismatch)
@@ -426,8 +432,15 @@ class ProfileManager:
             if fb_mismatch:
                 raise ValueError(f"fallback: {fb_mismatch}")
 
-        updated = Profile.from_dict(base)
-        self.save_profile(updated, base)
+        updated = Profile.from_dict(copy.deepcopy(base))
+        if base != stored:      # nothing changed: the file is not rewritten
+            try:
+                (self.profiles_dir / f"{profile_id}.json").write_text(
+                    json.dumps(base, indent=2, ensure_ascii=False), encoding="utf-8")
+            except OSError as exc:
+                logger.error("Failed to save profile %s: %s", profile_id, exc)
+                return None
+        self._profiles[profile_id] = updated
         return updated
 
 

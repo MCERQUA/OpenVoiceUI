@@ -51,12 +51,16 @@ logger = logging.getLogger(__name__)
 _PROJECT_ROOT = Path(__file__).parent.parent
 _PLUGINS_DIR = _PROJECT_ROOT / 'plugins'
 
+# The framework that answers when a profile names none, or names one that is not registered.
+DEFAULT_GATEWAY_ID = 'openclaw'
+
 
 class GatewayManager:
     """Registry and router for all gateway implementations."""
 
     def __init__(self):
         self._gateways: dict[str, GatewayBase] = {}
+        self._info: dict[str, dict] = {}    # gateway id -> name, description, source for the admin page
 
     # ------------------------------------------------------------------ #
     # Registration                                                         #
@@ -73,6 +77,7 @@ class GatewayManager:
                 f"(missing env vars). Requests to it will fail."
             )
         self._gateways[gid] = gateway
+        self._info[gid] = {'name': gid, 'description': '', 'source': 'plugin'}
         status = "configured" if gateway.is_configured() else "NOT configured"
         logger.info(f"GatewayManager: registered '{gid}' ({status})")
 
@@ -82,7 +87,7 @@ class GatewayManager:
 
     def get(self, gateway_id: Optional[str]) -> Optional[GatewayBase]:
         """Return the gateway for the given ID, or None if not found."""
-        gid = gateway_id or 'openclaw'
+        gid = gateway_id or DEFAULT_GATEWAY_ID
         return self._gateways.get(gid)
 
     def stream_to_queue(
@@ -100,7 +105,7 @@ class GatewayManager:
 
         Falls back to 'openclaw' if gateway_id is None or not registered.
         """
-        gid = gateway_id or 'openclaw'
+        gid = gateway_id or DEFAULT_GATEWAY_ID
         gw = self._gateways.get(gid)
 
         if gw is None:
@@ -108,7 +113,7 @@ class GatewayManager:
             logger.warning(
                 f"Gateway '{gid}' not registered — falling back to 'openclaw'"
             )
-            gw = self._gateways.get('openclaw')
+            gw = self._gateways.get(DEFAULT_GATEWAY_ID)
 
         if gw is None:
             err = f"No gateway available (requested: '{gid}', openclaw fallback also missing)"
@@ -194,10 +199,10 @@ class GatewayManager:
 
         Returns True if the message was delivered, False otherwise.
         """
-        gid = gateway_id or 'openclaw'
+        gid = gateway_id or DEFAULT_GATEWAY_ID
         gw = self._gateways.get(gid)
         if gw is None:
-            gw = self._gateways.get('openclaw')
+            gw = self._gateways.get(DEFAULT_GATEWAY_ID)
         if gw is None or not gw.is_configured():
             return False
         if not hasattr(gw, 'send_steer'):
@@ -245,6 +250,7 @@ class GatewayManager:
                 # Credential ids referenced by the schema (no secret values).
                 creds = [f['credential'] for f in schema.get('fields', [])
                          if f.get('credential')]
+                entry.update(self._info.get(gw.gateway_id, {}))
                 entry.update({
                     'capabilities': sorted(caps),
                     'config_schema': schema,
@@ -266,7 +272,10 @@ class GatewayManager:
     def _load_builtin_gateways(self) -> None:
         """Register the built-in OpenClaw gateway if configured."""
         from services.gateways.openclaw import OpenClawGateway
-        self.register(OpenClawGateway())
+        gw = OpenClawGateway()
+        self.register(gw)
+        self._info[gw.gateway_id] = {'name': 'OpenClaw', 'source': 'builtin',
+                                     'description': 'Built into the app. Real-time voice over a live connection.'}
 
     def _load_plugins(self) -> None:
         """
@@ -353,6 +362,11 @@ class GatewayManager:
             try:
                 instance = cls()
                 self.register(instance)
+                self._info[instance.gateway_id] = {
+                    'name': manifest.get('name') or instance.gateway_id,
+                    'description': manifest.get('description', ''),
+                    'source': f'plugin:{plugin_id}',
+                }
                 loaded.append(plugin_id)
             except Exception as e:
                 logger.warning(f"plugins/{plugin_dir.name}: failed to instantiate {class_name} — {e}")
