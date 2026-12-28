@@ -168,3 +168,10 @@ def test_no_person_is_never_let_through(client, monkeypatch, db, method):
     r = client.get('/hub/appearance') if method == 'get' else save(client, 'dark')
     assert r.status_code == 401 and r.get_json()['code'] == 'auth_required'
     assert not (db / 'appearance').exists()
+
+
+def test_saved_file_can_be_read_by_a_backup_under_another_account(client, db):
+    save(client, 'dark')
+    assert only_file(db).stat().st_mode & 0o777 == 0o644
+    save(client, 'light')
+    assert only_file(db).stat().st_mode & 0o777 == 0o644

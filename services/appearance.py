@@ -74,6 +74,7 @@ def _write_doc(person: str, doc: dict) -> None:
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as fh:
             json.dump(doc, fh)
+        os.chmod(tmp, 0o644)   # mkstemp makes 0600, and then a backup run by another account skips the file
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
