@@ -328,6 +328,24 @@ def get_current_canvas_page_for_worker() -> str | None:
 import copy
 
 _manifest_lock = threading.Lock()
+# Held only while the file itself is read or written. The file is written in place (a single bind-mounted file cannot be
+# replaced by rename), so a reader without this lock can meet half of it.
+_manifest_io_lock = threading.Lock()
+_UNREADABLE = '_unreadable'       # marks an empty list that stands for a file nobody could read
+_MANIFEST_READ_TRIES = 5          # another program may be writing it too: wait and read again
+_MANIFEST_READ_WAIT_S = 0.05
+
+
+def _read_manifest_file() -> dict:
+    """The file's content; raises when it stays unreadable."""
+    for left in range(_MANIFEST_READ_TRIES - 1, -1, -1):
+        try:
+            with open(CANVAS_MANIFEST_PATH, 'r') as f:
+                return json.load(f)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            if not left:
+                raise
+            time.sleep(_MANIFEST_READ_WAIT_S)
 
 
 def load_canvas_manifest() -> dict:
@@ -338,17 +356,21 @@ def load_canvas_manifest() -> dict:
     the caller when load+modify+save must be atomic (use ``with _manifest_lock:``).
     """
     global _manifest_cache
+    unreadable = False
     if CANVAS_MANIFEST_PATH.exists():
-        try:
-            mtime = CANVAS_MANIFEST_PATH.stat().st_mtime
-            if mtime > _manifest_cache['mtime']:
-                with open(CANVAS_MANIFEST_PATH, 'r') as f:
-                    _manifest_cache['data'] = json.load(f)
-                    _manifest_cache['mtime'] = mtime
+        with _manifest_io_lock:
+            try:
+                st = CANVAS_MANIFEST_PATH.stat()
+                if st.st_mtime > _manifest_cache['mtime']:
+                    _manifest_cache['data'] = _read_manifest_file()
+                    _manifest_cache['mtime'] = st.st_mtime
+            except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+                # The last good content is served. Without one the caller gets an empty list that save refuses to
+                # write: an unreadable list is not an empty one.
+                unreadable = st.st_size > 0 if isinstance(exc, ValueError) else True
+                logging.getLogger(__name__).warning(f'Failed to load canvas manifest: {exc}')
             if _manifest_cache['data']:
                 return copy.deepcopy(_manifest_cache['data'])
-        except (json.JSONDecodeError, IOError) as exc:
-            logging.getLogger(__name__).warning(f'Failed to load canvas manifest: {exc}')
 
     return {
         'version': 1,
@@ -358,6 +380,7 @@ def load_canvas_manifest() -> dict:
         'uncategorized': [],
         'recently_viewed': [],
         'user_custom_order': None,
+        **({_UNREADABLE: True} if unreadable else {}),
     }
 
 
@@ -368,13 +391,17 @@ def save_canvas_manifest(manifest: dict) -> bool:
     HTTP response MUST check the result — a swallowed write failure previously
     rendered as an HTTP 200 while the manifest silently failed to persist.
     """
+    if manifest.get(_UNREADABLE):
+        logging.getLogger(__name__).error('Canvas manifest not saved: the file could not be read before, it would be lost')
+        return False
     manifest['last_updated'] = datetime.now().isoformat()
     try:
         data = json.dumps(manifest, indent=2)
-        with open(CANVAS_MANIFEST_PATH, 'w') as f:
-            f.write(data)
-        _manifest_cache['data'] = copy.deepcopy(manifest)
-        _manifest_cache['mtime'] = CANVAS_MANIFEST_PATH.stat().st_mtime
+        with _manifest_io_lock:
+            with open(CANVAS_MANIFEST_PATH, 'w') as f:
+                f.write(data)
+            _manifest_cache['data'] = copy.deepcopy(manifest)
+            _manifest_cache['mtime'] = CANVAS_MANIFEST_PATH.stat().st_mtime
         return True
     except Exception as exc:
         logging.getLogger(__name__).error(f'Failed to save canvas manifest: {exc}')
