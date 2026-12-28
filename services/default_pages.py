@@ -24,6 +24,19 @@ from services.safe_open import Anchored   # no-follow I/O: canvas-pages is agent
 logger = logging.getLogger(__name__)
 
 SHIPPED_LIST = '.shipped.json'
+
+# An account belongs to its owner: a page is there because they, or somebody in the account, wanted it. So:
+# - a new installation starts with the ready-made tools, without the pages in ON_REQUEST;
+# - an installation that is in use never gets another page from an update, only new versions of what it has.
+# The EXTRA_PAGES setting names pages an installation did ask for (EXTRA_PAGES=dj-booth,beat-game).
+ON_REQUEST = frozenset({'beat-game.html', 'dance-stage.html', 'dj-booth.html', 'sing-along.html'})
+ALWAYS = frozenset({'desktop.html'})       # the app cannot be used without it
+
+
+def may_place(name: str, in_use: bool) -> bool:
+    """May this page, which the installation does not have, be put there?"""
+    asked = {p.strip().removesuffix('.html') for p in os.environ.get('EXTRA_PAGES', '').split(',')}
+    return name in ALWAYS or name.removesuffix('.html') in asked or not (in_use or name in ON_REQUEST)
 VERSION_RE = re.compile(r'<!--\s*openvoiceui-version:\s*(\S+)\s*-->')
 
 # A desktop shortcut a hosting setup may place under the Business Hub one. An update keeps it.
@@ -129,6 +142,7 @@ def seed_default_pages(source_dir: Path, dest_dir: Path, state_path: Path) -> No
     before = read_kept(state_path)
     kept: dict[str, dict] = {}
     now = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    in_use = any(p.suffix == '.html' for p in dest_dir.iterdir())
     for src in sorted(source_dir.iterdir()):
         if src.name.startswith('.') or not src.is_file():
             continue
@@ -136,6 +150,8 @@ def seed_default_pages(source_dir: Path, dest_dir: Path, state_path: Path) -> No
         try:
             dest, shipped_page = Anchored(dest_dir, src.name), Anchored(source_dir, src.name)
             if not dest.exists():
+                if not may_place(src.name, in_use):
+                    continue
                 dest.atomic_write_bytes(shipped_page.read_bytes())   # a full disk leaves no page, not an empty one
                 logger.info('Seeded default page: %s', src.name)
                 continue

@@ -12,6 +12,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
   cleaned, the answer says so.
 - Connections, hosted accounts: a removed key that the app cannot take out itself is marked for the server, which is
   asked to; the row says so until the server has measured that it is gone.
+- An update no longer puts new ready-made pages on an installation that is in use; it only renews the ones that are there.
+  A new installation starts with the tools, without Beat Game, DJ booth, Dance stage and Sing-along. The `EXTRA_PAGES`
+  setting names pages an installation wants (`EXTRA_PAGES=dj-booth,sing-along`). A page that is installed stays.
 - Desktop, File Explorer, Grid Creator, Image Splitter and Terminal keep their controls clear of the app's own buttons
   when shown in the app's canvas; opened on their own they look as before.
 - Audio Clip Creator: closing the canvas now stops a voice sample too, and a sample still being made does not start.

@@ -102,7 +102,7 @@ suno '{"action":"midi_info","filename":"acme-anthem.mp3"}'
 5. DJ talk: `speech` (below). Stingers: `sfx` or `jingle`.
 6. Live effects in DJ mode, only when the user turned it on: `[SOUND:air_horn]` and the like.
    `POST /api/music/transition` pre-queues the next track.
-7. A ready booth for a person to play with: `[CANVAS:dj-booth]`.
+7. A ready booth for a person to play with: `[CANVAS:dj-booth]`. Only where this page is installed (`EXTRA_PAGES`); look in the page list first, and do not offer it unasked.
 
 ## Games
 
@@ -116,7 +116,7 @@ suno '{"action":"midi_info","filename":"acme-anthem.mp3"}'
    `pitch` picks the lane.
 4. Sync to `beats` in the cue sheet. Copy finished files into `canvas-pages/_data/`. Never make them again per play.
    Save `filename`, `task_id`, `audio_id` in the game's notes.
-5. A ready rhythm game for any saved song: `[CANVAS:beat-game]`. It orders nothing by itself.
+5. A ready rhythm game for any saved song: `[CANVAS:beat-game]`. It orders nothing by itself. Only where this page is installed (`EXTRA_PAGES`); look in the page list first, and do not offer it unasked.
 
 ## Sing-along
 
@@ -136,7 +136,7 @@ suno '{"action":"midi_info","filename":"acme-anthem.mp3"}'
 3. Mouth: drive it from the isolated vocal (`stems.vocal`, else `stem_separate`).
 4. Steps: `stem_separate` with `split_stem`, then `midi` for `drums`; one step per drum note `start`.
 5. Words on screen: `lyrics`. The built-in avatar already reacts to cue sheets.
-6. A ready stage with dancers and words: `[CANVAS:dance-stage]`.
+6. A ready stage with dancers and words: `[CANVAS:dance-stage]`. Only where this page is installed (`EXTRA_PAGES`); look in the page list first, and do not offer it unasked.
 
 ## Talking and radio
 
