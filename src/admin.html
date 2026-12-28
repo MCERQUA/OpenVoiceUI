@@ -1028,13 +1028,21 @@ const ICONS = {'default':'settings','hume-evi':'activity','hume_evi':'activity',
 
 const Agents = {
   profiles:[],active:null,
+  // One request of these screens. A refused or broken answer is an error with the server's words, never an empty list.
+  async _json(req){
+    const r=await req;
+    let d=null;try{d=await r.json()}catch(e){}
+    if(!r.ok) throw new Error((d&&(d.error||(d.errors||[]).join(', ')))||'The server did not answer ('+r.status+')');
+    if(!d) throw new Error('The server\'s answer could not be read');
+    return d;
+  },
   async load(){
     $('agents-grid').innerHTML='<div class="loading"><div class="spin"></div>Loading...</div>';
     try{
-      const d=await(await fetch('/api/profiles')).json();
+      const d=await this._json(fetch('/api/profiles'));
       this.profiles=d.profiles||[];this.active=d.active;
       this.renderBanner();this.renderGrid();
-    }catch(e){$('agents-grid').innerHTML='<div class="empty"><div class="empty-icon">'+ic('triangle-alert')+'</div>'+esc(e.message)+'</div>'}
+    }catch(e){$('active-banner').innerHTML='';$('agents-grid').innerHTML='<div class="empty"><div class="empty-icon">'+ic('triangle-alert')+'</div>'+esc(e.message)+'</div>'}
   },
   renderBanner(){
     const p=this.profiles.find(x=>x.id===this.active);
@@ -1053,13 +1061,13 @@ const Agents = {
         '<div class="pc-meta"><span class="badge b-blue">'+esc(p.id)+'</span><span class="badge b-gray">v'+esc(p.version||'1.0')+'</span></div>'+
         '<div class="pc-actions" onclick="event.stopPropagation()">'+
         (cur?'<span class="badge b-green">'+ic('check')+' Answering now</span>':'<button class="btn btn-p btn-sm" data-a="'+esc(p.id)+'" onclick="event.stopPropagation();Agents.activate(this.dataset.a)">'+ic('play')+' Activate</button>')+
-        '<button class="btn btn-o btn-sm" onclick="event.stopPropagation();show(\'builder\')">Edit</button>'+
+        '<button class="btn btn-o btn-sm" data-a="'+esc(p.id)+'" onclick="event.stopPropagation();Builder.currentId=this.dataset.a;show(\'builder\')">Edit</button>'+
         '</div></div>'
     }).join('');
   },
   async activate(id){
     try{
-      const d=await(await fetch('/api/profiles/activate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({profile_id:id})})).json();
+      const d=await this._json(fetch('/api/profiles/activate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({profile_id:id})}));
       if(d.active||d.profile){
         this.active=id;this.renderBanner();this.renderGrid();
         // Sync to main app — server is the source of truth (/api/profiles/active);
@@ -1079,13 +1087,20 @@ const Agents = {
 // Agent Builder
 const Builder = {
   profiles:[], currentId:null, activeId:null, _voice:null, activeTab:'general',
+  _loaded:null, _orig:null,       // the agent in the editor as the server gave it, and the form as it was drawn
 
   async load(){
-    await Catalog.get();  // WO-3.3 — preload the Service Catalog for the editor dropdowns
-    const r=await fetch('/api/profiles').catch(()=>null);
-    if(!r){$('builder-agent-list').innerHTML='<div style="padding:14px;color:var(--red)">Error loading profiles</div>';return}
-    const d=await r.json();
+    this._providerVoices={};this._voiceError='';
+    let d;
+    try{
+      await Promise.all([Catalog.get(),this._fetchGateways(),this._fetchVision()]);  // WO-3.3 — the Service Catalog for the editor dropdowns
+      d=await Agents._json(fetch('/api/profiles'));
+    }catch(e){
+      const err='<div style="padding:14px;color:var(--red)">The agents could not be loaded: '+esc(e.message)+'</div>';
+      $('builder-agent-list').innerHTML=err;$('builder-editor').innerHTML=err;return;
+    }
     this.profiles=d.profiles||[]; this.activeId=d.active;
+    if(!this.profiles.some(p=>p.id===this.currentId)) this.currentId=null;
     this.renderList();
     if(this.profiles.length && !this.currentId) this.selectAgent(this.profiles[0].id);
     else if(this.currentId) this.selectAgent(this.currentId);
@@ -1099,7 +1114,7 @@ const Builder = {
         '<div class="ali-name">'+esc(p.name)+'</div>' +
         (p.id===this.activeId?'<span style="font-size:9px;background:var(--green-dark);color:#fff;padding:1px 5px;border-radius:3px;font-weight:700">LIVE</span>':'') +
       '</div>' +
-      '<div class="ali-model">'+esc(p.llm?.provider||'—')+'</div></div>'
+      '<div class="ali-model">'+esc('adapter_config' in p?this._gwName(p.adapter_config?.gateway_id||this._default)||'—':'—')+'</div></div>'
     ).join('');
     // Mobile dropdown
     const msel=$('builder-mobile-sel');
@@ -1114,12 +1129,11 @@ const Builder = {
     $('ali-'+id)?.classList.add('active');
     $('builder-editor').innerHTML='<div class="loading" style="padding:24px"><div class="spin"></div>Loading '+esc(id)+'...</div>';
     try{
-      const r=await fetch('/api/profiles/'+id);
-      if(!r.ok) throw new Error('HTTP '+r.status);
-      const data=await r.json();
       // GET /api/profiles/:id returns profile directly (not wrapped)
+      const data=await Agents._json(fetch('/api/profiles/'+id));
+      if(this.currentId!==id) return;
       const p=data.profile||data;
-      this._voice=p.voice?.voice_id||'M1';
+      this._voice=p.voice?.voice_id||'';
       this.renderEditor(id,p);
     }catch(e){
       $('builder-editor').innerHTML='<div style="padding:24px;color:var(--red)">Error: '+esc(e.message)+'</div>';
@@ -1130,20 +1144,31 @@ const Builder = {
   async _loadProviderVoices(){
     if(Object.keys(this._providerVoices).length) return;
     try{
-      const r=await fetch('/api/tts/providers');
-      const d=await r.json();
+      const d=await Agents._json(fetch('/api/tts/providers'));
       for(const p of (d.providers||[])){
         const pid=p.provider_id;
         const voices=p.voices||[];
         // voices can be strings (names) or objects — normalize
         this._providerVoices[pid]=voices.map(v=>typeof v==='string'?v:v.name||v.id||v);
       }
-    }catch(e){console.warn('Failed to load TTS voices',e)}
+      this._voiceError='';
+    }catch(e){this._voiceError=e.message}
   },
   _renderVoiceGrid(provider,selectedVoice){
     const grid=$('voice-grid');
     if(!grid) return;
-    const voices=this._providerVoices[provider]||['M1','M2','M3','M4','M5','F1','F2','F3','F4','F5'];
+    const known=this._providerVoices[provider]||[];
+    const saved=this._loaded?.voice||{};
+    if(selectedVoice===null){      // another voice service was picked: keep the saved voice only if that one has it
+      selectedVoice=(provider===saved.tts_provider||known.includes(saved.voice_id))?saved.voice_id||'':'';
+      this._voice=selectedVoice;
+    }
+    const voices=selectedVoice&&!known.includes(selectedVoice)?[selectedVoice,...known]:known;
+    const note=$('be-voice-note');
+    if(note) note.textContent=this._voiceError?'The voice list could not be loaded: '+this._voiceError:
+      !known.length?'This voice service lists no voices.':
+      !selectedVoice?'No voice is picked.':
+      !known.includes(selectedVoice)?selectedVoice+' is saved, but this voice service does not list it.':'';
     if(voices.length<=20){
       // Small list — button grid
       grid.innerHTML=voices.map(v=>{
@@ -1163,35 +1188,40 @@ const Builder = {
     const q=($('voice-search')?.value||'').toLowerCase();
     const sel=$('voice-select');
     if(!sel) return;
-    const prov=$('be-tts')?.value||'supertonic';
-    const voices=this._providerVoices[prov]||[];
+    const voices=this._providerVoices[$('be-tts')?.value]||[];
     const filtered=q?voices.filter(v=>v.toLowerCase().includes(q)):voices;
-    sel.innerHTML=filtered.map(v=>'<option value="'+esc(v)+'">'+esc(v)+'</option>').join('');
+    sel.innerHTML=filtered.map(v=>'<option value="'+esc(v)+'"'+(v===this._voice?' selected':'')+'>'+esc(v)+'</option>').join('');
+    if(!filtered.includes(this._voice)) sel.selectedIndex=-1;
   },
 
-  // WO-3.3 — build <option>s from the Service Catalog with a static fallback.
-  // leadOpts = pseudo-providers (e.g. the OpenClaw 'gateway') pinned on top that
-  // the catalog doesn't list. If the catalog is unavailable, staticHtml is used
-  // verbatim so the editor never loses its provider list.
-  _catOpts(type,sel,staticHtml,leadOpts){
-    const list=Catalog.list(type);
-    if(!list.length)return staticHtml;
-    const ids=(leadOpts||[]).map(o=>o.id).concat(list.map(s=>s.id));
-    let html=(leadOpts||[]).map(o=>'<option value="'+esc(o.id)+'"'+(o.id===sel?' selected':'')+'>'+esc(o.label)+'</option>').join('');
-    html+=list.map(s=>'<option value="'+esc(s.id)+'"'+(s.id===sel?' selected':'')+'>'+esc(s.name||s.id)+'</option>').join('');
-    // Preserve a saved value the catalog doesn't know about (e.g. 'zai/glm-5.1').
-    if(sel&&ids.indexOf(sel)===-1)html='<option value="'+esc(sel)+'" selected>'+esc(sel)+' (current)</option>'+html;
-    return html;
+  // WO-3.3 — <option>s from the Service Catalog. leadOpts = choices the catalog doesn't list, pinned on top.
+  // What is saved is always an option of its own, so nothing else is ever shown as chosen.
+  _catOpts(type,sel,leadOpts){
+    const items=(leadOpts||[]).concat(Catalog.list(type).map(s=>({id:s.id,label:s.name||s.id})));
+    if(!items.some(o=>o.id===sel)) items.unshift({id:sel||'',label:sel?sel+' (saved, not in the server\'s list)':'Not set'});
+    return items.map(o=>'<option value="'+esc(o.id)+'"'+(o.id===(sel||'')?' selected':'')+'>'+esc(o.label)+'</option>').join('');
+  },
+
+  _visionActive:'',   // the model the server really reads pictures with
+  async _fetchVision(){
+    try{this._visionActive=(await Agents._json(fetch('/api/vision/models'))).active||''}catch(e){this._visionActive=''}
   },
 
   renderEditor(id,p){
-    const defaultVoices=['M1','M2','M3','M4','M5','F1','F2','F3','F4','F5'];
-    const selVoice=this._voice||p.voice?.voice_id||'M1';
+    this._loaded=p;
+    this._afCurrent=null;this._afLoaded=null;this._afDirty=false;
+    const selVoice=this._voice||'';
     // features is {canvas:bool, music:bool, ...} object
     const featObj=Array.isArray(p.features)?Object.fromEntries(p.features.map(k=>[k,true])):(p.features||{});
-    const allFeats=['canvas','music','tools','vision','memory','caller','sounds','commercial'];
-    const llmProv=p.llm?.provider||'zai';
-    const ttsProv=p.voice?.tts_provider||'supertonic';
+    const allFeats=[...new Set(['canvas','music','tools','vision','memory','caller','sounds','commercial',...Object.keys(featObj)])];
+    this._feats=allFeats;
+    const llmProv=p.llm?.provider||'';
+    const ttsProv=p.voice?.tts_provider||'';
+    const gwSaved=p.adapter_config?.gateway_id||'';
+    const seenModel=p.vision?.model||'';
+    const words=p.stt?.wake_words;
+    this._frameworkStack=Array.isArray(p.adapter_config?.additional_gateways)?[...p.adapter_config.additional_gateways]:[];
+    const note='<div style="font-size:11px;color:var(--dim);margin-top:4px">';
 
     const generalTab=
       '<div class="g2" style="margin-bottom:14px">'+
@@ -1202,58 +1232,47 @@ const Builder = {
       '<div class="sect-label">Framework</div>'+
       '<div class="g2" style="margin-bottom:14px">'+
         '<div class="fg"><label class="fl">Primary Gateway</label><select id="be-gateway" onchange="Builder._gatewayChanged()">'+
-          this._gatewayOpts(p.adapter_config?.gateway_id||'openclaw')+
+          this._gatewayOpts(gwSaved)+
         '</select>'+
         '<div style="font-size:10px;color:var(--dim);margin-top:3px" id="be-gateway-desc"></div>'+
         '</div>'+
-        '<div class="fg"><label class="fl">Additional Frameworks <span style="font-size:10px;color:var(--dim)">(stacked)</span></label>'+
+        // Saved with the agent, read by nothing: shown only for an agent that has a list, so it can be taken out.
+        '<div class="fg" id="be-stack-box"'+(this._frameworkStack.length?'':' style="display:none"')+'><label class="fl">Additional Frameworks <span style="font-size:10px;color:var(--dim)">(stacked)</span></label>'+
           '<div id="be-stack-list" style="margin-bottom:6px"></div>'+
           '<button class="btn btn-o btn-sm" onclick="Builder._addFramework()" style="font-size:11px">+ Add Framework</button>'+
-          '<div style="font-size:10px;color:var(--dim);margin-top:3px">Stacked frameworks add capabilities to the primary gateway</div>'+
+          '<div style="font-size:10px;color:var(--dim);margin-top:3px">This list is saved with the agent. Nothing in the app uses it: only the framework on the left answers.</div>'+
         '</div>'+
       '</div>'+
       '<div class="g2" style="margin-bottom:14px">'+
-        '<div class="fg"><label class="fl">LLM / Agent System</label><select id="be-llm">'+
-          this._catOpts('llm',llmProv,
-            '<option value="gateway"'+(llmProv==='gateway'?' selected':'')+'>OpenClaw Gateway (default)</option>'+
-            '<option value="zai"'+(llmProv==='zai'?' selected':'')+'>Z.AI GLM-5-turbo</option>'+
-            '<option value="zai/glm-5.1"'+((llmProv==='zai/glm-5.1')?' selected':'')+'>Z.AI GLM-5.1</option>'+
-            '<option value="zai/glm-5-turbo"'+((llmProv==='zai/glm-5-turbo')?' selected':'')+'>Z.AI GLM-5-turbo (direct)</option>'+
-            '<option value="groq"'+(llmProv==='groq'?' selected':'')+'>Groq (Llama / Qwen)</option>'+
-            '<option value="gemini"'+(llmProv==='gemini'?' selected':'')+'>Google Gemini</option>'+
-            '<option value="hume_evi"'+(llmProv==='hume_evi'?' selected':'')+'>Hume EVI</option>'+
-            '<option value="elevenlabs"'+(llmProv==='elevenlabs'?' selected':'')+'>ElevenLabs AI</option>'+
-            '<option value="openai"'+(llmProv==='openai'?' selected':'')+'>OpenAI</option>',
-            [{id:'gateway',label:'OpenClaw Gateway (default)'}])+
-        '</select></div>'+
+        '<div class="fg"><label class="fl">Language model</label><select id="be-llm">'+
+          this._catOpts('llm',llmProv,[{id:'gateway',label:'Set by the framework'}])+
+        '</select>'+
+          note+'Saved with the agent. The framework above answers every turn; the app does not pick the model from this field.'+
+          (Catalog.list('llm').length?'':' The model list could not be loaded.')+'</div>'+
+        '</div>'+
         '<div class="fg"><label class="fl">TTS Provider</label><select id="be-tts" onchange="Builder._renderVoiceGrid(this.value,null)">'+
-          this._catOpts('tts',ttsProv,
-            '<option value="supertonic"'+(ttsProv==='supertonic'?' selected':'')+'>Supertonic (Free &middot; Local)</option>'+
-            '<option value="groq"'+(ttsProv==='groq'?' selected':'')+'>Groq Orpheus (Fast &middot; Cloud)</option>'+
-            '<option value="resemble"'+(ttsProv==='resemble'?' selected':'')+'>Resemble AI (Premium &middot; Cloud)</option>'+
-            '<option value="qwen3"'+(ttsProv==='qwen3'?' selected':'')+'>Qwen3 Voice Clone (Cloud)</option>'+
-            '<option value="hume"'+(ttsProv==='hume'?' selected':'')+'>Hume EVI</option>'+
-            '<option value="elevenlabs"'+(ttsProv==='elevenlabs'?' selected':'')+'>ElevenLabs</option>')+
-        '</select></div>'+
+          this._catOpts('tts',ttsProv)+
+        '</select>'+(Catalog.list('tts').length?'':note+'The list of voice services could not be loaded.</div>')+'</div>'+
       '</div>'+
       '<div class="fg"><label class="fl">Voice</label>'+
         '<div class="voice-grid" id="voice-grid"><div class="loading" style="padding:8px"><div class="spin"></div>Loading voices...</div></div>'+
+        '<div style="font-size:11px;color:var(--dim);margin-top:4px" id="be-voice-note"></div>'+
       '</div>'+
       '<div class="sect-label">Vision / Camera AI</div>'+
       '<div class="fg">'+
         '<label class="fl">Vision Model <span style="font-size:10px;color:var(--dim)">&mdash; used for &ldquo;look at&rdquo; triggers and face recognition</span></label>'+
-        '<select id="be-vision-model">'+
-          '<option value="groq/llama-4-scout"'+((p.vision?.model||'groq/llama-4-scout')==='groq/llama-4-scout'?' selected':'')+'>Groq Llama 4 Scout (Fast &middot; Free)</option>'+
-          '<option value="glm-4.6v"'+((p.vision?.model)==='glm-4.6v'?' selected':'')+'>GLM-4.6V (128K &middot; Paid)</option>'+
-          '<option value="gemini"'+((p.vision?.model)==='gemini'?' selected':'')+'>Google Gemini Vision</option>'+
+        '<select id="be-vision-model" disabled>'+
+          '<option value="'+esc(seenModel)+'" selected>'+esc(seenModel?seenModel+' (saved, not used)':'Not set on this agent')+'</option>'+
         '</select>'+
-        '<div style="font-size:11px;color:var(--dim);margin-top:4px">Requires camera to be enabled. Model processes frames for &ldquo;what do you see&rdquo; and face ID.</div>'+
+        note+(this._visionActive?'Pictures are read by '+esc(this._visionActive)+', the server\'s vision model, for every agent.':'The server did not say which model reads pictures.')+
+          ' A model saved on an agent is not used.</div>'+
       '</div>'+
       '<div class="sect-label">Wake Word</div>'+
       '<div class="fg">'+
         '<label class="fl">Wake Word(s) <span style="font-size:10px;color:var(--dim)">&mdash; comma-separated phrases that activate this agent</span></label>'+
-        '<input type="text" id="be-wake-words" placeholder="wake up" value="'+esc((p.stt?.wake_words||['wake up']).join(', '))+'">'+
-        '<div style="font-size:11px;color:var(--dim);margin-top:4px">Default: <code style="font-size:11px">wake up</code> &nbsp;&middot;&nbsp; Examples: <code style="font-size:11px">hey jarvis, jarvis</code> &nbsp;&middot;&nbsp; Leave blank to reset to default</div>'+
+        '<input type="text" id="be-wake-words" placeholder="wake up" value="'+esc((words||[]).join(', '))+'">'+
+        note+(words&&!words.length?'Saved as an empty list. ':words?'':'None saved: the standard one, <code style="font-size:11px">wake up</code>, is used. ')+
+          'Examples: <code style="font-size:11px">hey jarvis, jarvis</code> &nbsp;&middot;&nbsp; Clear the field to go back to the standard one</div>'+
       '</div>'+
       '<div class="g2" style="margin-top:10px">'+
         '<label class="tool-check"><input type="checkbox" id="be-identify-on-wake"'+(p.stt?.identify_on_wake!==false?' checked':'')+'>'+
@@ -1263,23 +1282,25 @@ const Builder = {
       '</div>';
 
     const instrTab=
-      '<div style="font-size:12px;color:var(--dim);margin-bottom:10px">The agent\'s core personality, role, and behavior &mdash; equivalent to a SOUL.md file. Sent as the system prompt on every conversation.</div>'+
+      '<div style="font-size:12px;color:var(--dim);margin-bottom:10px">The agent\'s core personality, role, and behavior. Sent to the framework with every turn while this agent is the one answering.</div>'+
       '<textarea id="be-prompt" style="min-height:360px;font-family:var(--mono);font-size:12px;line-height:1.7;background:var(--bg)">'+esc(p.system_prompt||'')+'</textarea>'+
-      '<div style="font-size:11px;color:var(--subtle);margin-top:6px">Ctrl+S saves when Instructions tab is active</div>';
+      '<div style="font-size:11px;color:var(--subtle);margin-top:6px">Ctrl+S saves</div>';
 
     const featTab=
-      '<div style="font-size:12px;color:var(--dim);margin-bottom:14px">Enable capabilities for this agent. Takes effect on next conversation.</div>'+
+      '<div style="font-size:12px;color:var(--dim);margin-bottom:14px">Only "tools" changes anything: it lets the agent use the voice tools. The others are saved with the agent, and nothing in the app reads them.'+
+        (p.tools?' This agent\'s file has its own tool list, which counts instead of "tools".':'')+'</div>'+
       '<div class="tools-grid">'+
-        allFeats.map(f=>'<label class="tool-check"><input type="checkbox"'+(featObj[f]?' checked':'')+' id="feat-'+f+'"><span class="tool-check-label">'+f+'</span></label>').join('')+
+        allFeats.map(f=>'<label class="tool-check"><input type="checkbox"'+(featObj[f]?' checked':'')+' id="feat-'+esc(f)+'"><span class="tool-check-label">'+esc(f)+'</span></label>').join('')+
       '</div>'+
       '<div class="sect-label">Context</div>'+
       '<div class="g2">'+
-        '<div class="fg"><label class="fl">Max History Messages</label><input type="text" id="be-maxhist" value="'+esc(String(p.context?.max_history_messages||12))+'"></div>'+
-        '<div class="fg"><label class="fl">Max Response Tokens</label><input type="text" id="be-maxtok" value="'+esc(String(p.llm?.parameters?.max_tokens||512))+'"></div>'+
-      '</div>';
+        '<div class="fg"><label class="fl">Max History Messages</label><input type="text" id="be-maxhist" placeholder="not set" value="'+esc(String(p.context?.max_history_messages??''))+'"></div>'+
+        '<div class="fg"><label class="fl">Max Response Tokens</label><input type="text" id="be-maxtok" placeholder="not set" value="'+esc(String(p.llm?.parameters?.max_tokens??''))+'"></div>'+
+      '</div>'+
+      note+'Only some frameworks read these two; the others keep their own limits.</div>';
 
     const agentFilesTab=
-      '<div style="font-size:12px;color:var(--dim);margin-bottom:12px">Workspace files bootstrapped into this agent. Changes take effect on the next session.</div>'+
+      '<div style="font-size:12px;color:var(--dim);margin-bottom:12px" id="be-af-note">Instruction files. Changes take effect on the next session.</div>'+
       '<div class="af-layout">'+
         '<div class="af-list" id="af-file-list"><div style="padding:12px;color:var(--dim);font-size:12px">Loading...</div></div>'+
         '<div class="af-editor-wrap">'+
@@ -1290,7 +1311,7 @@ const Builder = {
               '<button id="af-save-btn" class="btn btn-g btn-sm" style="display:none" onclick="Builder.saveFile()">Save</button>'+
             '</div>'+
           '</div>'+
-          '<textarea id="af-editor" class="af-editor" placeholder="Select a file to view/edit..." oninput="Builder._afDirty=true;$(\'af-save-btn\').style.display=\'\'"></textarea>'+
+          '<textarea id="af-editor" class="af-editor" readonly placeholder="Select a file to view/edit..." oninput="Builder._afDirty=true;$(\'af-save-btn\').style.display=\'\'"></textarea>'+
         '</div>'+
       '</div>';
 
@@ -1319,56 +1340,56 @@ const Builder = {
         '<button class="btn btn-o" data-a="'+esc(id)+'" onclick="Builder.selectAgent(this.dataset.a)">Discard</button>'+
         (id!=='default'?'<button class="btn btn-d" data-a="'+esc(id)+'" onclick="Builder.delete(this.dataset.a)">Delete</button>':'')+
       '</div>';
+    // Render framework stack and gateway description
+    this._renderFrameworkStack();
+    this._gatewayChanged();
+    this._orig=this._read();
     // Load voice list for the selected TTS provider
-    this._loadProviderVoices().then(()=>this._renderVoiceGrid(ttsProv,selVoice));
+    this._loadProviderVoices().then(()=>this._renderVoiceGrid(ttsProv,this._voice||selVoice));
     // Load agent files if on that tab
     if(this.activeTab==='agentfiles') this._loadAgentFiles();
-    // Render framework stack and gateway description
-    this._frameworkStack=Array.isArray(p.adapter_config?.additional_gateways)?[...p.adapter_config.additional_gateways]:[];
-    this._renderFrameworkStack();
-    this._loadAvailableGateways();
-    this._gatewayChanged();
   },
 
-  _availableGateways:[],
   _frameworkStack:[],
   _gateways:[],       // the frameworks registered here, from the server
-  _GATEWAY_NAMES:{openclaw:'OpenClaw (default)',hermes:'Hermes Agent (standalone)','openclaw+hermes':'OpenClaw + Hermes (hybrid)'},
+  _default:'',        // the one the server uses when an agent names none
+  _gwError:'',
+
+  async _fetchGateways(){
+    try{
+      const d=await Agents._json(fetch('/api/admin/gateways'));
+      this._gateways=d.gateways||[];this._default=d.default_gateway||'';this._gwError='';
+    }catch(e){this._gwError=e.message}
+  },
+  _gwName(id){return this._gateways.find(g=>g.id===id)?.name||id||''},
 
   _gatewayOpts(sel){
     const ids=this._gateways.map(g=>g.id).filter(id=>!/-bridge$/.test(id));
-    if(ids.includes('hermes')&&ids.includes('openclaw'))ids.push('openclaw+hermes');
     if(!ids.includes(sel))ids.unshift(sel);      // what is saved always stays: saving the agent must not change it
-    const known=Object.fromEntries(this._gateways.map(g=>[g.id,g.name]));
-    return ids.map(id=>'<option value="'+esc(id)+'"'+(id===sel?' selected':'')+'>'+esc(this._GATEWAY_NAMES[id]||known[id]||id)+'</option>').join('');
+    const label=id=>{
+      if(!id) return 'Not chosen'+(this._default?': '+this._gwName(this._default)+' answers':'');
+      if(this._gateways.length&&!this._gateways.some(g=>g.id===id)) return id+' (saved, not installed here)';
+      return this._gwName(id)+(id===this._default?' (default)':'');
+    };
+    return ids.map(id=>'<option value="'+esc(id)+'"'+(id===sel?' selected':'')+'>'+esc(label(id))+'</option>').join('');
   },
 
   async _loadAvailableGateways(){
-    try{
-      const g=await fetch('/api/admin/gateways');
-      if(g.ok){
-        this._gateways=(await g.json()).gateways||[];
-        const el=$('be-gateway');
-        if(el){el.innerHTML=this._gatewayOpts(el.value);this._gatewayChanged()}
-      }
-    }catch(e){}
-    try{
-      const r=await fetch('/api/plugins');
-      const d=await r.json();
-      this._availableGateways=(d.plugins||[]).filter(p=>p.type==='gateway');
-    }catch(e){}
+    await this._fetchGateways();
+    const el=$('be-gateway');
+    if(el){el.innerHTML=this._gatewayOpts(el.value);this._gatewayChanged()}
   },
 
   _gatewayChanged(){
     const sel=$('be-gateway');
     if(!sel)return;
-    const descs={
-      openclaw:'Real-time voice with tuned WebSocket pipeline',
-      hermes:'Self-improving skills, deep memory, full voice via REST API',
-      'openclaw+hermes':'Voice via OpenClaw, long tasks + skills delegated to Hermes',
-    };
+    const gw=this._gateways.find(g=>g.id===(sel.value||this._default));
     const descEl=$('be-gateway-desc');
-    if(descEl)descEl.textContent=descs[sel.value]||'Plugin gateway';
+    if(descEl)descEl.textContent=this._gwError?'The list of frameworks could not be loaded: '+this._gwError:
+      gw?(gw.configured===false?'Not set up here, so it cannot answer. ':'')+(gw.description||''):
+      sel.value&&this._gateways.length?'Not installed here'+(this._default?': '+this._gwName(this._default)+' answers instead.':'.'):'';
+    const own=$('be-llm')&&[...$('be-llm').options].find(o=>o.value==='gateway');
+    if(own)own.textContent='Set by the framework'+(gw?' ('+(gw.name||gw.id)+')':'');
   },
 
   _renderFrameworkStack(){
@@ -1378,30 +1399,19 @@ const Builder = {
       el.innerHTML='<div style="font-size:11px;color:var(--dim);padding:4px 0">No additional frameworks</div>';
       return;
     }
-    const names={'hermes-bridge':'Hermes Agent (delegation)','hermes':'Hermes Agent'};
     el.innerHTML=this._frameworkStack.map((fw,i)=>
       '<div style="display:flex;align-items:center;gap:6px;padding:4px 0;border-bottom:1px solid var(--border)">'+
-        '<span style="font-size:12px;color:var(--bright);flex:1">'+esc(names[fw]||fw)+'</span>'+
+        '<span style="font-size:12px;color:var(--bright);flex:1">'+esc(this._gwName(fw))+'</span>'+
         '<button class="btn btn-d btn-sm" style="padding:2px 6px;font-size:10px" onclick="Builder._removeFramework('+i+')">x</button>'+
       '</div>'
     ).join('');
   },
 
   _addFramework(){
-    const primary=($('be-gateway')?.value)||'openclaw';
-    const used=new Set([primary,...this._frameworkStack]);
-    const available=[
-      {id:'hermes-bridge',name:'Hermes Agent (delegation — skills, memory, tasks)'},
-    ];
-    (this._availableGateways||[]).forEach(gw=>{
-      const gwId=gw.id.replace('-agent','').replace('-gateway','');
-      if(!used.has(gwId)&&!used.has(gwId+'-bridge')){
-        available.push({id:gwId+'-bridge',name:esc(gw.name)+' (delegation)'});
-      }
-    });
-    const filtered=available.filter(a=>!used.has(a.id));
+    const primary=$('be-gateway')?.value||this._default;
+    const filtered=this._gateways.filter(g=>g.id!==primary&&!this._frameworkStack.includes(g.id));
     if(!filtered.length){toast('No additional frameworks available to add','gray');return;}
-    const opts=filtered.map((a,i)=>(i+1)+'. '+a.name).join('\n');
+    const opts=filtered.map((a,i)=>(i+1)+'. '+(a.name||a.id)).join('\n');
     const choice=prompt('Add framework:\n'+opts+'\n\nEnter number:');
     if(!choice)return;
     const idx=parseInt(choice)-1;
@@ -1433,66 +1443,86 @@ const Builder = {
     const btn=$('vb-'+v);
     if(btn) btn.className='voice-btn '+(isFemale?'sel-f':'sel-m');
     this._voice=v;
+    const note=$('be-voice-note');if(note&&v)note.textContent='';
+  },
+
+  // The form as it stands. Save sends only what differs from the form as it was drawn.
+  _read(){
+    const v=i=>$(i)?.value??'';
+    const c=i=>!!$(i)?.checked;
+    return {name:v('be-name'),description:v('be-desc'),version:v('be-ver'),system_prompt:v('be-prompt'),
+      gateway:v('be-gateway'),stack:JSON.stringify(this._frameworkStack),llm:v('be-llm'),tts:v('be-tts'),voice:this._voice||'',
+      wake:v('be-wake-words'),identify:c('be-identify-on-wake'),camauth:c('be-require-camera-auth'),
+      maxhist:v('be-maxhist').trim(),maxtok:v('be-maxtok').trim(),
+      feats:Object.fromEntries((this._feats||[]).map(f=>[f,c('feat-'+f)]))};
+  },
+
+  async _changes(id,now){
+    const was=this._orig,out={};
+    const changed=k=>now[k]!==was[k];
+    const set=(section,key,value)=>{(out[section]=out[section]||{})[key]=value};
+    const number=(k,label)=>{if(!/^\d+$/.test(now[k]))throw new Error(label+' must be a whole number');return Number(now[k])};
+    if(changed('name')){if(!now.name.trim())throw new Error('The agent needs a name');out.name=now.name}
+    ['description','version','system_prompt'].forEach(k=>{if(changed(k))out[k]=now[k]});
+    if(changed('gateway'))set('adapter_config','gateway_id',now.gateway);
+    if(changed('stack'))set('adapter_config','additional_gateways',JSON.parse(now.stack));
+    if(changed('llm'))set('llm','provider',now.llm);
+    if(changed('maxtok')){
+      // The server replaces llm.parameters as a whole, so the others go with it as they are saved now.
+      const params={...((await Agents._json(fetch('/api/profiles/'+id))).llm?.parameters||{})};
+      if(now.maxtok==='') delete params.max_tokens; else params.max_tokens=number('maxtok','Max Response Tokens');
+      set('llm','parameters',params);
+    }
+    if(changed('tts'))set('voice','tts_provider',now.tts);
+    if(changed('voice')&&now.voice)set('voice','voice_id',now.voice);
+    if(changed('wake')){
+      const words=now.wake.split(',').map(w=>w.trim()).filter(Boolean);
+      set('stt','wake_words',words.length?words:null);
+    }
+    if(changed('identify'))set('stt','identify_on_wake',now.identify);
+    if(changed('camauth'))set('stt','require_camera_auth',now.camauth);
+    Object.keys(now.feats).forEach(f=>{if(now.feats[f]!==was.feats[f])set('features',f,now.feats[f])});
+    if(changed('maxhist'))set('context','max_history_messages',number('maxhist','Max History Messages'));
+    return out;
   },
 
   async save(id){
-    const featObj={};
-    ['canvas','music','tools','vision','memory','caller','sounds','commercial'].forEach(f=>{
-      const el=$('feat-'+f); if(el) featObj[f]=el.checked;
-    });
-    const gatewayId=$('be-gateway')?.value||'openclaw';
-    const additionalGateways=this._frameworkStack?.length?[...this._frameworkStack]:undefined;
-    const payload={
-      name:$('be-name')?.value||undefined,
-      description:$('be-desc')?.value||undefined,
-      version:$('be-ver')?.value||undefined,
-      system_prompt:$('be-prompt')?.value||undefined,
-      llm:{provider:$('be-llm')?.value, parameters:{max_tokens:parseInt($('be-maxtok')?.value)||512}},
-      voice:{tts_provider:$('be-tts')?.value, voice_id:this._voice||undefined},
-      adapter_config:{
-        gateway_id:gatewayId,
-        ...(additionalGateways?{additional_gateways:additionalGateways}:{}),
-        sessionKey:gatewayId==='hermes'?'hermes-main':'main',
-      },
-      stt:{
-        wake_words:(()=>{const raw=($('be-wake-words')?.value||'').trim();return raw?raw.split(',').map(w=>w.trim()).filter(Boolean):['wake up'];})(),
-        identify_on_wake:$('be-identify-on-wake')?.checked!==false,
-        require_camera_auth:$('be-require-camera-auth')?.checked===true,
-      },
-      vision:{model:$('be-vision-model')?.value||'glm-4.6v'},
-      features:Object.keys(featObj).length?featObj:undefined,
-      context:{max_history_messages:parseInt($('be-maxhist')?.value)||12},
-    };
-    Object.keys(payload).forEach(k=>payload[k]===undefined&&delete payload[k]);
+    if(!this._orig) return;
+    const now=this._read();
     try{
-      const r=await fetch('/api/profiles/'+id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-      const d=await r.json();
-      // PUT returns full profile directly (d.id means success)
-      if(d.id||d.name){toast('Saved','green');}
-      else if(d.error) toast(d.error,'red');
-      else toast('Saved','green');
-    }catch(e){toast(e.message,'red')}
+      const payload=await this._changes(id,now);
+      if(!Object.keys(payload).length){toast('Nothing was changed','gray');return}
+      await Agents._json(fetch('/api/profiles/'+id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}));
+    }catch(e){toast(e.message,'red');return}
+    toast('Saved','green');
+    try{
+      const d=await Agents._json(fetch('/api/profiles'));
+      this.profiles=d.profiles||[];this.activeId=d.active;this.renderList();
+    }catch(e){toast('Saved, but the list could not be reloaded: '+e.message,'yellow')}
+    // Show what the server now has; an unsaved instruction file stays in its box.
+    if(this._afDirty) this._orig=now; else if(this.currentId===id) await this.selectAgent(id);
   },
 
   async newAgent(){
     const name=prompt('Agent name (e.g. "CodeBot", "Assistant"):');
     if(!name||!name.trim()) return;
     const id=name.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
-    const payload={
-      id, name:name.trim(), description:'New AI voice agent', version:'1.0',
-      system_prompt:'You are '+name.trim()+', an AI voice assistant. Be helpful, concise, and friendly.',
-      llm:{provider:'zai',model:'glm-5-turbo',parameters:{max_tokens:512,temperature:0.7}},
-      voice:{tts_provider:'supertonic',voice_id:'M1',speed:1.1,parameters:{total_step:16}},
-      stt:{provider:'webspeech',language:'en-US'},
-      features:{canvas:false,music:false,tools:false,vision:false},
-      context:{max_history_messages:12,enable_history:true,enable_briefing:false,enable_fts:true},
-      ui:{face_enabled:true,face_mood:'neutral',theme:'dark',thought_bubbles:true,transcript_panel:true},
-    };
     try{
-      const r=await fetch('/api/profiles',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-      const d=await r.json();
-      if(d.id||d.ok){toast('Created: '+name,'green'); this.currentId=id; await this.load();}
-      else toast(d.error||'Failed — check profile ID is unique','red');
+      // A new agent starts with the framework, model, voice and speech settings of the one answering now.
+      const a=await Agents._json(fetch('/api/profiles/active'));
+      const gw=a.adapter_config?.gateway_id;
+      const payload={
+        id, name:name.trim(), description:'New AI voice agent', version:'1.0',
+        system_prompt:'You are '+name.trim()+', an AI voice assistant. Be helpful, concise, and friendly.',
+        llm:a.llm, voice:a.voice,
+        stt:{provider:a.stt?.provider,language:a.stt?.language},
+        adapter_config:gw?{gateway_id:gw}:{},
+        features:{canvas:false,music:false,tools:false,vision:false},
+        context:{max_history_messages:12,enable_history:true,enable_briefing:false,enable_fts:true},
+        ui:{face_enabled:true,face_mood:'neutral',theme:'dark',thought_bubbles:true,transcript_panel:true},
+      };
+      await Agents._json(fetch('/api/profiles',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}));
+      toast('Created: '+name,'green'); this.currentId=id; await this.load();
     }catch(e){toast(e.message,'red')}
   },
 
@@ -1500,25 +1530,29 @@ const Builder = {
     if(!confirm('Delete agent "'+id+'"?')) return;
     try{
       const r=await fetch('/api/profiles/'+id,{method:'DELETE'});
-      const d=await r.json();
-      if(d.ok||d.deleted){toast('Deleted','green'); this.currentId=null; await this.load();}
-      else toast(d.error||'Failed','red');
+      if(!r.ok){    // success has no body
+        const d=await r.json().catch(()=>({}));
+        toast(d.error||'Delete failed ('+r.status+')','red');return;
+      }
+      toast('Deleted','green'); this.currentId=null; await this.load();
     }catch(e){toast(e.message,'red')}
   },
 
   // Agent Files (Instructions) — integrated into builder
-  _afFiles:[],_afCurrent:null,_afDirty:false,
+  _afFiles:[],_afCurrent:null,_afDirty:false,_afLoaded:null,   // _afLoaded: the file whose text is in the box
 
   async _loadAgentFiles(){
     const list=$('af-file-list');
     if(!list)return;
     list.innerHTML='<div style="padding:12px;color:var(--dim);font-size:12px">Loading...</div>';
     try{
-      const d=await(await fetch('/api/instructions')).json();
-      this._afFiles=d.files||[];
+      const d=await Agents._json(fetch('/api/instructions'));
+      // A framework's own files are listed only where that framework is set up.
+      this._afFiles=(d.files||[]).filter(f=>!f.framework||f.framework_installed);
+      this._afNote();
       list.innerHTML=this._afFiles.map(f=>{
         const active=f.id===this._afCurrent;
-        const dot='<span class="scope-tag">'+(f.scope==='app'?'App':'Agent')+'</span>';
+        const dot='<span class="scope-tag">'+esc(f.framework?this._gwName(f.framework):'App')+'</span>';
         return'<div data-a="'+esc(f.id)+'" onclick="Builder._selectFile(this.dataset.a)" style="padding:7px 10px;cursor:pointer;font-size:12px;display:flex;align-items:center;gap:5px;border-left:2px solid '+(active?'var(--blue)':'transparent')+';background:'+(active?'var(--blue-bg)':'transparent')+';transition:background .1s" onmouseover="this.style.background=\'var(--hover)\'" onmouseout="this.style.background=\''+(active?'var(--blue-bg)':'transparent')+'\'">'+
           dot+'<span>'+esc(f.label)+'</span>'+
           (!f.exists?' <span style="color:var(--dim);font-size:10px">(new)</span>':'')+
@@ -1529,36 +1563,49 @@ const Builder = {
     }catch(e){list.innerHTML='<div style="padding:12px;color:var(--red);font-size:12px">'+esc(e.message)+'</div>'}
   },
 
+  _afNote(){
+    const el=$('be-af-note');
+    if(!el)return;
+    const fw=this._afFiles.find(f=>f.framework)?.framework;
+    const mine=this._loaded?.adapter_config?.gateway_id||this._default;
+    el.textContent='These files are not per agent: every agent that reads one shares it. '+
+      (fw?'Files marked '+this._gwName(fw)+' belong to that framework\'s workspace. ':'')+
+      (fw&&mine&&mine!==fw?'This agent runs on '+this._gwName(mine)+', which may not read them. ':'')+
+      'Changes take effect on the next session.';
+  },
+
   async _selectFile(id){
     if(this._afDirty&&!confirm('Unsaved changes to current file. Discard?'))return;
-    this._afCurrent=id;this._afDirty=false;
+    this._afCurrent=id;this._afDirty=false;this._afLoaded=null;
     $('af-save-btn').style.display='none';
     const meta=this._afFiles.find(f=>f.id===id);
     $('af-file-title').textContent=meta?meta.label:id;
-    $('af-editor').value='Loading...';
+    $('af-file-status').textContent='';
+    $('af-editor').value='Loading...';$('af-editor').readOnly=true;
     this._loadAgentFiles(); // refresh list highlighting
     try{
-      const d=await(await fetch('/api/instructions/'+id)).json();
-      if(d.error){$('af-editor').value='Error: '+d.error;return}
+      const d=await Agents._json(fetch('/api/instructions/'+id));
+      if(this._afCurrent!==id)return;
       $('af-editor').value=d.content||'';
       $('af-file-status').textContent=d.exists?(d.size+' chars'):'New file — save to create';
-      $('af-editor').disabled=false;
-    }catch(e){$('af-editor').value='Error: '+e.message}
+      $('af-editor').readOnly=false;this._afLoaded=id;
+    }catch(e){    // never typed into the box: a save would write it over the file
+      if(this._afCurrent!==id)return;
+      $('af-editor').value='';$('af-file-status').textContent='Not opened: '+e.message;
+    }
   },
 
   async saveFile(){
-    if(!this._afCurrent)return;
+    if(!this._afCurrent||this._afLoaded!==this._afCurrent)return;
     const content=$('af-editor').value;
     try{
-      const d=await(await fetch('/api/instructions/'+this._afCurrent,{
+      const d=await Agents._json(fetch('/api/instructions/'+this._afCurrent,{
         method:'PUT',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({content})
-      })).json();
-      if(d.ok){
-        this._afDirty=false;$('af-save-btn').style.display='none';
-        $('af-file-status').textContent=d.size+' chars — saved';
-        toast('Saved: '+this._afCurrent,'green');
-      }else toast(d.error||'Save failed','red');
+      }));
+      this._afDirty=false;$('af-save-btn').style.display='none';
+      $('af-file-status').textContent=d.size+' chars — saved';
+      toast('Saved: '+this._afCurrent,'green');
     }catch(e){toast(e.message,'red')}
   }
 };
@@ -2197,7 +2244,7 @@ const Catalog={
 
 // Agent Framework — cards per registered gateway (WO-2.2)
 const Framework={
-  gateways:[], active:null, health:{}, profiles:[],
+  gateways:[], active:null, fallback:'', health:{}, profiles:[], profilesError:'', activeProfile:'',
   // A framework is an add-on that provides a gateway. The ones not installed yet, with the same install as in Plugins.
   async toggleAdd(){
     const el=$('fw-add');
@@ -2228,24 +2275,27 @@ const Framework={
       else if(!--left)clearInterval(t);
     },100);
   },
+  _name(id){return this.gateways.find(g=>g.id===id)?.name||id},
   async load(){
     const g=$('fw-grid');
     g.innerHTML='<div class="loading"><div class="spin"></div>Loading...</div>';
     try{
-      const[gwR,hR,pR]=await Promise.all([
-        fetch('/api/admin/gateways'),
+      const[gwd,hR,pd]=await Promise.all([
+        Agents._json(fetch('/api/admin/gateways')),
         fetch('/api/services/health').catch(()=>null),
-        fetch('/api/profiles').catch(()=>null)
+        Agents._json(fetch('/api/profiles')).catch(e=>({error:e.message}))
       ]);
-      const gwd=await gwR.json();
       this.gateways=gwd.gateways||[];
       this.active=gwd.active_gateway;
+      this.fallback=gwd.default_gateway||'';
       this.health={};
       if(hR&&hR.ok){const hd=await hR.json();(hd.services||[]).filter(s=>s.service==='gateway').forEach(s=>{this.health[s.id]=s})}
-      if(pR&&pR.ok){const pd=await pR.json();this.profiles=pd.profiles||[]}
-      $('fw-active').innerHTML=this.active?'Active gateway (current profile): <span style="color:var(--green)">'+esc(this.active)+'</span>':'';
+      this.profiles=pd.profiles||[];this.activeProfile=pd.active||'';this.profilesError=pd.error||'';
+      const here=this.gateways.some(x=>x.id===this.active);
+      $('fw-active').innerHTML=!this.active?'':here?'The answering agent runs on: <span style="color:var(--green)">'+esc(this._name(this.active))+'</span>':
+        'The answering agent asks for '+esc(this.active)+', which is not installed here'+(this.fallback?': '+esc(this._name(this.fallback))+' answers':'');
       this.render();
-    }catch(e){g.innerHTML='<div class="empty"><div class="empty-icon">'+ic('triangle-alert')+'</div>'+esc(e.message)+'</div>'}
+    }catch(e){$('fw-active').innerHTML='';g.innerHTML='<div class="empty"><div class="empty-icon">'+ic('triangle-alert')+'</div>The frameworks could not be loaded: '+esc(e.message)+'</div>'}
   },
   render(){
     const g=$('fw-grid');
@@ -2256,25 +2306,28 @@ const Framework={
       const ring='<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:'+(healthy?'var(--green)':gw.configured?'var(--yellow)':'var(--red)')+';box-shadow:0 0 6px '+(healthy?'var(--green)':'transparent')+'"></span>';
       const lat=(h.latency_ms!=null)?' <span style="color:var(--dim);font-size:11px">'+h.latency_ms+'ms</span>':'';
       const caps=(gw.capabilities||[]).map(c=>'<span class="badge b-blue" style="font-size:10px">'+esc(c)+'</span>').join(' ');
-      const src=gw.source==='builtin'?'<span class="badge b-gray">builtin</span>':'<span class="badge b-gray">'+esc(gw.source)+'</span>';
+      const src=(gw.id===this.fallback?'<span class="badge b-blue">default</span> ':'')+(gw.source?'<span class="badge b-gray">'+esc(gw.source)+'</span>':'');
       const schema=gw.config_schema||{fields:[]};
       const canConfig=schema.editable&&(schema.fields||[]).length;
       const cfgBtn=canConfig?'<button class="btn btn-o btn-sm" data-a="'+esc(gw.id)+'" onclick="Framework.toggleConfig(this.dataset.a)">Configure</button>':'';
-      const usedBy=(gw.profiles||[]).length?'<div style="font-size:11px;color:var(--dim);margin-top:6px">Used by: '+gw.profiles.map(p=>esc(p)).join(', ')+'</div>':'';
+      const who=id=>this.profiles.find(p=>p.id===id)?.name||id;
+      const users=(gw.profiles||[]).map(p=>esc(who(p))).concat(Object.entries(gw.fallback_profiles||{}).map(([p,want])=>esc(who(p)+' (asks for '+want+', not installed here)')));
+      const usedBy=users.length?'<div style="font-size:11px;color:var(--dim);margin-top:6px">Used by: '+users.join(', ')+'</div>':'';
       const rscope=gw.restart_scope&&gw.restart_scope!=='none'?'<span class="badge b-yellow" style="font-size:10px" title="A config change restarts this">restarts: '+esc(gw.restart_scope)+'</span>':'';
       // Per-profile "use for profile X" selector
-      const profOpts=this.profiles.map(p=>'<option value="'+esc(p.id)+'">'+esc(p.name||p.id)+'</option>').join('');
+      const profOpts=this.profiles.map(p=>'<option value="'+esc(p.id)+'"'+(p.id===this.activeProfile?' selected':'')+'>'+esc(p.name||p.id)+'</option>').join('');
       const useSel=this.profiles.length?
         '<div style="display:flex;gap:6px;align-items:center;margin-top:10px;flex-wrap:wrap">'+
           '<span style="font-size:11px;color:var(--dim)">Set as gateway for:</span>'+
           '<select id="fw-prof-'+esc(gw.id)+'" style="background:var(--panel3);border:1px solid var(--border);border-radius:6px;padding:5px 9px;color:var(--text);font-size:12px">'+profOpts+'</select>'+
           '<button class="btn btn-p btn-sm" data-a="'+esc(gw.id)+'" onclick="Framework.assign(this.dataset.a)">Apply</button>'+
-        '</div>':'';
+        '</div>':this.profilesError?'<div style="font-size:11px;color:var(--red);margin-top:8px">The agents could not be loaded: '+esc(this.profilesError)+'</div>':'';
       return '<div class="box" style="padding:14px">'+
         '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">'+
           '<div style="display:flex;align-items:center;gap:8px">'+ring+'<span style="font-weight:600;color:var(--bright)">'+esc(gw.name||gw.id)+'</span>'+lat+(healthy?' <span class="badge b-green">'+ic('check')+' healthy</span>':gw.configured?' <span class="badge b-yellow">'+ic('triangle-alert')+' not healthy</span>':' <span class="badge b-red">'+ic('x')+' not set up</span>')+'</div>'+
           '<div style="display:flex;gap:6px;align-items:center">'+src+cfgBtn+'</div>'+
         '</div>'+
+        (gw.description?'<div style="font-size:12px;color:var(--dim);margin-top:4px">'+esc(gw.description)+'</div>':'')+
         '<div style="font-size:11px;color:var(--dim);margin-top:3px">'+esc(gw.id)+(gw.persistent?' &middot; persistent':' &middot; on-demand')+(gw.configured?'':' &middot; <span style="color:var(--red)">not configured</span>')+'</div>'+
         '<div style="margin-top:8px;display:flex;gap:5px;flex-wrap:wrap">'+caps+' '+rscope+'</div>'+
         usedBy+useSel+
@@ -2312,7 +2365,7 @@ const Framework={
         '<button class="btn btn-g btn-sm" data-a="'+esc(id)+'" onclick="Framework.saveConfig(this.dataset.a)">Apply Config</button>'+
         '<span id="fwc-status-'+esc(id)+'" style="font-size:12px;color:var(--dim)"></span>'+
       '</div>'+
-      '<div style="font-size:10px;color:var(--dim);margin-top:6px">Empty fields are ignored. Keys route through the vault; model refs use the framework config API.</div>';
+      '<div style="font-size:10px;color:var(--dim);margin-top:6px">Empty fields are left as they are. The values in use now are not shown here.</div>';
   },
   async saveConfig(id){
     const gw=this.gateways.find(g=>g.id===id);if(!gw)return;
@@ -2321,7 +2374,7 @@ const Framework={
     fields.forEach(f=>{
       const el=$('fwc-'+id+'-'+f.id);if(!el)return;
       let v=el.type==='checkbox'?el.checked:el.value.trim();
-      if(el.type!=='checkbox'&&!v)return;
+      if(el.type==='checkbox'?v===!!f.default:!v)return;
       // Model refs (primary/fallback) go top-level; credential fields go under keys{provider}
       if(f.credential){ keys[f.provider||f.id]=v; }
       else { payload[f.id]=v; }
@@ -2342,90 +2395,50 @@ const Framework={
     const sel=$('fw-prof-'+gatewayId);if(!sel)return;
     const profileId=sel.value;if(!profileId)return;
     try{
-      const r=await fetch('/api/profiles/'+encodeURIComponent(profileId),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({adapter_config:{gateway_id:gatewayId}})});
-      const d=await r.json();
-      if(d.id||d.name){toast(profileId+' → '+gatewayId+' (refresh voice app to apply)','green');this.load();}
-      else toast(d.error||'Assign failed','red');
+      await Agents._json(fetch('/api/profiles/'+encodeURIComponent(profileId),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({adapter_config:{gateway_id:gatewayId}})}));
+      toast(profileId+' → '+this._name(gatewayId)+' (refresh voice app to apply)','green');this.load();
     }catch(e){toast(e.message,'red')}
   }
 };
 
 const Providers={
   sel:{llm:null,tts:null,stt:null},
-  profileId:null,
-  PROV:{
-    llm:[
-      {id:'gateway',name:'OpenClaw Gateway',detail:'GLM-5-turbo via OpenClaw. Full tools, memory, canvas.'},
-      {id:'zai',name:'Z.AI Direct',detail:'GLM-5-turbo / GLM-5.1. No agent tools.'},
-      {id:'groq',name:'Groq',detail:'Llama 4 Scout / Qwen3-32b. Fast inference.'},
-
-      {id:'gemini',name:'Google Gemini',detail:'Gemini 3. Multimodal.'},
-      {id:'hume_evi',name:'Hume EVI',detail:'Built-in eLLM. Emotion-aware.'},
-      {id:'elevenlabs',name:'ElevenLabs AI',detail:'Conversational AI. Built-in.'},
-      {id:'openai',name:'OpenAI',detail:'GPT-4o / GPT-4.1. Cloud.'},
-    ],
-    tts:[
-      {id:'supertonic',name:'Supertonic',detail:'Local ONNX. Free. 10 voices. ~2s.'},
-      {id:'groq',name:'Groq Orpheus',detail:'Cloud API. Fast. ~300ms.'},
-      {id:'resemble',name:'Resemble AI',detail:'Premium cloned voices. Cloud.'},
-      {id:'qwen3',name:'Qwen3 Voice Clone',detail:'Fal.ai. Clone + generate.'},
-      {id:'hume',name:'Hume EVI',detail:'Emotional. Real-time.'},
-      {id:'elevenlabs',name:'ElevenLabs',detail:'High quality. Many voices.'},
-    ],
-    stt:[
-      {id:'webspeech',name:'Web Speech API',detail:'Browser-native. Chrome/Edge. Free.'},
-      {id:'deepgram',name:'Deepgram',detail:'Cloud. Accurate. Streaming.'},
-      {id:'groq_whisper',name:'Groq Whisper',detail:'Cloud. Fast. Accurate.'},
-      {id:'external',name:'External STT',detail:'Bring your own. Any Whisper-compatible API.'},
-    ]
-  },
+  orig:{llm:null,tts:null,stt:null},
+  profileId:null, profileName:'',
+  PROV:{llm:[],tts:[],stt:[]},
   async load(){
-    // Load active profile to get current selections
+    const g=$('prov-grid');
     try{
-      const d=await(await fetch('/api/profiles/active')).json();
-      this.profileId=d.id;
-      this.sel={
-        llm:d.llm?.provider||'gateway',
-        tts:d.voice?.tts_provider||'supertonic',
-        stt:d.stt?.provider||'webspeech'
-      };
-    }catch(e){this.sel={llm:'gateway',tts:'supertonic',stt:'webspeech'}}
-    // WO-3.3 — source provider options from the Service Catalog (with the
-    // hardcoded lists as a graceful fallback if the catalog is unavailable).
-    await this._buildFromCatalog();
-    this.render();
+      // Present state each time: the answering agent, the providers as the server sees them, and its framework.
+      const[p,c,gw]=await Promise.all([
+        Agents._json(fetch('/api/profiles/active')),
+        Agents._json(fetch('/api/services/catalog')),
+        Agents._json(fetch('/api/admin/gateways')).catch(()=>({}))
+      ]);
+      this.profileId=p.id;this.profileName=p.name||p.id;
+      this.sel={llm:p.llm?.provider||'',tts:p.voice?.tts_provider||'',stt:p.stt?.provider||''};
+      this.orig={...this.sel};
+      this._build(c,gw);
+      this.render();
+    }catch(e){
+      this.profileId=null;
+      g.innerHTML='<div class="empty" style="grid-column:1/-1"><div class="empty-icon">'+ic('triangle-alert')+'</div>The providers could not be loaded: '+esc(e.message)+'</div>';
+    }
   },
-  // Merge catalog descriptors over the static lists: keep the nice static
-  // detail text where an id matches, add any provider the catalog reports that
-  // the static list is missing (so resemble/qwen3/plugins never drift out).
-  async _buildFromCatalog(){
-    // Capture the hardcoded lists ONCE so re-loads always fall back cleanly
-    // (this.PROV gets reassigned from the catalog below).
-    if(!this._static)this._static={llm:this.PROV.llm,tts:this.PROV.tts,stt:this.PROV.stt};
-    const STATIC=this._static;
-    try{
-      const c=await Catalog.get();
-      const merge=(type,extraKeep)=>{
-        const desc=Catalog.list(type,c);
-        if(!desc.length)return STATIC[type];
-        const byId={};STATIC[type].forEach(p=>byId[p.id]=p);
-        return desc.map(s=>{
-          const st=byId[s.id];
-          let detail=st?st.detail:'';
-          if(!detail){const m=s.meta||{};detail=(m.latency?m.latency+' latency. ':'')+(m.note||m.api||s.source||'');}
-          return {id:s.id,name:s.name||(st&&st.name)||s.id,detail:detail||'—'};
-        });
-      };
-      // LLM options in the profile also include the gateway pseudo-provider,
-      // which the catalog doesn't list — keep it pinned at the top.
-      const llm=merge('llm');
-      const hasGateway=llm.some(p=>p.id==='gateway');
-      this.PROV={
-        llm:hasGateway?llm:[STATIC.llm.find(p=>p.id==='gateway')].concat(llm),
-        tts:merge('tts'),
-        stt:merge('stt')
-      };
-    }catch(e){/* keep static PROV */}
+  _build(c,gws){
+    const fw=(gws.gateways||[]).find(x=>x.id===gws.active_gateway)||(gws.gateways||[]).find(x=>x.id===gws.default_gateway);
+    const detail={
+      llm:s=>s.health?.has_key===false?'No key saved on this server.':(s.meta?.models||[]).map(m=>m.name||m.id||m).join(', '),
+      tts:s=>s.health?.healthy?'Working'+(s.meta?.latency?' · '+s.meta.latency:''):'Not working: '+(s.health?.error||s.health?.status||'no reason given'),
+      stt:s=>(s.meta?.note||'')+(s.health?.checked==='key'&&!s.health.has_key?' No key on this server.':s.health?.checked==='live'&&!s.health.healthy?' Not answering now.':''),
+    };
+    const list=type=>Catalog.list(type,c).map(s=>({id:s.id,name:s.name||s.id,detail:detail[type](s)||''}));
+    this.PROV={llm:[{id:'gateway',name:'Set by the framework',detail:fw?(fw.name||fw.id)+' picks the model.':''}].concat(list('llm')),tts:list('tts'),stt:list('stt')};
+    // What is saved is always in the list, so nothing else is ever shown as chosen.
+    for(const type of ['llm','tts','stt']){
+      const id=this.sel[type];
+      if(id&&!this.PROV[type].some(p=>p.id===id)) this.PROV[type].unshift({id,name:id,detail:'Saved on this agent, not in the server\'s list.'});
+    }
   },
   render(){
     const mkCol=(type,label,items)=>
@@ -2443,7 +2456,8 @@ const Providers={
           ).join('')+
         '</div>'+
       '</div>';
-    $('prov-grid').innerHTML=mkCol('llm','LLM Provider',this.PROV.llm)+mkCol('tts','TTS Provider',this.PROV.tts)+mkCol('stt','STT Provider',this.PROV.stt)+
+    $('prov-grid').innerHTML='<div style="grid-column:1/-1;font-size:12px;color:var(--dim)">For <b>'+esc(this.profileName)+'</b>, the agent answering now. The LLM choice is saved with the agent; its framework answers every turn.</div>'+
+      mkCol('llm','LLM Provider',this.PROV.llm)+mkCol('tts','TTS Provider',this.PROV.tts)+mkCol('stt','STT Provider',this.PROV.stt)+
       '<div style="grid-column:1/-1;display:flex;gap:8px;padding-top:12px">'+
         '<button class="btn btn-g" onclick="Providers.save()">Save to Active Profile</button>'+
         '<button class="btn btn-o" onclick="Providers.testAll()">Test All Connections</button>'+
@@ -2457,37 +2471,38 @@ const Providers={
   },
   async save(){
     if(!this.profileId){toast('No active profile','red');return}
-    const payload={
-      llm:{provider:this.sel.llm},
-      voice:{tts_provider:this.sel.tts},
-      stt:{provider:this.sel.stt}
-    };
+    const key={llm:['llm','provider'],tts:['voice','tts_provider'],stt:['stt','provider']};
+    const payload={};
+    for(const type in key){
+      if(this.sel[type]!==this.orig[type]) payload[key[type][0]]={[key[type][1]]:this.sel[type]};
+    }
+    if(!Object.keys(payload).length){toast('Nothing was changed','gray');return}
     try{
-      const r=await fetch('/api/profiles/'+this.profileId,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-      const d=await r.json();
-      if(d.id||d.name){toast('Saved providers to '+this.profileId,'green');$('prov-status').textContent='Saved'}
-      else toast(d.error||'Save failed','red');
-    }catch(e){toast(e.message,'red')}
+      await Agents._json(fetch('/api/profiles/'+this.profileId,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}));
+    }catch(e){$('prov-status').textContent='Not saved';toast(e.message,'red');return}
+    toast('Saved providers to '+this.profileName,'green');
+    await this.load();
+    if($('prov-status'))$('prov-status').textContent='Saved';
   },
   async testAll(){
     $('prov-status').textContent='Testing...';
     const results=[];
-    try{const d=await(await fetch('/api/admin/gateway/status')).json();results.push('LLM: '+(d.ok||d.healthy||d.connected?'OK':'FAIL'))}catch{results.push('LLM: error')}
-    try{const d=await(await fetch('/health/ready')).json();results.push('TTS: '+(d.details?.tts?.healthy?'OK':'FAIL'))}catch{results.push('TTS: error')}
-    // ADMIN-BUG-4 — honest STT check. WebSpeech is a browser API (nothing to
-    // probe server-side); cloud providers are checked by real key presence
-    // (labeled as such — not a live vendor ping).
-    const stt=this.sel.stt;
-    if(stt==='webspeech'){results.push('STT: browser API (can’t test server-side)')}
-    else if(stt==='whisper'){results.push('STT(whisper): local, no key')}
-    else{
-      try{
-        const c=await Catalog.get(true);
-        const d=Catalog.list('stt',c).find(s=>s.id===stt);
-        const hasKey=d&&d.health&&d.health.has_key;
-        results.push('STT('+stt+'): '+(hasKey?'key present':'no key')+' (key check only)');
-      }catch{results.push('STT('+stt+'): error')}
-    }
+    try{
+      const d=await Agents._json(fetch('/api/admin/gateways'));
+      const g=(d.gateways||[]).find(x=>x.id===d.active_gateway)||(d.gateways||[]).find(x=>x.id===d.default_gateway);
+      results.push(g?'Framework ('+(g.name||g.id)+'): '+(g.healthy?'OK':'FAIL'):'Framework: none registered');
+    }catch(e){results.push('Framework: could not check ('+e.message+')')}
+    // The same look Service Health takes: a live one for voices, the saved key for cloud services.
+    try{
+      const c=await Agents._json(fetch('/api/services/catalog'));
+      for(const type of ['tts','stt']){
+        const id=this.sel[type],h=Catalog.list(type,c).find(s=>s.id===id)?.health;
+        results.push(type.toUpperCase()+' ('+id+'): '+(!h?'not in the server\'s list':
+          h.checked==='browser'?'runs in the browser, cannot be tested here':
+          h.checked==='key'?(h.has_key?'key present':'no key')+' (key check only)':
+          h.healthy?'OK':'FAIL'));
+      }
+    }catch(e){results.push('TTS and STT: could not check ('+e.message+')')}
     $('prov-status').textContent=results.join(' | ');
     toast(results.join(' | '),'blue');
   }
