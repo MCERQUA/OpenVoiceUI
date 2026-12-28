@@ -304,7 +304,7 @@
  "conversation.supertonic_tts_endpoint": "no-fs",
  "conversation.tts_clone_voice": "fs-caller-path",
  "conversation.tts_delete_voice": "fs-caller-path",
- "conversation.tts_generate": "no-fs",
+ "conversation.tts_generate": "fs-caller-path",
  "conversation.tts_preview": "no-fs",
  "conversation.tts_providers_list": "fs-fixed",
  "conversation.tts_set_default_provider": "fs-caller-path",

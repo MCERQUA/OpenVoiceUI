@@ -5254,21 +5254,30 @@ def session_reset():
 # ---------------------------------------------------------------------------
 
 
+def _tts_config_path() -> Path:
+    return Path(__file__).parent.parent / 'tts_providers' / 'providers_config.json'
+
+
+def _tts_saved_config() -> dict:
+    try:
+        with open(_tts_config_path(), 'r') as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
 @conversation_bp.route('/api/tts/providers', methods=['GET'])
 def tts_providers_list():
     """List all available TTS providers with metadata."""
     try:
         providers = list_providers(include_inactive=True, probe=True)
-        config_path = (Path(__file__).parent.parent
-                       / 'tts_providers' / 'providers_config.json')
-        default_provider = 'supertonic'
-        try:
-            with open(config_path, 'r') as f:
-                config = json.load(f)
-                default_provider = config.get('default_provider', 'supertonic')
-        except Exception:
-            pass
-        return jsonify({'providers': providers, 'default_provider': default_provider})
+        config = _tts_saved_config()
+        return jsonify({
+            'providers': providers,
+            'default_provider': config.get('default_provider', 'supertonic'),
+            'default_voices': {pid: c['default_voice'] for pid, c in (config.get('providers') or {}).items()
+                               if c.get('default_voice')},
+        })
     except Exception as e:
         logger.error(f'Failed to list TTS providers: {e}')
         return jsonify({'error': f'Failed to list providers: {e}'}), 500
@@ -5300,7 +5309,7 @@ def tts_set_default_provider():
 
         # Verify it's in the known registry. Using list_providers gives us the
         # same view the GET endpoint exposes — single source of truth.
-        providers = list_providers(include_inactive=True)
+        providers = list_providers(include_inactive=True, probe=True)     # as GET shows them: a keyless one is not active
         provider_ids = {p.get('provider_id') for p in providers}
         if provider_id not in provider_ids:
             return jsonify({
@@ -5319,8 +5328,7 @@ def tts_set_default_provider():
                           f'(status={target.get("status")})'),
             }), 400
 
-        config_path = (Path(__file__).parent.parent
-                       / 'tts_providers' / 'providers_config.json')
+        config_path = _tts_config_path()
         try:
             with open(config_path, 'r') as f:
                 config = json.load(f)
@@ -5379,8 +5387,7 @@ def tts_set_default_voice():
         if not voice:
             return jsonify({'ok': False, 'error': 'voice is required'}), 400
 
-        config_path = (Path(__file__).parent.parent
-                       / 'tts_providers' / 'providers_config.json')
+        config_path = _tts_config_path()
         try:
             with open(config_path, 'r') as f:
                 config = json.load(f)
@@ -5404,6 +5411,7 @@ def tts_set_default_voice():
             voices.remove(voice)
         voices.insert(0, voice)
         pconfig['voices'] = voices
+        pconfig['default_voice'] = voice       # what was chosen: the order alone did not say it, and nothing spoke with it
         config['last_updated'] = time.strftime('%Y-%m-%d')
 
         tmp_path = config_path.with_suffix('.json.tmp')
@@ -5462,8 +5470,10 @@ def tts_generate():
             return jsonify({'error': 'Text too long (max 2000 characters)'}), 400
 
         text = mask_spoken(text)
-        provider_id = data.get('provider', 'supertonic')
-        voice = data.get('voice', None)
+        # A request that names no engine or no voice gets the saved defaults.
+        saved = _tts_saved_config()
+        provider_id = data.get('provider') or saved.get('default_provider') or 'supertonic'
+        voice = data.get('voice') or (saved.get('providers', {}).get(provider_id) or {}).get('default_voice')
         lang = data.get('lang', 'en')
         speed = data.get('speed', None)
         options = data.get('options', {})

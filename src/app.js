@@ -3703,6 +3703,49 @@ connectAiradio();
         };
 
         // ===== AUTH MODULE =====
+        // After an update an open page still runs the old program. It loads itself again, but never while somebody
+        // is talking, typing or using it: only after two quiet minutes, or when the person comes back to the tab.
+        const FreshPage = window.FreshPage = {
+            QUIET_MS: 120000,
+            CHECK_MS: 300000,
+            _key: (v) => `${v.commit}|${v.date || ''}`,
+
+            start(v) {
+                if (this._running || !v?.commit || v.commit === 'unknown') return;
+                this._running = this._key(v);
+                this._used = Date.now();
+                const used = () => { this._used = Date.now(); };
+                for (const kind of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
+                    document.addEventListener(kind, used, { capture: true, passive: true });
+                }
+                // a click inside an open page (its own frame) reaches this window only as a lost focus
+                window.addEventListener('blur', used);
+                document.addEventListener('visibilitychange', () => { if (!document.hidden) this.check(true); });
+                setInterval(() => this.check(false), this.CHECK_MS);
+            },
+
+            // An open canvas page counts as in use: what is typed there cannot be seen from here.
+            busy() {
+                const cm = window.ModeManager?.clawdbotMode;
+                if (window.ModeManager?.inCall?.() || cm?.stt?.isListening || cm?._voiceActive || cm?._startingSession || cm?.isPlaying
+                    || cm?._fetchAbortController || window._voiceConversation?.isConnected
+                    || window.ModeManager?.humeAdapter?.isConnected) return true;
+                if ([...document.querySelectorAll('audio, video')].some((m) => !m.paused && !m.muted)) return true;
+                if ([...document.querySelectorAll('textarea, input[type="text"], input:not([type])')].some((i) => i.value.trim())) return true;
+                const frame = document.getElementById('canvas-iframe');
+                return !!(frame && frame.offsetParent && !/desktop(\.html)?([?#]|$)/.test(frame.src || ''));
+            },
+
+            async check(cameBack) {
+                if (this.busy() || (!cameBack && Date.now() - this._used < this.QUIET_MS)) return;
+                const asked = this._used;
+                const v = await fetch('/api/version', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+                if (!v?.commit || v.commit === 'unknown' || this._key(v) === this._running) return;
+                if (this.busy() || this._used !== asked) return;      // something began while we asked
+                window.location.reload();
+            },
+        };
+
         window.AuthModule = {
             user: null,
             dropdownOpen: false,
@@ -9220,6 +9263,7 @@ connectAiradio();
 
             // Fetch and display version in settings drawer
             fetch('/api/version').then(r => r.ok ? r.json() : null).then(v => {
+                if (v) FreshPage.start(v);
                 const el = document.getElementById('settings-version');
                 if (!el || !v) return;
                 const ver = v.version || v.commit || 'unknown';

@@ -67,10 +67,12 @@ def list_available():
         "plugins": [
             {
                 "id": p.get("id"),
+                "connected": bool(p.get("_connected")),
                 "name": p.get("name"),
                 "version": p.get("version"),
                 "description": p.get("description"),
                 "type": p.get("type"),
+                "provides": p.get("provides"),
                 "author": p.get("author"),
                 "install_config": p.get("install_config"),
                 "has_container": bool(

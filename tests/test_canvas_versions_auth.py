@@ -219,6 +219,8 @@ def private_reads(canvas, tmp_path, monkeypatch):
             return [{"id": "default"}]
         def get_profile(self, pid):
             return _P() if pid == "default" else None
+        def full_dict(self, profile):
+            return profile.to_dict()
     monkeypatch.setattr(profiles, "get_profile_manager", lambda: _M())
     monkeypatch.setattr(profiles, "_active_profile_id", "default")
     # faces: one enrolled person

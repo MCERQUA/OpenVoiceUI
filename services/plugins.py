@@ -118,7 +118,7 @@ def get_available_plugins() -> List[dict]:
     if PLUGIN_CATALOG_DIR.is_dir():
         for d in sorted(PLUGIN_CATALOG_DIR.iterdir()):
             manifest_path = d / "plugin.json"
-            if manifest_path.is_file():
+            if not d.name.endswith(('.removed', '.old')) and manifest_path.is_file():
                 try:
                     manifest = json.loads(manifest_path.read_text())
                     pid = manifest.get("id", d.name)
@@ -140,7 +140,17 @@ def get_available_plugins() -> List[dict]:
             entry["_status"] = "available"
             available.append(entry)
 
+    for entry in available:
+        entry["_connected"] = has_its_keys(entry)
     return available
+
+
+def has_its_keys(manifest: dict) -> bool:
+    """True when this account already holds every key the plugin needs: the service is in use here without the
+    plugin (an own page, for example), so "Install" as the only word would say the opposite."""
+    needed = manifest.get("requires_env")
+    return bool(isinstance(needed, list) and needed
+                and all(isinstance(n, str) and os.environ.get(n, "").strip() for n in needed))
 
 
 def _fetch_remote_registry() -> List[dict]:

@@ -12,6 +12,15 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
   cleaned, the answer says so.
 - Connections, hosted accounts: a removed key that the app cannot take out itself is marked for the server, which is
   asked to; the row says so until the server has measured that it is gone.
+- The admin page no longer stands on "Loading" while the sign-in is slow: its screens open at once, and a request that
+  was refused for lack of the sign-in goes once more when it is there.
+- Connectors is in the admin menu only when there is something to connect in one click; the logins and keys are under Connections.
+- Canvas Pages in the admin: a page's name opens it in a new tab.
+- Agent Framework in the admin has "Add new framework": the frameworks that can be installed, with their setup.
+- Service Health looks at the voices the way the voice page does: one without a key or with its machine off is no longer "healthy". A service known only by its saved key says "key saved".
+- The agent editor lists the frameworks this installation has. A framework missing from its fixed list was shown as OpenClaw, and saving the agent switched it.
+- An add-on whose keys the account already has says so in the Plugins list.
+- After an update an open page loads itself again when nobody is talking, typing or using it.
 - An update no longer puts new ready-made pages on an installation that is in use; it only renews the ones that are there.
   A new installation starts with the tools, without Beat Game, DJ booth, Dance stage and Sing-along. The `EXTRA_PAGES`
   setting names pages an installation wants (`EXTRA_PAGES=dj-booth,sing-along`). A page that is installed stays.

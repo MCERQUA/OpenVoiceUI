@@ -3056,7 +3056,7 @@ def get_current_model_selection(username: str) -> dict:
         if not _safe_exists(config_path):
             config_path = _OPENCLAW_CONFIG_PATH
     if not _safe_exists(config_path):
-        return {'primary': '', 'fallback': ''}
+        return {'primary': '', 'fallback': '', 'unreadable': True}
 
     try:
         config = _parse_jsonc(config_path.read_text())
@@ -3066,10 +3066,10 @@ def get_current_model_selection(username: str) -> dict:
             f"returning empty defaults. This is expected when openvoiceui "
             f"and openclaw containers run as different UIDs."
         )
-        return {'primary': '', 'fallback': ''}
+        return {'primary': '', 'fallback': '', 'unreadable': True}
     except Exception as exc:
         logger.error(f"Failed to parse {config_path}: {exc}")
-        return {'primary': '', 'fallback': ''}
+        return {'primary': '', 'fallback': '', 'unreadable': True}
 
     defaults = config.get('agents', {}).get('defaults', {})
     model_cfg = defaults.get('model', {})
