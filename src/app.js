@@ -3807,6 +3807,7 @@ connectAiradio();
                     }
                     await new Promise(resolve => setTimeout(resolve, pause));
                 }
+                this._renderLocalMenu('Sign-in did not load', 'Reload the page to try again');
             },
 
             _showAuthGate() {
