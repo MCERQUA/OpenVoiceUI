@@ -66,6 +66,7 @@ _TTS_CRED_ENV = {
     'qwen3-local': '',
     'qwen3-mlx': '',
     'supertonic': '',
+    'grok': 'XAI_API_KEY',
 }
 
 # STT providers derived from the live /api/stt/* handlers (server.py) + the
@@ -79,7 +80,7 @@ _STT_STATIC = {
         'name': 'Deepgram', 'source': 'builtin',
         'creds': ['DEEPGRAM_API_KEY'], 'note': 'Cloud streaming STT (/api/stt/deepgram).',
     },
-    'groq_whisper': {
+    'groq': {
         'name': 'Groq Whisper', 'source': 'builtin',
         'creds': ['GROQ_API_KEY'], 'note': 'Groq whisper-large (/api/stt/groq).',
     },
@@ -89,7 +90,7 @@ _STT_STATIC = {
     # option and get a runtime failure. Now names what actually serves it.
     'whisper': {
         'name': 'Parakeet TDT 0.6B v3 (local)', 'source': 'builtin',
-        'creds': [],
+        'creds': [], 'app_uses': False,     # src/app.js has no case for it yet
         'note': 'Shared on-box STT via jambot-parakeet:8770 (/api/stt/local). '
                 'No API key, no per-call cost, audio stays on the server. '
                 'Falls back to in-process faster-whisper only if that service '
@@ -246,14 +247,15 @@ def _stt_descriptors() -> list:
                    'label': c, 'required': (c.endswith('_URL')),
                    'credential': c} for c in creds]
         # has_key: all referenced env vars present (or none required)
-        has_key = all(_env_present(c) for c in creds) if creds else True
+        # The external service needs its address; its key is optional (providers/stt/external_provider.py).
+        need = [c for c in creds if sid != 'external' or c == 'STT_API_URL']
+        has_key = all(_env_present(c) for c in need)
         # The browser's own speech has nothing to ask from here; a cloud service is known by its key only.
         checked = 'key' if creds else 'browser'
         healthy = has_key
         if sid == 'whisper':
             checked, healthy = 'live', _looked_at('stt', _local_stt_answers)
-        in_registry = sid in registry_ids or (
-            sid == 'groq_whisper' and 'groq' in registry_ids)
+        in_registry = sid in registry_ids
         out.append({
             'service': 'stt',
             'id': sid,
@@ -270,7 +272,7 @@ def _stt_descriptors() -> list:
                 'in_registry': in_registry,
             },
             'restart_scope': 'none',
-            'meta': {'note': meta['note']},
+            'meta': {'note': meta['note'], 'app_uses': meta.get('app_uses', True)},
         })
     return out
 
@@ -300,7 +302,7 @@ def _llm_descriptors() -> list:
                 'healthy': _env_present(env) if env else True,
                 'latency_ms': None,
                 'has_key': _env_present(env) if env else True,
-                'checked': 'key',
+                'checked': 'key' if env else 'none',
             },
             # LLM keys apply hot through the gateway config.patch RPC.
             'restart_scope': 'none',
@@ -334,8 +336,75 @@ def _credential_status() -> dict:
             'has_value': bool(row.get('has_value')),
             'env_var': row.get('env_var', ''),
             'not_active': row.get('not_active', ''),
+            'stored_only': bool(row.get('stored_only')),
+            'not_removed': row.get('not_removed', ''),
+            'consumers': row.get('consumers') or [],
         }
     return status
+
+
+# ---------------------------------------------------------------------------
+# One answer about a key, in one set of words, for every screen
+# ---------------------------------------------------------------------------
+
+_APP = 'openvoiceui'        # the program that speaks and listens: it reads its keys from its own environment
+_NOT_IN_APP = 'Saved, but the app that speaks and listens does not have it yet.'
+_VOICE_ENVS = frozenset(v for v in _TTS_CRED_ENV.values() if v) | frozenset(
+    c for m in _STT_STATIC.values() for c in m['creds'] if c.endswith('_KEY'))
+
+
+def app_key_pending(row: dict) -> str:
+    """What to say about a saved voice key the running app does not have, else ''."""
+    env = row.get('env_var', '')
+    if (row.get('has_value') and env in _VOICE_ENVS and not _env_present(env)
+            and (row.get('group') == 'Voice' or _APP in (row.get('consumers') or []))):
+        return _NOT_IN_APP
+    return ''
+
+
+def key_state(env: str, status: dict, for_app: bool) -> dict:
+    """The state of the key in `env`. `for_app`: this program itself must have it (voices and speech services);
+    a model key is used by the agent framework, so there a saved key counts."""
+    rows = [(cid, r) for cid, r in status.items() if env and r.get('env_var') == env]
+    rows.sort(key=lambda x: x[1].get('group') != ('Voice' if for_app else 'LLM Providers'))
+    cred_id = rows[0][0] if rows else ''
+
+    def answer(state, words, message=''):
+        return {'state': state, 'words': words, 'message': message, 'cred_id': cred_id}
+
+    if not env:
+        return answer('not_needed', 'no key needed')
+    for _, r in rows:
+        if r.get('not_active'):
+            stored = r.get('stored_only')
+            return answer('stored_only' if stored else 'not_active',
+                          'stored only' if stored else 'not active yet', r['not_active'])
+    saved = any(r.get('has_value') for _, r in rows)
+    if _env_present(env):
+        leaving = next((r['not_removed'] for _, r in rows if r.get('not_removed')), '')
+        if leaving and not saved:
+            return answer('leaving', 'being removed', leaving)
+        return answer('saved', 'key saved')
+    if saved:
+        return answer('not_active', 'not active yet', _NOT_IN_APP) if for_app else answer('saved', 'key saved')
+    return answer('none', 'no key')
+
+
+def _add_key_states(services: list, status: dict) -> None:
+    for s in services:
+        h = s.get('health', {})
+        kind = s['service']
+        if kind == 'gateway':
+            continue
+        if s['id'] == 'external' and kind == 'stt':      # an address, not a key
+            set_ = bool(h.get('has_key'))
+            h['key'] = {'state': 'saved' if set_ else 'none', 'words': 'set on the server' if set_ else 'not set',
+                        'message': '', 'cred_id': ''}
+            continue
+        env = next(iter(s.get('credentials') or []), '')
+        h['key'] = key_state(env, status, for_app=kind != 'llm')
+        if kind == 'llm' and env:
+            h['healthy'] = h['has_key'] = h['key']['state'] == 'saved'
 
 
 def build_catalog() -> dict:
@@ -345,9 +414,11 @@ def build_catalog() -> dict:
     services.extend(_llm_descriptors())
     services.extend(_tts_descriptors())
     services.extend(_stt_descriptors())
+    status = _credential_status()
+    _add_key_states(services, status)
     return {
         'services': services,
-        'credential_status': _credential_status(),
+        'credential_status': status,
         'counts': {
             'gateway': sum(1 for s in services if s['service'] == 'gateway'),
             'llm': sum(1 for s in services if s['service'] == 'llm'),

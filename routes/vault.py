@@ -119,6 +119,15 @@ def list_credentials():
     creds = get_credentials_status(username)
     models = get_available_models(username)
     model_sel = get_current_model_selection(username)
+    choice = _model_choice()
+
+    from routes.services import app_key_pending
+    framework_here = _openclaw_set_up()
+    for c in creds:
+        if not c.get('not_active') and (pending := app_key_pending(c)):
+            c['not_active'] = pending       # the same words Health and the voice screens use
+        if not framework_here:              # a program that is not set up here uses nothing
+            c['consumers'] = [n for n in c.get('consumers', []) if n != 'openclaw']
 
     # Group credentials
     groups = {}
@@ -140,7 +149,24 @@ def list_credentials():
         'groups': ordered_groups,
         'models': models,
         'model_selection': model_sel,
+        'model_choice': choice,
     })
+
+
+def _openclaw_set_up() -> bool:
+    from services.gateway_manager import gateway_manager
+    gw = gateway_manager.get('openclaw')
+    return bool(gw and gw.is_configured())
+
+
+def _model_choice() -> dict:
+    """Whether the main/fallback model on Connections is this account's to choose here. These two boxes read and
+    write openclaw's config, so with another framework active (or none set up) they say nothing true."""
+    from routes.admin import _active_gateway_id
+    from routes.services import _GATEWAY_NAMES
+    active = _active_gateway_id() or 'openclaw'     # 'openclaw': what gateway_manager runs when none is chosen
+    return {'framework': active, 'name': _GATEWAY_NAMES.get(active, active),
+            'supported': active == 'openclaw' and _openclaw_set_up()}
 
 
 @vault_bp.route('/api/vault/credentials/<cred_id>', methods=['PUT'])
@@ -1041,8 +1067,9 @@ def platform_setup_get():
     for p in _PLATFORM_PROVIDERS:
         cid_var = p['env_vars']['client_id']
         csec_var = p['env_vars']['client_secret']
-        cid_val = env.get(cid_var, '').strip()
-        csec_val = env.get(csec_var, '').strip()
+        # The running app is what Connectors asks, so a value given to the server another way counts too.
+        cid_val = (env.get(cid_var) or os.environ.get(cid_var, '')).strip()
+        csec_val = (env.get(csec_var) or os.environ.get(csec_var, '')).strip()
         configured = bool(cid_val and csec_val)
         # Mask secret for display, leave client_id visible
         masked_secret = ''
