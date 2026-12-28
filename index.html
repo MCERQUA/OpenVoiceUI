@@ -109,17 +109,21 @@
     <script>
         // Only load Clerk if a key is injected by the server
         if (window.AGENT_CONFIG?.clerkPublishableKey) {
-            const s = document.createElement('script');
-            s.async = true;
-            s.crossOrigin = 'anonymous';
-            s.dataset.clerkPublishableKey = window.AGENT_CONFIG.clerkPublishableKey;
-            s.src = 'https://cdn.jsdelivr.net/npm/@clerk/clerk-js@5/dist/clerk.browser.js';
-            document.head.appendChild(s);
+            window._loadClerkScript = () => {
+                const s = document.createElement('script');
+                s.async = true;
+                s.crossOrigin = 'anonymous';
+                s.dataset.clerkPublishableKey = window.AGENT_CONFIG.clerkPublishableKey;
+                s.src = 'https://cdn.jsdelivr.net/npm/@clerk/clerk-js@5/dist/clerk.browser.js';
+                s.onerror = () => { window._clerkScriptFailed = true; };   // app.js fetches it again
+                document.head.appendChild(s);
+            };
+            window._loadClerkScript();
         }
     </script>
 </head>
 <body>
     <!-- App entry point: injects DOM shell + initializes all modules -->
-    <script type="module" src="src/app.js?v=55"></script>
+    <script type="module" src="src/app.js?v=56"></script>
 </body>
 </html>

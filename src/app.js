@@ -3721,8 +3721,10 @@ connectAiradio();
                     await new Promise(resolve => setTimeout(resolve, 500));
                 }
                 if (typeof Clerk === 'undefined') {
-                    console.warn('Clerk SDK failed to load — falling back to local mode');
-                    this._renderLocalMenu();
+                    // The app goes on (the server still checks every request), and sign-in follows when the script arrives.
+                    console.warn('Clerk SDK not loaded after 10 s — still trying');
+                    this._renderLocalMenu('Sign-in is still loading', 'Reload the page if this stays');
+                    this._signInWhenLoaded();
                     return;
                 }
 
@@ -3790,8 +3792,20 @@ connectAiradio();
                     console.error('Auth init error:', error);
                     // If Clerk fails (wrong domain, bad key, network), fall back to local mode
                     // instead of blocking the app forever
-                    console.warn('Falling back to local mode due to auth error');
-                    this._renderLocalMenu();
+                    console.warn('Showing the menu without an account due to auth error');
+                    this._renderLocalMenu('Sign-in did not start', 'Reload the page to try again');
+                }
+            },
+
+            // A slow or failed download of the sign-in script: wait up to 5 minutes, and fetch it again after a failure.
+            async _signInWhenLoaded(tries = 150, pause = 2000) {
+                for (let i = 0; i < tries; i++) {
+                    if (typeof Clerk !== 'undefined') return this.init();
+                    if (window._clerkScriptFailed && window._loadClerkScript) {
+                        window._clerkScriptFailed = false;
+                        window._loadClerkScript();
+                    }
+                    await new Promise(resolve => setTimeout(resolve, pause));
                 }
             },
 
@@ -4053,7 +4067,7 @@ connectAiradio();
                 `;
             },
 
-            _renderLocalMenu() {
+            _renderLocalMenu(title = 'Local Mode', note = 'No authentication configured') {
                 const container = document.getElementById('user-button');
                 container.innerHTML = `
                     <div class="user-menu-container">
@@ -4063,8 +4077,8 @@ connectAiradio();
                         <div class="user-dropdown" id="user-dropdown">
                             <div class="user-dropdown-header">
                                 <div class="user-dropdown-info" style="padding:4px 0">
-                                    <div class="user-dropdown-name">Local Mode</div>
-                                    <div class="user-dropdown-email">No authentication configured</div>
+                                    <div class="user-dropdown-name">${title}</div>
+                                    <div class="user-dropdown-email">${note}</div>
                                 </div>
                             </div>
 
