@@ -1250,7 +1250,7 @@ def handle_suno():
         except _Bad as exc:
             return jsonify({'action': 'error', 'response': str(exc)})
 
-    if not SUNO_API_KEY:
+    if not SUNO_API_KEY and action != 'list':   # the list reads saved files only
         return jsonify({'action': 'error', 'response': 'SUNO_API_KEY not configured — add it to .env'})
 
     if action in _SONG_ACTIONS:
