@@ -1038,7 +1038,9 @@ async function loadState() {
       try {
         const data = await desktopResp.json();
         if (data.description) {
-          const state = JSON.parse(data.description);
+          let state = {};
+          try { state = JSON.parse(data.description) || {}; }
+          catch(e) { if (/^\s*[{[]/.test(data.description)) throw e; }   // plain words about the page: no layout yet
           if (state.theme) currentTheme = state.theme;
           if (state.iconPositions) iconPositions = state.iconPositions;
           if (state.recycleBin) recycleBin = state.recycleBin;

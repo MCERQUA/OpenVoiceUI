@@ -39,7 +39,7 @@ async function open(answers) {
   assert.strictEqual(r.run.state().currentTheme, 'ubuntu'); assert.strictEqual(r.run.state().customFolders.length, 1);
   assert.deepStrictEqual(r.saved, []);
   r.run.save(); assert.strictEqual(r.saved[0].theme, 'ubuntu');         // from then on changes are saved
-  for (const first of [{ status: 404 }, { status: 200, body: {} }]) {   // a real first visit still gets its defaults
+  for (const first of [{ status: 404 }, { status: 200, body: {} }, { status: 200, body: { description: 'Your desktop' } }]) {   // a real first visit still gets its defaults
     r = await open([first]); assert.strictEqual(r.saved.length, 1); assert.deepStrictEqual(r.saved[0].desktopPages, ['hermes']);
   }
   console.log('ok');
