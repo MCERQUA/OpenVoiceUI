@@ -378,6 +378,7 @@ _VOICE_INSTRUCTIONS = (
     'For "the song we made", "my song", "the new song" or "the new one", '
     "use [MUSIC_PLAY:<title of the newest generated song>] "
     '(the title after "Newest generated song:"), or the title the user named; '
+    "when a tag stands behind the newest song, use that tag as it is; "
     "never use a bare [MUSIC_PLAY] for that; "
     "if a note says that song is not ready yet, say so and play nothing. "
     "[MUSIC_STOP] — stop music. "
@@ -820,7 +821,23 @@ def _available_tracks_text() -> str:
         except Exception:  # noqa: BLE001 - the list itself still goes out
             _newest = None
         if _newest:
-            _parts.append(f"Newest generated song: {_tag_name(_newest['title'])}")
+            _display = _tag_name(_newest['title'])
+            _line = f"Newest generated song: {_display}"
+            _found = None
+            _lookup_ok = False
+            try:
+                from routes.music import _named_song, get_music_files
+                _found, _choices = _named_song(
+                    _display, get_music_files('library'), ('library', 'generated'))
+                _lookup_ok = True
+            except Exception:  # noqa: BLE001 - the line as today when the lookup fails
+                pass
+            if (_lookup_ok and _newest.get('filename')
+                    and not (_found and _found.get('filename') == _newest.get('filename')
+                             and _found.get('playlist', 'generated') == 'generated')):
+                _line = (f"{_line} (play it with "
+                         f"[MUSIC_PLAY:{_tag_name(_newest['filename'])}])")
+            _parts.append(_line)
         if _parts:
             return f'[Available tracks — {" | ".join(_parts)}]'
     except Exception:
