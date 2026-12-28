@@ -1000,6 +1000,7 @@ function _saveOne(url, body) {
   });
 }
 function _doSaveState() {
+  if (!_layoutRead) { _stateDirty = false; lastSaveFailed = true; return; }
   // Always save full state to master desktop entry (iconPositions = desktop positions)
   const state = JSON.stringify({
     theme: currentTheme, iconPositions, recycleBin,
@@ -1019,6 +1020,10 @@ function _doSaveState() {
   }).finally(() => { _stateDirty = false; });
 }
 
+// True only after the server has answered for the saved layout: read, or "there is none yet". Until then nothing is
+// saved: an unread layout looks like a first visit, and its empty defaults would be written over the real one.
+let _layoutRead = false;
+
 // Load state from server — fetch all three breakpoint entries in parallel
 async function loadState() {
   try {
@@ -1027,6 +1032,7 @@ async function loadState() {
       fetch('/api/canvas/manifest/page/desktop-tablet'),
       fetch('/api/canvas/manifest/page/desktop-phone'),
     ]);
+    if (desktopResp.status === 404) _layoutRead = true;   // no layout saved yet
     // Master desktop state (shared state + desktop positions)
     if (desktopResp.ok) {
       try {
@@ -1043,7 +1049,8 @@ async function loadState() {
           if (state.savedPageCategories) savedPageCategories = state.savedPageCategories;
           if (state.recentPages) recentPages = state.recentPages;
         }
-      } catch(e) {}
+        _layoutRead = true;
+      } catch(e) { console.warn('[desktop] saved layout not readable:', e); }
     }
     // Tablet-specific positions
     if (tabletResp.ok) {
@@ -1075,6 +1082,8 @@ let _manifestEtag = null; // last ETag seen — server 304s when content is unch
 async function fetchManifest(forceSync) {
   if (_stateDirty && !forceSync) return; // unsaved local changes — don't clobber
   try {
+    if (!_layoutRead) await loadState();   // refused or failed before: ask again
+    if (!_layoutRead) throw new Error('saved layout not read yet');
     const url = '/api/canvas/manifest' + (forceSync ? '?sync=1' : '');
     const resp = await fetch(url, _manifestEtag ? { headers: { 'If-None-Match': _manifestEtag } } : undefined);
     if (resp.status === 304) return; // manifest unchanged — skip re-parse/re-render
