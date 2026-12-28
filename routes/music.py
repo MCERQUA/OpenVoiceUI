@@ -315,12 +315,10 @@ def _folder_tracks(playlist):
     cues_on_disk = song_cues.existing() if playlist == "generated" else {}
     for f in music_dir.iterdir():
         if f.is_file() and f.suffix.lower() in music_extensions:
-            stat = f.stat()
             track_info = {
                 "filename": f.name,
                 "name": f.stem,
-                "size_bytes": stat.st_size,
-                "mtime": stat.st_mtime,
+                "size_bytes": f.stat().st_size,
                 "format": f.suffix.lower()[1:],
                 "url_prefix": url_prefix,
                 "playlist": playlist,

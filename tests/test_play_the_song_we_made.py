@@ -220,6 +220,25 @@ def test_after_file_time_changes_the_other_song_is_named(loaded, tmp_path):
     assert 'Newest generated song: Newer Song' not in text
 
 
+def test_a_song_that_lands_inside_the_cache_time_is_named_at_once(loaded, tmp_path):
+    """The list may be 10 seconds old; the newest song may not, and it is the one of the Latest line."""
+    conv, music = loaded
+    _write_track(tmp_path / 'generated', 'Old Song.mp3', 1000.0)
+    assert 'Newest generated song: Old Song' in _available(conv)
+
+    _write_track(tmp_path / 'generated', 'Brand New Song.mp3', 2000.0)
+
+    assert 'Newest generated song: Brand New Song' in _available(conv)
+    assert music.get_latest_generated_track()['title'] == 'Brand New Song'
+
+
+def test_the_very_first_song_is_named_inside_the_cache_time(loaded, tmp_path):
+    conv, _music = loaded
+    assert _available(conv) == ''
+    _write_track(tmp_path / 'generated', 'First Song.mp3', 1000.0)
+    assert 'Newest generated song: First Song' in _available(conv)
+
+
 def test_without_generated_songs_nothing_is_named(loaded, tmp_path):
     conv, _music = loaded
     _write_track(tmp_path / 'library', 'Library Song.mp3', 1000.0)

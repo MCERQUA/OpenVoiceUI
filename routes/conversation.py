@@ -776,7 +776,7 @@ _session_recovery_key: str | None = None  # Set after double-empty to escape poi
 # directly, so they stay fully fresh. 10s staleness in the agent's track list
 # is immaterial (Suno completions are announced separately via the
 # completed/failed queues), and matches the existing FIND-0x perf caching.
-_music_names_cache: dict = {}          # playlist -> {'ts': float, 'names': list[str], 'newest': str | None}
+_music_names_cache: dict = {}          # playlist -> {'ts': float, 'names': list[str]}
 _music_names_lock = threading.Lock()
 _MUSIC_NAMES_TTL_SECONDS: float = 10.0
 
@@ -792,45 +792,20 @@ def _cached_music_names(playlist: str) -> list[str]:
     try:
         from routes.music import get_music_files
         tracks = get_music_files(playlist)
-        names = []
-        newest = None
-        newest_mtime = None
-        for t in tracks:
-            n = t.get('title') or t.get('name', '')
-            if n:
-                names.append(n)
-            try:
-                mtime = float(t.get('mtime'))
-            except (TypeError, ValueError):
-                continue
-            # Newest by file time — the same rule as get_latest_generated_track().
-            # The mtime is read by get_music_files() itself, so this costs no
-            # second walk over the folder; it is cached with the names.
-            if n and (newest_mtime is None or mtime > newest_mtime):
-                newest, newest_mtime = n, mtime
+        names = [n for n in (t.get('title') or t.get('name', '') for t in tracks) if n]
     except Exception:  # noqa: BLE001
         names = []
-        newest = None
     with _music_names_lock:
-        _music_names_cache[playlist] = {'ts': now, 'names': names, 'newest': newest}
+        _music_names_cache[playlist] = {'ts': now, 'names': names}
     return names
-
-
-def _cached_newest_name(playlist: str):
-    """Display name of the newest track in `playlist` by file time, or None
-    when no track carries a file time. Reads the same 10s cache as
-    _cached_music_names() — no second folder walk."""
-    _cached_music_names(playlist)  # populates the cache on a miss
-    with _music_names_lock:
-        ent = _music_names_cache.get(playlist)
-    return ent.get('newest') if ent else None
 
 
 def _available_tracks_text() -> str:
     """The '[Available tracks ...]' context line, or '' when there are no tracks.
-    The newest generated song is named from the same cached read as the list,
-    in the same _tag_name cleaned form as the list, so 'play the song we made'
-    can use [MUSIC_PLAY:<that title>] instead of guessing."""
+    The newest generated song is named in the same _tag_name cleaned form, so
+    'play the song we made' can use [MUSIC_PLAY:<that title>] instead of guessing.
+    It is read fresh, by the same call as the [Latest generated song] line: from
+    the 10s name cache it named the song before for up to 10s after a new one."""
     try:
         _lib_names = [_tag_name(n) for n in _cached_music_names('library')]
         _gen_names = [_tag_name(n) for n in _cached_music_names('generated')]
@@ -839,9 +814,13 @@ def _available_tracks_text() -> str:
             _parts.append(f'Library ({len(_lib_names)}): {_cap_list(_lib_names, max_chars=2000)}')
         if _gen_names:
             _parts.append(f'Generated ({len(_gen_names)}): {_cap_list(_gen_names, max_chars=2000)}')
-            _newest = _cached_newest_name('generated')
-            if _newest:
-                _parts.append(f'Newest generated song: {_tag_name(_newest)}')
+        try:
+            from routes.music import get_latest_generated_track
+            _newest = get_latest_generated_track()
+        except Exception:  # noqa: BLE001 - the list itself still goes out
+            _newest = None
+        if _newest:
+            _parts.append(f"Newest generated song: {_tag_name(_newest['title'])}")
         if _parts:
             return f'[Available tracks — {" | ".join(_parts)}]'
     except Exception:
