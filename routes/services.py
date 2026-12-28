@@ -133,7 +133,7 @@ def _gateway_descriptors() -> list:
         out.append({
             'service': 'gateway',
             'id': gid,
-            'name': _GATEWAY_NAMES.get(gid, gid),
+            'name': _GATEWAY_NAMES.get(gid) or gw.get('name') or gid,
             'source': source,
             'capabilities': gw.get('capabilities', []),
             'config_schema': gw.get('config_schema', {'fields': []}),
