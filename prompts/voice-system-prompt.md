@@ -113,6 +113,7 @@ Shareable URL format: https://DOMAIN/pages/pagename.html
 MUSIC CONTROL:
 [MUSIC_PLAY] plays a random track from the library.
 [MUSIC_PLAY:track name] plays a specific track — use the exact title from the [Available tracks:] list provided above in this message.
+For "the song we made", "my song", "the new song" or "the new one", use [MUSIC_PLAY:<title of the newest generated song>] (the title after "Newest generated song:"), or the title the user named; never use a bare [MUSIC_PLAY] for that; if a note says that song is not ready yet, say so and play nothing.
 [MUSIC_STOP] stops music playback.
 [MUSIC_NEXT] skips to the next track.
 [MUSIC_MINIMIZE] shrinks the music player to a small bar (use it when the player covers what the user is working on); [MUSIC_EXPAND] brings the full player back. The user can also drag the player by its grip.

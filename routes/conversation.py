@@ -375,6 +375,11 @@ _VOICE_INSTRUCTIONS = (
     "MUSIC TAGS: "
     "[MUSIC_PLAY] — play a random track. "
     "[MUSIC_PLAY:track name] — play specific track (use exact title from [Available tracks:] list above). "
+    'For "the song we made", "my song", "the new song" or "the new one", '
+    "use [MUSIC_PLAY:<title of the newest generated song>] "
+    '(the title after "Newest generated song:"), or the title the user named; '
+    "never use a bare [MUSIC_PLAY] for that; "
+    "if a note says that song is not ready yet, say so and play nothing. "
     "[MUSIC_STOP] — stop music. "
     "[MUSIC_NEXT] — skip to next track. "
     "Only use music tags when the user explicitly asks — "
@@ -793,6 +798,34 @@ def _cached_music_names(playlist: str) -> list[str]:
     with _music_names_lock:
         _music_names_cache[playlist] = {'ts': now, 'names': names}
     return names
+
+
+def _available_tracks_text() -> str:
+    """The '[Available tracks ...]' context line, or '' when there are no tracks.
+    The newest generated song is named in the same _tag_name cleaned form, so
+    'play the song we made' can use [MUSIC_PLAY:<that title>] instead of guessing.
+    It is read fresh, by the same call as the [Latest generated song] line: from
+    the 10s name cache it named the song before for up to 10s after a new one."""
+    try:
+        _lib_names = [_tag_name(n) for n in _cached_music_names('library')]
+        _gen_names = [_tag_name(n) for n in _cached_music_names('generated')]
+        _parts = []
+        if _lib_names:
+            _parts.append(f'Library ({len(_lib_names)}): {_cap_list(_lib_names, max_chars=2000)}')
+        if _gen_names:
+            _parts.append(f'Generated ({len(_gen_names)}): {_cap_list(_gen_names, max_chars=2000)}')
+        try:
+            from routes.music import get_latest_generated_track
+            _newest = get_latest_generated_track()
+        except Exception:  # noqa: BLE001 - the list itself still goes out
+            _newest = None
+        if _newest:
+            _parts.append(f"Newest generated song: {_tag_name(_newest['title'])}")
+        if _parts:
+            return f'[Available tracks — {" | ".join(_parts)}]'
+    except Exception:
+        pass
+    return ''
 
 # ---------------------------------------------------------------------------
 # Conversation state (module-level singletons)
@@ -2491,18 +2524,9 @@ def _conversation_inner():
         # Available music tracks (so agent can use [MUSIC_PLAY:exact name])
         # Names come from a 10s TTL cache (_cached_music_names) so a full
         # dir-scan isn't paid on every turn — voice-latency finding #6.
-        try:
-            _lib_names = [_tag_name(n) for n in _cached_music_names('library')]
-            _gen_names = [_tag_name(n) for n in _cached_music_names('generated')]
-            _parts = []
-            if _lib_names:
-                _parts.append(f'Library ({len(_lib_names)}): {_cap_list(_lib_names, max_chars=2000)}')
-            if _gen_names:
-                _parts.append(f'Generated ({len(_gen_names)}): {_cap_list(_gen_names, max_chars=2000)}')
-            if _parts:
-                static_parts.append(f'[Available tracks — {" | ".join(_parts)}]')
-        except Exception:
-            pass
+        _available = _available_tracks_text()
+        if _available:
+            static_parts.append(_available)
 
         # Authoritative "last track you made" — newest generated song by file
         # mtime (created_date metadata is date-only and useless for recency).
