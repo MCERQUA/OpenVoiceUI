@@ -1,0 +1,16 @@
+{
+  "id": "room-tickets",
+  "name": "Room tickets",
+  "version": "1.0.0",
+  "description": "Lets a signed-in person open a shared room (a game or a 3D space for several people) as its host. Hands out a signed ticket that is good for two minutes, once, for one room. Does nothing until a settings file names a room.",
+  "type": "route",
+  "license": "MIT",
+  "requires": "openvoiceui >= 1.0",
+  "routes": [
+    {
+      "module": "routes/room_tickets.py",
+      "blueprint": "room_tickets_bp",
+      "prefix": "/api/rooms"
+    }
+  ]
+}
