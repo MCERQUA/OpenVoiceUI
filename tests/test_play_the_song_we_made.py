@@ -29,7 +29,7 @@ SENTENCE = (
     "use [MUSIC_PLAY:<title of the newest generated song>] "
     '(the title after "Newest generated song:"), or the title the user named; '
     "never use a bare [MUSIC_PLAY] for that; "
-    "if a note says the song is still being made, say so and play nothing."
+    "if a note says that song is not ready yet, say so and play nothing."
 )
 
 
