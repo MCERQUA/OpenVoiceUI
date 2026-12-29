@@ -251,13 +251,13 @@ def test_drain_pending_tts_on_exit_handles_streaming_pcm_entries():
 # ── Fix 3: Default profile, schema fields & migration helper ─────────────────
 
 def test_default_profile_silence_timeout_and_new_schema_fields():
-    """profiles/default.json must default silence_timeout_ms to 1400 (not 3500) and pass schema."""
+    """profiles/default.json must wait for 3.5 s of quiet (1400 cut people off in the middle of a sentence) and pass schema."""
     from profiles.manager import ProfileManager
 
     default_path = REPO_ROOT / "profiles" / "default.json"
     data = json.loads(default_path.read_text(encoding="utf-8"))
     silence_ms = data["stt"]["silence_timeout_ms"]
-    assert 1300 <= silence_ms <= 1500, f"default.json silence_timeout_ms regressed to {silence_ms}"
+    assert silence_ms == 3500, f"default.json silence_timeout_ms is {silence_ms}"
 
     # Validate new rollback/tuning fields pass JSON schema validation
     pm = ProfileManager(profiles_dir=REPO_ROOT / "profiles")

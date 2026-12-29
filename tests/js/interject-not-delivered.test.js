@@ -105,6 +105,7 @@ function mode() {
         _voiceActive: true,                                // in a call
         _fetchAbortController: { abort: () => {} },        // a reply is in flight
         _holdSpeechEnabled: () => false,
+        _hearsWhileThinking: () => true,
     });
     for (const name of ['_queueAfterRun', '_flushAfterRun', '_waitTicket', 'dropWaiting', 'changeTarget',
         '_flushHeldSpeech', 'stopVoiceInput']) cm[name] = make(name, env);

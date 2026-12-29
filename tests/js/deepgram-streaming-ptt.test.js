@@ -105,6 +105,7 @@ function load() {
   vm.runInContext(code, sandbox, { filename: SRC });
   FakeWebSocket.instances = [];
   const stt = new sandbox.DeepgramStreamingSTT({ serverUrl: 'http://test' });
+  stt.silenceDelayMs = 0;           // hands-free: sent 30 ms after Deepgram's own 500
   stt.accumulationDelayMs = 30;
   const results = [];
   stt.onResult = (t) => { if (stt._micMuted) return; results.push(t); };

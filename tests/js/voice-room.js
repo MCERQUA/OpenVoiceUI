@@ -18,8 +18,9 @@ const sound = (seconds, pcm) => (pcm ? { type: 'audio', audio: btoa('\0'.repeat(
 // stopLag  ms from stop() to the last words and the end; Infinity: it never ends
 // finals   false: after stop() it ends without a final text
 // short    it ends by itself after every pause, as on a phone
+// quiet    the silence setting: ms without a word until his words are sent
 // The rest goes to makeApp.
-function room({ lag = 0, stopLag = 300, finals = true, short = false, ...opts } = {}) {
+function room({ quiet = 1400, lag = 0, stopLag = 300, finals = true, short = false, ...opts } = {}) {
     const r = { recognizers: [], voice: 0, overs: 0, openWhileVoice: 0, trouble: null, noEnd: false };
     let app, after = [];
     const now = () => app.now();
@@ -121,6 +122,7 @@ function room({ lag = 0, stopLag = 300, finals = true, short = false, ...opts } 
     }
 
     app = makeApp({ ...opts, browser: { ...opts.browser, AudioContext, SpeechRecognition } });
+    if (app.stt) app.stt.silenceDelayMs = quiet;
     delete app.cm.playAudio;   // the real one: the voice is wanted here
     const says = (text, { word = WORD } = {}) => text.split(' ').forEach((w, i) => later(() => {
         const ears = r.recognizers.filter((x) => x.on && !x.shut && now() >= x.hears);

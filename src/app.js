@@ -34,11 +34,11 @@ initUpdateChecker();
 // and POSTs to /api/airadio/* endpoints. Idempotent; survives mode switches.
 connectAiradio();
 
-        import { WebSpeechSTT, WakeWordDetector } from '/src/providers/WebSpeechSTT.js?v=5';
-        import { GroqSTT, GroqWakeWordDetector } from '/src/providers/GroqSTT.js';
-        import { DeepgramSTT, DeepgramWakeWordDetector } from '/src/providers/DeepgramSTT.js?v=4';
-        import { ExternalSTT, ExternalWakeWordDetector } from '/src/providers/ExternalSTT.js';
-        import { DeepgramStreamingSTT, DeepgramStreamingWakeWordDetector } from '/src/providers/DeepgramStreamingSTT.js?v=3';
+        import { WebSpeechSTT, WakeWordDetector } from '/src/providers/WebSpeechSTT.js?v=6';
+        import { GroqSTT, GroqWakeWordDetector } from '/src/providers/GroqSTT.js?v=2';
+        import { DeepgramSTT, DeepgramWakeWordDetector } from '/src/providers/DeepgramSTT.js?v=5';
+        import { ExternalSTT, ExternalWakeWordDetector } from '/src/providers/ExternalSTT.js?v=2';
+        import { DeepgramStreamingSTT, DeepgramStreamingWakeWordDetector } from '/src/providers/DeepgramStreamingSTT.js?v=4';
 
         // ===== CANVAS_ACTION MODULE (2026-07-02, tradeshow form-fill fix) =====
         // [CANVAS_ACTION:{"action":"<verb>","payload":{...}}] — agent-driven canvas
@@ -4672,8 +4672,31 @@ connectAiradio();
                 return true;
             }
 
+            // conversation.hold_speech_while_thinking: what happens to words said while a reply is on its way.
+            //   not set  they are heard, and go into the running reply (/interject) or, if it cannot take them, after it
+            //   true     they are heard, and wait until the reply is over
+            //   false    the microphone is deaf until the reply was spoken
             _holdSpeechEnabled() {
                 return window._activeProfileData?.conversation?.hold_speech_while_thinking === true;
+            }
+
+            _hearsWhileThinking() {
+                return window._activeProfileData?.conversation?.hold_speech_while_thinking !== false;
+            }
+
+            // The voice of a written reply did not come, and its stream does not end: the words go all the same.
+            // Counted from the first of them: more words do not make it wait longer.
+            _heldAtMost(ms, again = false) {
+                const run = this._fetchAbortController;
+                if (!again && this._heldRun === run) return;
+                this._heldRun = run;
+                clearTimeout(this._heldTimer);
+                this._heldTimer = setTimeout(() => {
+                    if (!this._voiceActive || !this._heldSpeech.length || this._fetchAbortController !== run) return;
+                    if (this._ttsPlaying || this.isPlaying) return this._heldAtMost(2000, true);
+                    this._heldRun = null;
+                    this.sendMessage(this._heldSpeech.splice(0).join(' '), { skipDisplay: true, spoken: true });
+                }, ms);
             }
 
             // Send what was held while the agent was thinking, once its reply is
@@ -4867,10 +4890,21 @@ connectAiradio();
                 // Set up STT callbacks BEFORE greeting so they're ready when STT starts
                 // onListenFinal fires IMMEDIATELY when Groq returns a transcript chunk
                 // — show user text right away so they know the system heard them.
-                this.stt.onListenFinal = (text) => {
-                    if (this._ttsPlaying || !text || !text.trim()) return;
+                this.stt.onListenFinal = (text, { tail = false } = {}) => {
+                    // tail: said before the reply began to sound, only written down now.
+                    if ((this._ttsPlaying && !tail) || !text || !text.trim()) return;
                     if (this.stt._micMuted) return;  // PTT mode — ignore leaked transcripts
                     const heard = this._heard;
+                    if (tail) {
+                        if (!heard.kept && this._isOwnVoice(text)) return false;
+                        heard.kept = `${heard.kept || ''} ${text.trim()}`.trim();
+                        this._showHeard(text.trim());
+                        return;
+                    }
+                    const ear = this._ear();
+                    // Its own last words: out of it, and what follows is heard without them. A recogniser that does
+                    // not say when it heard a word gets its answer when the sentence is complete.
+                    if (!heard.shown && (this._quickEar() || ear.firstHeardAt) && this._isOwnVoice(text)) return false;
                     heard.text = `${heard.text} ${text.trim()}`.trim();
                     if (!heard.shown && this._isOwnVoice(heard.text)) return;
                     this._showHeard(heard.shown ? text.trim() : heard.text);
@@ -4878,8 +4912,16 @@ connectAiradio();
                 };
 
                 this.stt.onResult = (transcript) => {
-                    const shown = this._heard.shown;
+                    const { kept, shown: since } = this._heard;
+                    const shown = since || !!kept;
                     this._heard = { text: '', shown: false };
+                    if (kept && !since) {
+                        // Words from before the reply, and behind them perhaps the reply's own last words.
+                        const all = transcript.trim().split(/\s+/), n = kept.split(/\s+/).length;
+                        const rest = all.slice(n).join(' ');
+                        if (rest && this._isOwnVoice(rest)) transcript = all.slice(0, n).join(' ');
+                        else if (rest) this._showHeard(rest);
+                    }
                     // Ignore any results that arrive while TTS is playing (leftover audio)
                     if (this._ttsPlaying) {
                         if (this._holding() && !this._isOwnVoice(transcript)) this._queueAfterRun(transcript.trim(), { spoken: true, skipDisplay: shown });
@@ -4902,9 +4944,12 @@ connectAiradio();
                         // 2026-11-14: a 15-30 s "thinking" turn swallowed everything the
                         // owner said during it. The words are already on screen
                         // (onListenFinal); nothing is sent mid-turn, so a running turn
-                        // is never steered or aborted by it.
-                        if (this._holdSpeechEnabled() && this._fetchAbortController && !this._greetingInFlight) {
+                        // is never steered or aborted by it. The same for everybody when the
+                        // reply is written: its voice may still be on the way, and it is spoken first.
+                        const voiceComes = this._textDoneReceived && this._hushed !== this._fetchAbortController && this._hearsWhileThinking();
+                        if ((this._holdSpeechEnabled() || voiceComes) && this._fetchAbortController && !this._greetingInFlight) {
                             this._heldSpeech.push(transcript.trim());
+                            if (!this._holdSpeechEnabled()) this._heldAtMost(20000);
                             console.log(`🕒 Held while the agent is thinking: "${transcript.trim().substring(0, 60)}"`);
                             ActionConsole.addEntry('stt', 'Heard you — sending as soon as this reply finishes');
                             if (this.stt.resetProcessing) this.stt.resetProcessing();  // keep listening
@@ -4912,10 +4957,10 @@ connectAiradio();
                         }
                         console.log('Voice input:', transcript);
                         this.sendMessage(transcript.trim(), { skipDisplay: true, spoken: true });
-                        // Keep the mic open while the agent thinks (the default leaves
-                        // the STT deaf until the reply's TTS ends). TTS still mutes it
+                        // Keep the mic open while the agent thinks (without this the
+                        // STT is deaf until the reply's TTS ends). TTS still mutes it
                         // through onSpeaking → stt.mute(), exactly as before.
-                        if (this._holdSpeechEnabled() && this.stt.resetProcessing) this.stt.resetProcessing();
+                        if (this._hearsWhileThinking() && this.stt.resetProcessing) this.stt.resetProcessing();
                     }
                 };
 
@@ -5151,7 +5196,7 @@ connectAiradio();
                 const over = this._voiceOverAt !== null && this._voiceOverAt <= (this._heldAt || 0);
                 if (this._holding() && (over || !this._ttsPlaying)) return false;
                 const ear = this._ear();
-                const after = this._voiceOverAt === null ? 0 : (ear.heardAt || Date.now()) - this._voiceOverAt;
+                const after = this._voiceOverAt === null ? 0 : (ear.heardAt || ear.firstHeardAt || Date.now()) - this._voiceOverAt;
                 const echo = this._getTtsEchoCooldownMs();
                 const more = this._quickEar() ? Math.max(0, echo - 1000) : 0;
                 return isOwnVoice(text, this._said, after - more, echo - more);
@@ -5626,7 +5671,12 @@ connectAiradio();
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ message: text, source: 'clawdbot-sendMessage' }),
-                        }).then(r => r.json()).then(data => {
+                        }).then(async r => {
+                            if (r.ok !== false) return r.json();
+                            // Refused (4xx): it did not reach the turn. Any other failure: nobody can tell.
+                            if (r.status >= 400 && r.status < 500) return { delivered: false };
+                            throw new Error(`interject ${r.status}`);
+                        }).then(data => {
                             // Hung up (spoken words) or agent/session changed since: not sent, and shown so.
                             const gone = data && data.delivered === false && droppedSince();
                             if (gone) return TranscriptPanel.markNotSent(text, `not sent, ${gone}`);
@@ -5654,7 +5704,9 @@ connectAiradio();
                                 window.__canvasAction?.dispatchFrom(data.response);
                             }
                         }).catch(() => {
-                            ActionConsole.addEntry('system', `Interjecting: "${text.substring(0, 60)}"`);
+                            // Not sent once more by itself: it may have arrived.
+                            ActionConsole.addEntry('system', `May not have arrived: "${text.substring(0, 60)}"`);
+                            TranscriptPanel.markNotSent(text, 'may not have arrived, please say it again');
                         });
                         // Show the user's message in transcript
                         if (!opts.skipDisplay) {
@@ -7508,7 +7560,10 @@ connectAiradio();
                         this.clawdbotMode._voiceOverAt = null;
                         this.clawdbotMode._voiceLeft = () => Infinity;     // until the piece begins
                         this.clawdbotMode._voiceBy = Date.now() + 20000;
-                        this.clawdbotMode._heard = { text: '', shown: false };
+                        // Words said before this reply are kept by the STT and sent after it: they stay on screen.
+                        const heard = this.clawdbotMode._heard;
+                        if (!this.clawdbotMode._ear()?.accumulatedText) this.clawdbotMode._heard = { text: '', shown: false };
+                        else if (heard.shown) this.clawdbotMode._heard = { text: '', shown: false, kept: `${heard.kept || ''} ${heard.text}`.trim() };
                         clearTimeout(this.clawdbotMode._openTimer);   // it speaks again before the mic was open
                         // Reset guard timer — TTS is now actually playing, give it a fresh 20s window
                         this.clawdbotMode._guardMic(20000);
@@ -7533,14 +7588,14 @@ connectAiradio();
                                 && !(this.clawdbotMode.stt._micMuted || this.clawdbotMode.stt._pttHolding)) {
                                 console.log('🎤 Unmuting mic after TTS');
                                 if (this.clawdbotMode.stt.resume) {
-                                    this.clawdbotMode.stt.resume();
+                                    this.clawdbotMode.stt.resume({ since: this.clawdbotMode._voiceOverAt });
                                 } else {
                                     if (this.clawdbotMode.stt.resetProcessing) this.clawdbotMode.stt.resetProcessing();
                                     if (!this.clawdbotMode.stt.isListening) this.clawdbotMode.stt.start();
                                 }
                             }
                             // Reply over → send anything the owner said while it was
-                            // thinking (no-op unless hold_speech_while_thinking held some).
+                            // thinking (no-op when nothing was held).
                             this.clawdbotMode._flushHeldSpeech?.();
                         }, this.clawdbotMode._quickEar() ? this.clawdbotMode._speakerLag() : 300);
                     },
@@ -12152,6 +12207,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 } else if (stt && '_origOnResultListen' in stt) {
                     stt.onResult = stt._origOnResultListen;
                     delete stt._origOnResultListen;
+                    stt.dropWords?.();   // what was written down in listen mode is not for the assistant
                     if (!cm._ttsPlaying) stt.resetProcessing?.();
                     if (!cm._voiceActive) {
                         cm._shutMic();

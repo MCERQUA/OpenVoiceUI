@@ -36,7 +36,7 @@ class DeepgramSTT {
 
         // VAD (Voice Activity Detection) settings
         this.silenceTimer = null;
-        this.silenceDelayMs = 800;      // 0.8s silence = end of speech
+        this.silenceDelayMs = 3500;     // 3.5s silence = end of speech (profile can override)
         this.accumulationDelayMs = config.accumulationDelayMs || 0;
         this.vadThreshold = 25;         // FFT average amplitude threshold
         this.minSpeechMs = 300;         // Must sustain above threshold before counting

@@ -58,6 +58,7 @@ function sliceMethod(src, name) {
 const APP_SRC = fs.readFileSync(APP, 'utf8');
 const ON_RESULT = sliceArrow(APP_SRC, 'this.stt.onResult = (transcript) => {');
 const HOLD_ENABLED = sliceMethod(APP_SRC, '_holdSpeechEnabled');
+const HEARS = sliceMethod(APP_SRC, '_hearsWhileThinking');
 const FLUSH = sliceMethod(APP_SRC, '_flushHeldSpeech');
 const CB_AT = APP_SRC.indexOf('this.clawdbotMode.setCallbacks({');
 if (CB_AT < 0) throw new Error('ModeManager clawdbotMode.setCallbacks not found');
@@ -123,6 +124,7 @@ function world({ hold }) {
     MusicModule: stub, AgentActivityChip: stub, document: doc, ModeManager: { clawdbotMode: cm } });
   if (HOLD_ENABLED) cm._holdSpeechEnabled = vm.runInContext(`(function () ${HOLD_ENABLED})`, sandbox);
   else cm._holdSpeechEnabled = () => false;
+  if (HEARS) cm._hearsWhileThinking = vm.runInContext(`(function () ${HEARS})`, sandbox);
   if (FLUSH) cm._flushHeldSpeech = vm.runInContext(`(function () ${FLUSH})`, sandbox);
   stt.onResult = vm.runInContext(`(function (transcript) ${ON_RESULT})`, sandbox).bind(cm);
   // ModeManager's onListening uses `this.clawdbotMode`
@@ -203,7 +205,7 @@ test('opt-in: nothing held is sent after hang-up', async () => {
   assert(w.cm.sent.join('|') === 'call the supplier', JSON.stringify(w.cm.sent));
 });
 
-test('control, flag off: today\'s behaviour is unchanged (speech while thinking is dropped)', async () => {
+test('switched off: speech while thinking is dropped', async () => {
   const w = world({ hold: false });
   await w.startCall();
   w.rec().say('use the first design'); w.advance(1600);
