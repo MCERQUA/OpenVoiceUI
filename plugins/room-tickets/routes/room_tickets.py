@@ -63,7 +63,7 @@ def _answer(body, status=200):
     return res
 
 
-@room_tickets_bp.route("/ticket", methods=["POST"])
+@room_tickets_bp.route("/api/rooms/ticket", methods=["POST"])   # the whole address: the app does not read "prefix" in plugin.json
 def ticket():
     try:
         conf = _settings()

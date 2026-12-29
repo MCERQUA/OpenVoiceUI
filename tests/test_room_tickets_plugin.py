@@ -23,7 +23,7 @@ def call(tmp_path, monkeypatch):
     spec.loader.exec_module(mod)
     monkeypatch.setattr(mod, "UPLOADS_DIR", tmp_path)
     app = Flask(__name__)
-    app.register_blueprint(mod.room_tickets_bp, url_prefix="/api/rooms")
+    app.register_blueprint(mod.room_tickets_bp)     # as services/plugins.py does it: without a prefix
     who = {}
 
     @app.before_request
