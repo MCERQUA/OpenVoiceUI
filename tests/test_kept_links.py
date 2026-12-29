@@ -377,3 +377,81 @@ def test_signed_links_behave_as_before(client, env):
         upload_links.sign("pic.jpg", upload_links.MAX_TTL_SECONDS + 1)
     # Signed link for one path still does not open another.
     assert client.get(f"/uploads/pic2.jpg?exp={s['exp']}&sig={s['sig']}").status_code == 401
+
+
+def test_album_name_with_punctuation_never_serves_the_other_folder(client, env, monkeypatch):
+    """The gate judges the name as asked, so only that very file may be served."""
+    import routes.albums as albums
+
+    _, _, up, _ = env
+    monkeypatch.setattr(albums, "UPLOADS_DIR", up)
+    monkeypatch.setattr(albums, "ALBUMS_DIR", up / "albums")
+    if albums.albums_bp.name not in client.application.blueprints:
+        client.application.register_blueprint(albums.albums_bp)
+    for name in ("my-trip", "mytrip"):
+        (up / "albums" / name).mkdir(parents=True)
+        (up / "albums" / name / "pic.jpg").write_bytes(b"\xff\xd8\xff\xe0" + name.encode())
+
+    r = _make(client, "albums/my-trip/pic.jpg")
+    assert r.status_code == 200
+    got = client.get(r.get_json()["url"].replace("https://example.test", ""))
+    assert b"mytrip" not in got.data
+    assert got.status_code == 404
+
+    ok = _make(client, "albums/mytrip/pic.jpg")
+    assert ok.status_code == 200
+    got = client.get(ok.get_json()["url"].replace("https://example.test", ""))
+    assert got.status_code == 200 and got.data.endswith(b"mytrip")
+
+
+def _wide_png(path, colour):
+    from PIL import Image
+
+    Image.new("RGB", (800, 400), colour).save(path, "PNG")
+
+
+def _colour_of(data):
+    import io
+
+    from PIL import Image
+
+    return Image.open(io.BytesIO(data)).convert("RGB").getpixel((5, 5))
+
+
+def test_kept_link_with_a_width_opens_the_linked_picture_not_an_old_preview(client, env):
+    sf, _, up, _ = env
+    logo = up / "logo.png"
+    _wide_png(logo, (255, 0, 0))
+    assert sf._preview_rel(logo, 320) is not None
+    new = up / "new.png"
+    _wide_png(new, (0, 0, 255))
+    old = time.time() - 86400
+    os.utime(new, (old, old))
+    os.replace(new, logo)
+
+    r = _make(client, "logo.png")
+    assert r.status_code == 200
+    url = r.get_json()["url"].replace("https://example.test", "")
+    got = client.get(url + "&w=320")
+    assert got.status_code == 200
+    red, _, blue = _colour_of(got.data)
+    assert blue > 200 and red < 50
+
+
+def test_preview_is_made_again_when_an_older_dated_picture_takes_the_place(env):
+    """mv, cp -p and rsync -t keep the old date, so the date of the change counts too."""
+    sf, _, up, _ = env
+    logo = up / "logo.png"
+    _wide_png(logo, (255, 0, 0))
+    rel = sf._preview_rel(logo, 320)
+    before = (up / rel).stat().st_mtime_ns
+    assert sf._preview_rel(logo, 320) == rel
+    assert (up / rel).stat().st_mtime_ns == before, "an unchanged picture keeps its preview"
+    new = up / "new.png"
+    _wide_png(new, (0, 0, 255))
+    old = time.time() - 86400
+    os.utime(new, (old, old))
+    os.replace(new, logo)
+    assert sf._preview_rel(logo, 320) == rel
+    red, _, blue = _colour_of((up / rel).read_bytes())
+    assert blue > 200 and red < 50

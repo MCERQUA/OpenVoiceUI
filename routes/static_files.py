@@ -1769,7 +1769,8 @@ def _preview_rel(upload_path, width):
         if src_st is None or not _stat.S_ISREG(src_st.st_mode):
             return None
         dst_st = lstat_beneath(UPLOADS_DIR, dest_rel)
-        if dst_st is not None and _stat.S_ISREG(dst_st.st_mode) and dst_st.st_mtime >= src_st.st_mtime:
+        # ctime too: mv, cp -p and rsync -t put another picture here with an old mtime
+        if dst_st is not None and _stat.S_ISREG(dst_st.st_mode) and dst_st.st_mtime >= max(src_st.st_mtime, src_st.st_ctime):
             return dest_rel
         from PIL import Image, ImageOps
         data = read_beneath(UPLOADS_DIR, src_rel, max_bytes=64 * 1024 * 1024)
@@ -1832,7 +1833,7 @@ def serve_upload(filename):
         return jsonify({"error": "File not found"}), 404
     resp = None
     _w = request.args.get('w', type=int)
-    if _w in _PREVIEW_WIDTHS and not request.args.get('download'):
+    if _w in _PREVIEW_WIDTHS and not request.args.get('download') and 'keep' not in request.args:
         _pv = _preview_rel(upload_path, _w)
         if _pv is not None:
             resp = send_file_beneath(UPLOADS_DIR, _pv, mimetype='image/webp')
