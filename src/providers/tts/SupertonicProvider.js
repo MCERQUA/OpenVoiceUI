@@ -50,6 +50,7 @@ export class SupertonicProvider extends BaseTTSProvider {
         const payload = {
             text: text.trim(),
             provider: 'supertonic',
+            purpose: options.purpose || 'reply',
             voice: this.currentVoice,
             speed: options.speed || 1.05,
             lang: options.lang || 'en'

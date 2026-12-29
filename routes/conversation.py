@@ -3286,6 +3286,8 @@ def _conversation_inner():
 
                         def _run():
                             try:
+                                if reply_mode.text_only():
+                                    return
                                 t0 = time.time()
                                 if _segments is not None:
                                     _vt_events = []
@@ -5555,10 +5557,10 @@ def tts_generate():
         options  : dict  — provider-specific options
     Returns: WAV audio file
     """
-    if reply_mode.text_only():
-        return jsonify({'error': 'Replies are set to text only.'}), 409
     try:
         data = request.get_json()
+        if isinstance(data, dict) and data.get('purpose') == 'reply' and reply_mode.text_only():
+            return jsonify({'error': 'Replies are set to text only.'}), 409
         if not data:
             return jsonify({'error': 'No JSON data provided'}), 400
 
@@ -5969,8 +5971,6 @@ def supertonic_tts_endpoint():
     Request JSON: text, lang, speed, voice_style
     Returns: WAV audio
     """
-    if reply_mode.text_only():
-        return jsonify({'error': 'Replies are set to text only.'}), 409
     try:
         data = request.get_json()
         if not data:
@@ -6050,8 +6050,6 @@ def tts_preview():
         provider  : str  — Provider used
         voice     : str  — Voice used
     """
-    if reply_mode.text_only():
-        return jsonify({'error': 'Replies are set to text only.'}), 409
     try:
         data = request.get_json(silent=True) or {}
 

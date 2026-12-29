@@ -2606,7 +2606,7 @@ connectAiradio();
                     const tts = await fetch(`${CONFIG.serverUrl}/api/tts/generate`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ text: sentence, provider, voice }),
+                        body: JSON.stringify({ text: sentence, provider, voice, purpose: 'reply' }),
                     });
                     if (!tts.ok) return;
                     const blob = await tts.blob();

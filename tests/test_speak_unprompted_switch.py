@@ -241,7 +241,9 @@ def test_text_only_never_starts_speech(app_client, account, monkeypatch, tts_cal
 
 
 def test_spoken_switch_both_ways_is_itself_silent(app_client, account, monkeypatch, tts_calls):
-    for message, enabled in [('turn off voice', True), ('be quiet, just write', True),
+    for message, enabled in [('turn off voice', True), ('turn the voice off', True),
+                             ('voice off', True), ('be quiet, just write', True),
+                             ('replies as text only', True),
                              ('voice back on', False)]:
         ev = _stream(app_client, monkeypatch, speaks=True, message=message, reply='Gateway reply')
         assert app_client.application.test_client().get('/api/tts/replies').get_json()['text_only'] is enabled
@@ -256,8 +258,7 @@ def test_text_only_plain_json_and_direct_audio(app_client, account, monkeypatch,
     monkeypatch.setattr(conv, 'gateway_manager', _Gateway(GREETING))
     r = app_client.post('/api/conversation', json={'message': 'hello there'}).get_json()
     assert GREETING in r['response'] and not r.get('audio')
-    for url in ('/api/tts/generate', '/api/tts/preview', '/api/supertonic-tts'):
-        assert app_client.post(url, json={'text': 'test'}).status_code == 409
+    assert app_client.post('/api/tts/generate', json={'text': 'test', 'purpose': 'reply'}).status_code == 409
     assert not tts_calls
 
 
@@ -282,12 +283,55 @@ def test_text_only_interject_and_markup(app_client, account, monkeypatch, tts_ca
     assert result.get_json()['text_only'] is True
     def forbidden(*args, **kwargs):
         raise AssertionError('speech provider reached')
-    from services import tts, voice_markup
-    monkeypatch.setattr(tts, 'get_provider', forbidden)
-    assert tts.generate_tts_b64('example') is None
-    assert list(tts.stream_tts_chunks('example', tts_provider='qwen3-mlx')) == []
-    assert voice_markup.render_segments([(None, 'hello')], default_provider='groq',
-                                        default_voice='autumn', default_generate=forbidden) is None
+    monkeypatch.setattr(conv, 'get_provider', forbidden)
     ev = _stream(app_client, monkeypatch, speaks=True, message='Please read this',
                  reply='[voice:autumn]Hello there.[/voice]', pcm_stream=True)
     assert 'no_audio' in _types(ev) and not tts_calls
+
+
+@pytest.mark.parametrize('message', ['Just write.', 'text only', 'Please just write', 'What does voice off mean?'])
+def test_normal_answers_reach_gateway(app_client, account, monkeypatch, tts_calls, message):
+    ev = _stream(app_client, monkeypatch, speaks=True, message=message, reply=GREETING)
+    assert any(e.get('response') == GREETING for e in ev)
+    assert not app_client.get('/api/tts/replies').json['text_only']
+
+
+def test_text_only_allows_audio_files(app_client, account, monkeypatch, tmp_path):
+    from flask import Flask
+    from routes import voice_tool
+    from services import voice_markup, tts
+    import tts_providers
+    calls = []
+    wav = voice_markup._make_wav(b'\x10\x00' * 2400, rate=24000)
+
+    class Provider:
+        def get_info(self):
+            return {'provider_id': 'supertonic', 'audio_format': 'wav'}
+
+        def generate_speech(self, **kwargs):
+            calls.append(kwargs['text'])
+            return wav
+
+        def is_available(self):
+            return True
+
+    for module in (conv, tts, tts_providers):
+        monkeypatch.setattr(module, 'get_provider', lambda *a, **kw: Provider())
+    monkeypatch.setattr(voice_tool, 'UPLOADS_DIR', tmp_path)
+    monkeypatch.setattr(voice_tool, '_profile_voice', lambda: {'provider': 'supertonic', 'voice': 'M1'})
+    monkeypatch.setattr(voice_tool, '_encode_mp3', lambda audio: audio)
+    monkeypatch.setattr(voice_tool, '_story_links', lambda filename: {})
+    app = Flask(__name__)
+    app.register_blueprint(voice_tool.voice_tool_bp)
+    assert app_client.put('/api/tts/replies', json={'text_only': True}).status_code == 200
+    clip = {'provider': 'supertonic', 'text': 'Clip.'}
+    assert app_client.post('/api/tts/generate', json=dict(clip, purpose='reply')).status_code == 409
+    assert calls == []
+    assert app_client.post('/api/tts/generate', json=clip).data == wav
+    story = app.test_client().post('/api/tts/story', json={'segments': [{'text': 'Story.'}]})
+    assert story.status_code == 200 and story.json['duration_ms'] > 0
+    assert (tmp_path / voice_tool.STORIES_DIR_NAME / story.json['filename']).read_bytes().startswith(b'RIFF')
+    import base64
+    preview = app_client.post('/api/tts/preview', json=dict(clip, text='Preview.'))
+    assert base64.b64decode(preview.json['audio_b64']) == wav
+    assert calls == ['Clip.', 'Story.', 'Preview.']

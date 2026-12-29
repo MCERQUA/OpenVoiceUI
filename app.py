@@ -327,6 +327,7 @@ def create_app(config_override: dict = None):
             '/api/music/transition',  # which song comes next; reading it also uses it up
             '/api/suno/completed',    # titles of finished songs waiting for their notice
             '/api/suno/failed',       # titles and reasons of songs that did not work out
+            '/api/tts/replies',       # account reply preference
             '/api/tts/stories',       # saved recordings and their links
             '/api/tts/voice/state',   # who asked for which voice, and when
             '/api/tts/voice/timing',  # when the assistant spoke, and how much

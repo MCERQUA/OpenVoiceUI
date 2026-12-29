@@ -38,7 +38,7 @@ def requested_mode(message: str):
     words = ' '.join(re.sub(r'[,!?.]', ' ', message.casefold()).split())
     words = words.removeprefix('please ').removesuffix(' please')
     if re.fullmatch(r'(?:turn (?:the )?voice off|turn off (?:the )?voice|voice off|'
-                    r'be quiet just write|just write|(?:replies as )?text only|'
+                    r'be quiet just write|replies as text only|'
                     r'(?:turn on|enable) text only(?: replies)?)', words):
         return True
     if re.fullmatch(r'(?:turn (?:the )?voice (?:back )?on|turn (?:back )?on (?:the )?voice|'

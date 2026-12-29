@@ -133,7 +133,7 @@ window.SettingsPanel = {
                 </div>
             </div>
             ${this.renderReplyMode()}
-            <div class="settings-section" id="voice-preview-section" hidden>
+            <div class="settings-section" id="voice-preview-section">
                 <h3 onclick="SettingsPanel.toggleSection(this)">
                     <span class="section-arrow">&#9660;</span> Voice Preview
                 </h3>
@@ -264,7 +264,7 @@ window.SettingsPanel = {
                     <input id="reply-text-only" type="checkbox" role="switch"
                            aria-describedby="reply-mode-help" disabled>
                 </label>
-                <p id="reply-mode-help">You can still speak into the microphone. Replies appear as text without sound.</p>
+                <p id="reply-mode-help">You can still speak into the microphone. Replies appear silently. Voice samples still play when you select them.</p>
                 <div id="reply-mode-status" role="status">Loading…</div>
             </div>
         `;
@@ -273,7 +273,6 @@ window.SettingsPanel = {
     async attachReplyMode() {
         const toggle = document.getElementById('reply-text-only');
         const status = document.getElementById('reply-mode-status');
-        const preview = document.getElementById('voice-preview-section');
         let confirmed = false;
         const sync = async (save) => {
             toggle.disabled = true;
@@ -288,7 +287,6 @@ window.SettingsPanel = {
                 const data = await response.json();
                 if (typeof data.text_only !== 'boolean') throw new Error('Invalid preference');
                 confirmed = data.text_only;
-                preview.hidden = confirmed;
                 status.textContent = '';
                 toggle.disabled = false;
             } catch {
@@ -328,7 +326,7 @@ window.SettingsPanel = {
                     </div>
                 </div>
             </div>
-            <div class="settings-section open" id="voice-preview-section" hidden>
+            <div class="settings-section open" id="voice-preview-section">
                 <h3>Voice Preview</h3>
                 <div class="section-content">
                     <p class="tts-preview-hint">Click a voice to hear a sample.</p>

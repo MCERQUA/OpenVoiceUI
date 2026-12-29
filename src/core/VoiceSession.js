@@ -399,7 +399,7 @@ export class VoiceSession {
                 const response = await fetch(`${this.serverUrl}/api/tts/generate`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ text: greeting, provider, voice })
+                    body: JSON.stringify({ text: greeting, provider, voice, purpose: 'reply' })
                 });
 
                 if (!response.ok) {

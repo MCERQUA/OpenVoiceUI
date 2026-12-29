@@ -7,7 +7,7 @@ const vm = require('node:vm');
 const panelFile = path.resolve(__dirname, '../../src/ui/settings/SettingsPanel.js');
 const toggle = { addEventListener(type, fn) { this[type] = fn; } };
 const status = {};
-const preview = {};
+const preview = { hidden: false };
 const controls = { 'reply-text-only': toggle, 'reply-mode-status': status, 'voice-preview-section': preview };
 let saved = false;
 let fail = false;
@@ -29,6 +29,8 @@ const panel = context.window.SettingsPanel;
     for (const html of [panel.renderVoicePanel(), panel.renderFullPanel()]) {
         assert.ok(html.includes('Replies as text only'));
         assert.ok(html.includes('id="reply-text-only"'));
+        assert.ok(html.includes('id="voice-preview-root"'));
+        assert.doesNotMatch(html, /id="voice-preview-section"[^>]*hidden/);
     }
     await panel.attachReplyMode();
     assert.equal(toggle.checked, false);
@@ -38,7 +40,7 @@ const panel = context.window.SettingsPanel;
         ['GET', '/api/tts/replies', undefined],
         ['PUT', '/api/tts/replies', '{"text_only":true}'],
     ]);
-    assert.equal(preview.hidden, true);
+    assert.equal(preview.hidden, false, 'Turning off spoken replies must leave manual samples available');
     saved = false; // Agent changed the account setting while the panel was closed.
     await panel.attachReplyMode();
     assert.equal(toggle.checked, false);
