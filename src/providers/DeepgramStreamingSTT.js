@@ -73,7 +73,9 @@ class DeepgramStreamingSTT {
         this._sentMs = 0;              // audio sent on this socket: Deepgram's clock (`start` in its results)
         this._dropBefore = 0;          // results for audio from before this are not wanted (seconds on that clock)
         this._interimStart = null;     // where the piece of audio of _interimText begins
-        this._provisional = null;      // interim words that were taken as they were: { text, start, before, at, sent }
+        this._interimUntil = 0;        // and where its last word ends
+        this._replaced = null;         // the one of these that was replaced last
+        this._provisional = null;      // interim words that were taken as they were: { text, start, until, before, at, sent, shown }
 
         // Deepgram model config
         this._model = config.model || 'nova-2';
@@ -204,6 +206,9 @@ class DeepgramStreamingSTT {
         this._forgetWords();
         this._clearQuiet();
         this._tailUntil = 0;
+        this._unsentAudio = [];
+        this._mutedAudio = [];
+        this._provisional = null;
         this._dropBefore = this._sentMs / 1000;   // and what Deepgram still owes of it
         this._sendFinalize();
         if (this._fallback) this._fallback.dropWords?.();
@@ -268,7 +273,8 @@ class DeepgramStreamingSTT {
                 }
             }
             this._mutedAudio = [];
-            this._keepInterim();
+            this._keepInterim({ tail: true });
+            this.firstHeardAt = 0;         // what comes now is heard anew
         }
         // Said before the reply: goes out with what follows, or alone after the usual quiet.
         if (this.accumulatedText.trim() && !this._accumulationTimer && !this._pttHolding) this._waitForQuiet(this._quietMs());
@@ -844,6 +850,8 @@ class DeepgramStreamingSTT {
 
             let transcript = (channel.alternatives[0].transcript || '').trim();
             const isFinal = data.is_final;
+            const words = channel.alternatives[0].words;
+            const taken = this._provisional;
             const start = typeof data.start === 'number' ? data.start : null;
 
             // Held, or released and waiting for the last finals after CloseStream
@@ -855,7 +863,7 @@ class DeepgramStreamingSTT {
             const tail = this._muteActive && !ptt;
             if (tail ? !isFinal || Date.now() > this._tailUntil : this.isProcessing && !ptt) return;
 
-            if (transcript && !fromFlush) transcript = this._withoutProvisional(transcript, start, isFinal);
+            if (transcript && !fromFlush) transcript = this._withoutProvisional(transcript, start, isFinal, words);
             if (isFinal && !fromFlush) {
                 if (transcript) this._interimText = '';
                 else this._keepInterim();   // an empty final: the words that were heard stay
@@ -868,7 +876,9 @@ class DeepgramStreamingSTT {
 
             if (isFinal) {
                 console.log('Deepgram Streaming final:', transcript);
-                if (this.onListenFinal) this.onListenFinal(transcript, { tail });
+                const fresh = taken?.shown && !taken.sent && !this._provisional && this._replaced === taken
+                    ? this._after(taken, transcript, words) : transcript;
+                if (fresh && this.onListenFinal) this.onListenFinal(fresh, { tail });
 
                 if (fromFlush) {
                     this._flushText = this._flushText
@@ -887,9 +897,10 @@ class DeepgramStreamingSTT {
                 else this._waitForQuiet(this._quietMs() - (data.speech_final ? 500 : 0));
             } else {
                 // Interim result: the user is speaking, the quiet starts over.
-                if (!this.accumulatedText && !this._interimText) this.firstHeardAt = Date.now();
+                if (!this.firstHeardAt || (!this.accumulatedText && !this._interimText)) this.firstHeardAt = Date.now();
                 this._interimText = transcript;
                 this._interimStart = start;
+                this._interimUntil = words?.length ? words[words.length - 1].end : 0;
                 this._lastWordsAt = Date.now();
                 this._finalizing = false;
                 if (!ptt) this._waitForQuiet(this._quietMs());
@@ -935,31 +946,46 @@ class DeepgramStreamingSTT {
     }
 
     _addWords(text) {
-        if (!this.accumulatedText && !this._interimText && !this.firstHeardAt) this.firstHeardAt = Date.now();
+        if (!this.firstHeardAt) this.firstHeardAt = Date.now();
         this.accumulatedText = this.accumulatedText ? this.accumulatedText + ' ' + text : text;
     }
 
     /** The final version never came: the interim words are better than none. */
-    _keepInterim() {
+    _keepInterim({ tail = false } = {}) {
         const text = this._interimText;
         this._interimText = '';
         if (!text) return;
-        this._provisional = { text, start: this._interimStart, before: this.accumulatedText, at: Date.now(), sent: false };
+        this._provisional = { text, start: this._interimStart, until: this._interimUntil,
+            before: this.accumulatedText, at: Date.now(), sent: false, shown: tail };
+        if (tail && this.onListenFinal) this.onListenFinal(text, { tail });   // from before the reply
         this._addWords(text);
     }
 
-    /** A result for audio whose interim words were taken already: it replaces them, or brings only what is new. */
-    _withoutProvisional(transcript, start, isFinal) {
+    /**
+     * A result for audio whose interim words were taken already. Not sent yet: it replaces them. Sent: only what was
+     * said after them is new.
+     */
+    _withoutProvisional(transcript, start, isFinal, words) {
         const p = this._provisional;
         if (!p) return transcript;
         const same = start !== null && p.start !== null ? start <= p.start + 0.01 : Date.now() - p.at < 3000;
         if (!same || isFinal || !p.sent) this._provisional = null;
         if (!same) return transcript;
-        if (!p.sent) {
-            this.accumulatedText = p.before;
-            return transcript;
+        if (p.sent) return this._after(p, transcript, words);
+        this.accumulatedText = p.before;
+        this._replaced = p;
+        return transcript;
+    }
+
+    /** What of a transcript was said after the words of p: by Deepgram's clock, else by the words themselves. */
+    _after(p, transcript, words) {
+        if (p.until && words?.length) {
+            return words.filter((w) => (w.start + w.end) / 2 > p.until).map((w) => w.punctuated_word || w.word).join(' ');
         }
-        return transcript.split(/\s+/).slice(p.text.split(/\s+/).length).join(' ');
+        const plain = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '').split(/\s+/).filter(Boolean);
+        const old = plain(p.text), now = plain(transcript);
+        if (old.every((w, i) => w === now[i])) return transcript.split(/\s+/).slice(p.text.split(/\s+/).length).join(' ');
+        return now.length > old.length ? transcript : '';   // cannot tell: rather twice than lost
     }
 
     _flushAccumulated() {
@@ -969,7 +995,11 @@ class DeepgramStreamingSTT {
         // Taken out first: onResult may already start the next sentence.
         const text = this.accumulatedText.trim();
         this.accumulatedText = '';
-        if (this._provisional) this._provisional.sent = true;
+        const p = this._provisional;
+        if (p && !p.sent) {
+            if (!p.shown && this.onListenFinal) this.onListenFinal(p.text);
+            p.sent = p.shown = true;
+        }
         if (!text) return;
 
         // Filter garbage

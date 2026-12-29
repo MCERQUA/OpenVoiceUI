@@ -4685,12 +4685,16 @@ connectAiradio();
             }
 
             // The voice of a written reply did not come, and its stream does not end: the words go all the same.
-            _heldAtMost(ms) {
+            // Counted from the first of them: more words do not make it wait longer.
+            _heldAtMost(ms, again = false) {
                 const run = this._fetchAbortController;
+                if (!again && this._heldRun === run) return;
+                this._heldRun = run;
                 clearTimeout(this._heldTimer);
                 this._heldTimer = setTimeout(() => {
                     if (!this._voiceActive || !this._heldSpeech.length || this._fetchAbortController !== run) return;
-                    if (this._ttsPlaying || this.isPlaying) return this._heldAtMost(2000);
+                    if (this._ttsPlaying || this.isPlaying) return this._heldAtMost(2000, true);
+                    this._heldRun = null;
                     this.sendMessage(this._heldSpeech.splice(0).join(' '), { skipDisplay: true, spoken: true });
                 }, ms);
             }
@@ -4891,6 +4895,12 @@ connectAiradio();
                     if ((this._ttsPlaying && !tail) || !text || !text.trim()) return;
                     if (this.stt._micMuted) return;  // PTT mode — ignore leaked transcripts
                     const heard = this._heard;
+                    if (tail) {
+                        if (!heard.kept && this._isOwnVoice(text)) return;
+                        heard.kept = `${heard.kept || ''} ${text.trim()}`.trim();
+                        this._showHeard(text.trim());
+                        return;
+                    }
                     heard.text = `${heard.text} ${text.trim()}`.trim();
                     if (!heard.shown && this._isOwnVoice(heard.text)) return;
                     this._showHeard(heard.shown ? text.trim() : heard.text);
@@ -4898,8 +4908,16 @@ connectAiradio();
                 };
 
                 this.stt.onResult = (transcript) => {
-                    const shown = this._heard.shown;
+                    const { kept, shown: since } = this._heard;
+                    const shown = since || !!kept;
                     this._heard = { text: '', shown: false };
+                    if (kept && !since) {
+                        // Words from before the reply, and behind them perhaps the reply's own last words.
+                        const all = transcript.trim().split(/\s+/), n = kept.split(/\s+/).length;
+                        const rest = all.slice(n).join(' ');
+                        if (rest && this._isOwnVoice(rest)) transcript = all.slice(0, n).join(' ');
+                        else if (rest) this._showHeard(rest);
+                    }
                     // Ignore any results that arrive while TTS is playing (leftover audio)
                     if (this._ttsPlaying) {
                         if (this._holding() && !this._isOwnVoice(transcript)) this._queueAfterRun(transcript.trim(), { spoken: true, skipDisplay: shown });
@@ -7539,7 +7557,9 @@ connectAiradio();
                         this.clawdbotMode._voiceLeft = () => Infinity;     // until the piece begins
                         this.clawdbotMode._voiceBy = Date.now() + 20000;
                         // Words said before this reply are kept by the STT and sent after it: they stay on screen.
+                        const heard = this.clawdbotMode._heard;
                         if (!this.clawdbotMode._ear()?.accumulatedText) this.clawdbotMode._heard = { text: '', shown: false };
+                        else if (heard.shown) this.clawdbotMode._heard = { text: '', shown: false, kept: `${heard.kept || ''} ${heard.text}`.trim() };
                         clearTimeout(this.clawdbotMode._openTimer);   // it speaks again before the mic was open
                         // Reset guard timer — TTS is now actually playing, give it a fresh 20s window
                         this.clawdbotMode._guardMic(20000);

@@ -63,7 +63,7 @@ async function deepgram() {
     close() { this.readyState = 3; }
     open() { this.readyState = 1; this.onopen({}); }
     say(transcript, o = {}) {
-      this.onmessage({ data: JSON.stringify({ type: 'Results', is_final: !o.interim, speech_final: !!o.end, start: o.start, channel: { alternatives: [{ transcript }] } }) });
+      this.onmessage({ data: JSON.stringify({ type: 'Results', is_final: !o.interim, speech_final: !!o.end, start: o.start, channel: { alternatives: [{ transcript, words: o.words }] } }) });
     }
     event(type) { this.onmessage({ data: JSON.stringify({ type }) }); }
   }
@@ -281,6 +281,33 @@ check('Deepgram: the block in which the voice ends is cut there; listen mode wor
   assert.deepStrictEqual(r.sent, ['what is on the list']);
 });
 
+check('Deepgram: a late final that is worded otherwise brings only what was said after the words that were sent', async () => {
+  const at = (...w) => w.map(([word, start, end]) => ({ word, start, end }));
+  for (const [first, until, then, words, rest] of [
+    ['one hundred', 1.8, '100 dollars', at(['100', 1, 1.8], ['dollars', 1.9, 2.4]), 'dollars'],
+    ['call back', 1.8, 'please call back today', at(['please', 0.6, 0.9], ['call', 1, 1.3], ['back', 1.4, 1.8], ['today', 1.9, 2.3]), 'today'],
+    ['send it', 0, 'send it now', undefined, 'now'],
+  ]) {
+    const r = await deepgram();
+    r.ws.say(first, { interim: true, start: 0.5, words: until ? at([first, 1, until]) : undefined });
+    await r.c.advance(4300);
+    r.stt.resetProcessing();
+    r.ws.say(then, { start: 0.5, words });
+    await r.c.advance(4000);
+    assert.deepStrictEqual(r.sent, [first, rest]);
+  }
+});
+
+check('Deepgram: what was recorded in listen mode while the connection was away is not sent later', async () => {
+  const r = await deepgram();
+  r.ws.readyState = 0;                              // connecting again
+  r.hear(0.5);
+  r.stt.dropWords();
+  r.ws.audio.length = 0;
+  r.ws.open();
+  assert.deepStrictEqual(r.ws.audio, []);
+});
+
 check('WebSpeech: words are kept when the recogniser ends by itself, and none are sent after hang-up', async () => {
   const w = webspeech();
   const says = await w.start();
@@ -380,6 +407,31 @@ check('app: an interjection the server refuses goes after the reply; one that fa
     await r.app.advance(20000);
     assert.deepStrictEqual([r.app.sent().slice(1), marked], status === 409 ? [['in Toronto I mean'], []] : [[], ['in Toronto I mean']]);
   }
+});
+
+check('app: the end of its own voice is not hung on to words from before the reply', async () => {
+  for (const lag of [200, 350, 500]) {
+    const r = room();
+    r.app.answers = [r.answer(['Good morning. Shall I send it?', 1], { think: 2500 }), r.answer(['Okay.', 1])];
+    r.afterVoice(lag, () => r.burst('shall I send it'));
+    await r.call(400);
+    r.says('hello there');
+    await r.app.advance(8500);
+    assert.deepStrictEqual(r.app.sent(), ['hello there']);
+  }
+});
+
+check('app: words that wait for a voice that does not come go out 20 seconds after the first of them', async () => {
+  const r = room();
+  r.app.answers = [r.answer(['Good morning.', 1]), [250, { type: 'delta', text: 'First.' }, { type: 'text_done', response: 'First.' }, 90000, 'end'], r.answer(['Okay.', 1])];
+  await r.call(6000);
+  r.says('what is the weather');
+  await r.app.advance(6000);
+  r.says('in Toronto');
+  await r.app.advance(10000);
+  r.says('and Montreal');
+  await r.app.advance(15000);
+  assert.deepStrictEqual(r.app.sent(), ['what is the weather', 'in Toronto and Montreal']);
 });
 
 (async () => {
