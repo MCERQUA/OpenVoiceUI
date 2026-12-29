@@ -108,6 +108,14 @@ def create_app(config_override: dict = None):
         from routes.canvas import canvas_asset_rate_exempt
         return canvas_asset_rate_exempt()
 
+    # The same for /uploads/ files: a 3D room asks for more than two hundred of them in one opening.
+    @limiter.request_filter
+    def _upload_asset_rate_exempt():
+        if not request.path.startswith('/uploads/'):
+            return False
+        from routes.static_files import upload_asset_rate_exempt
+        return upload_asset_rate_exempt()
+
     # ── Staff origin (routes/biz.py, gate-4 R1) ─────────────────────────────────
     # BIZ_STAFF_ORIGIN names a SEPARATE origin for the business backend's platform staff pages. On that Host
     # this gate runs FIRST: it serves only the staff pages, their JSON API and /jb/v1/jb.js, authenticated only

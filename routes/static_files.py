@@ -692,6 +692,29 @@ def _upload_asset_cookie_state() -> str:
         return 'invalid'
 
 
+def upload_asset_rate_exempt() -> bool:
+    """True when this /uploads/ download comes from a signed-in viewer, so the default limit does not apply.
+
+    All /uploads/ files share one limit per address, and a 3D room that loads its pictures and models from
+    there used it up for its own owner. Signed in means the upload grant cookie of a page that was just
+    verified, or a verified Clerk session. Everybody else keeps the limit, as does a resized preview (?w=),
+    which the server has to compute. The view still runs its own access check. Limited on any error.
+    """
+    try:
+        if request.method not in ('GET', 'HEAD') or not request.path.startswith('/uploads/'):
+            return False
+        if 'w' in request.args:
+            return False
+        if _upload_asset_cookie_state() == 'ok':
+            return True
+        from services.auth import get_token_from_request, verify_clerk_token
+        token = get_token_from_request()
+        return bool(token and verify_clerk_token(token))
+    except Exception as exc:                            # noqa: BLE001 -- fail closed: keep the limit
+        logger.warning('[uploads-auth] rate-limit exemption check failed: %s', exc)
+        return False
+
+
 def set_upload_asset_cookie(resp):
     """Put a fresh owner-media grant on `resp`. Callers must have verified a Clerk viewer first."""
     resp.set_cookie(UPLOAD_ASSET_COOKIE, mint_upload_asset_grant(), max_age=upload_asset_grant_ttl_s(),
