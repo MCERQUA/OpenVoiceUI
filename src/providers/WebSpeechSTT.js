@@ -88,6 +88,7 @@ class WebSpeechSTT {
         this.recognition.onresult = (event) => {
             if (this.isProcessing) return;
             if (this._micMuted) return;  // PTT mode — mic should be silent
+            if (!this.isListening && !this._pttHolding && !this._pttFlushing) return;   // written down after hang-up
 
             // ANY result (interim or final) means the user is still speaking.
             // Reset the silence timer on every event so we never cut off mid-speech.
@@ -152,6 +153,10 @@ class WebSpeechSTT {
             this._running = false;
             if (this._pttHolding) this._keepRest();
             this._pttHandOver();   // let go before: now everything he said is there
+            if (this.isListening && !this.isProcessing && !this._pttHolding && this._interim.trim()) {
+                this._keepRest();   // it ended by itself in the middle of his words
+                this._waitForQuiet();
+            }
             // Listen on: always in a hands-free call, else while the button is held (a phone's recogniser stops
             // after every pause). A hold that is not allowed is not tried again: the browser could ask him each time.
             const wanted = () => (this._pttHolding && !this._refused)

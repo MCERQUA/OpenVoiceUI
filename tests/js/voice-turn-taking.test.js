@@ -63,7 +63,7 @@ async function deepgram() {
     close() { this.readyState = 3; }
     open() { this.readyState = 1; this.onopen({}); }
     say(transcript, o = {}) {
-      this.onmessage({ data: JSON.stringify({ type: 'Results', is_final: !o.interim, speech_final: !!o.end, channel: { alternatives: [{ transcript }] } }) });
+      this.onmessage({ data: JSON.stringify({ type: 'Results', is_final: !o.interim, speech_final: !!o.end, start: o.start, channel: { alternatives: [{ transcript }] } }) });
     }
     event(type) { this.onmessage({ data: JSON.stringify({ type }) }); }
   }
@@ -101,7 +101,7 @@ function webspeech() {
   const stt = new box.C();
   const sent = [];
   stt.onResult = (t) => sent.push(t);
-  return { c, stt, sent, start: async () => { await stt.start(); return (words, final) => {
+  return { c, stt, sent, engines, start: async () => { await stt.start(); return (words, final) => {
     const r = [{ transcript: words }]; r.isFinal = final;
     engines[0].onresult({ resultIndex: 0, results: [r] });
   }; } };
@@ -219,6 +219,83 @@ check('Deepgram: nothing is sent after hang-up, and listen mode words can be dro
   assert.deepStrictEqual(r.sent, []);
 });
 
+check('Deepgram: a final that comes after its interim words were taken brings no word twice', async () => {
+  const r = await deepgram();
+  r.ws.say('check the gate', { interim: true, start: 1 });
+  r.stt.mute();
+  await r.c.advance(900);
+  r.stt.resume();
+  await r.c.advance(100);
+  r.ws.say('check the gate', { start: 1 });
+  await r.c.advance(4000);
+  assert.deepStrictEqual(r.sent, ['check the gate']);
+  r.stt.resetProcessing();
+  r.ws.say('call the roofer', { interim: true, start: 9 });
+  await r.c.advance(4300);                          // sent as it was heard
+  assert.strictEqual(r.sent[1], 'call the roofer');
+  r.stt.resetProcessing();
+  r.ws.say('call the roofer', { start: 9 });
+  await r.c.advance(4000);
+  assert.strictEqual(r.sent.length, 2);
+  r.ws.say('and the painter', { start: 14 });
+  await r.c.advance(4000);
+  assert.deepStrictEqual(r.sent.slice(2), ['and the painter']);
+});
+
+check('Deepgram: he goes on while the last words are being asked for; an empty final loses nothing', async () => {
+  const r = await deepgram();
+  r.ws.say('the first part', { interim: true, start: 1 });
+  await r.c.advance(3501);
+  r.ws.event('SpeechStarted');
+  await r.c.advance(200);
+  r.ws.say('the first part', { start: 1 });
+  assert.deepStrictEqual(r.sent, []);
+  r.ws.say('and the second', { start: 5, end: true });
+  await r.c.advance(3100);
+  assert.deepStrictEqual(r.sent, ['the first part and the second']);
+  r.stt.resetProcessing();
+  r.ws.say('please call bob', { interim: true, start: 12 });
+  await r.c.advance(3600);
+  r.ws.say('', { start: 12 });
+  await r.c.advance(4000);
+  assert.strictEqual(r.sent[1], 'please call bob');
+});
+
+check('Deepgram: the block in which the voice ends is cut there; listen mode words that come late are not sent', async () => {
+  const r = await deepgram();
+  r.stt.mute();
+  await r.c.advance(400); r.hear(0.5);              // from 144 to 400 ms
+  await r.c.advance(100);
+  const bytes = []; const send = r.ws.send.bind(r.ws);
+  r.ws.send = (d) => { if (typeof d !== 'string') bytes.push(d.byteLength); send(d); };
+  r.stt.resume({ since: r.c.now() - 260 });         // the voice was over at 240 ms
+  assert.deepStrictEqual(bytes, [160 * 32]);
+  for (let i = 0; i < 8; i++) r.hear(0.1);          // two seconds
+  r.ws.say('two by four', { interim: true, start: 0.5 });
+  r.stt.dropWords();
+  r.ws.say('two by four', { start: 0.5 });
+  await r.c.advance(5000);
+  assert.deepStrictEqual(r.sent, []);
+  r.ws.say('what is on the list', { start: 2.5, end: true });
+  await r.c.advance(3100);
+  assert.deepStrictEqual(r.sent, ['what is on the list']);
+});
+
+check('WebSpeech: words are kept when the recogniser ends by itself, and none are sent after hang-up', async () => {
+  const w = webspeech();
+  const says = await w.start();
+  says('please bring', true);
+  says('blue', false);
+  w.engines[0].onend();
+  await w.c.advance(3600);
+  assert.deepStrictEqual(w.sent, ['please bring blue']);
+  w.stt.resetProcessing();
+  w.stt.stop();
+  says('good bye', true);
+  await w.c.advance(5000);
+  assert.strictEqual(w.sent.length, 1);
+});
+
 check('WebSpeech: 3.5 seconds by default, and words from before the reply are kept', async () => {
   const w = webspeech();
   const says = await w.start();
@@ -269,6 +346,39 @@ check('app: words that end between the written reply and its voice wait: the voi
     await r.app.advance(12000);
     assert.deepStrictEqual(r.app.sent().slice(before), [ask, more]);
     assert.strictEqual(r.overs - voices, 2, 'both replies are spoken');
+  }
+});
+
+check('app: a spoken status before the answer does not let new words cancel the answer', async () => {
+  const r = room();
+  const v = (text, s) => r.answer([text, s])[3];
+  r.app.answers = [r.answer(['Good morning.', 1]), [250, { type: 'text_interim', text: 'One moment.' }, v('One moment.', 1), 36000,
+    { type: 'delta', text: 'It is done.' }, { type: 'text_done', response: 'It is done.' }, 5500, v('It is done.', 2), 30, 'end'], r.answer(['Okay.', 1])];
+  r.app.other = (url) => (/interject/.test(url) ? Promise.resolve({ ok: true, json: async () => ({ delivered: true, lane: 'steer' }) }) : undefined);
+  await r.call(6000);
+  const voices = r.overs;
+  r.says('is it done');
+  await r.app.advance(36500);
+  r.says('and the other one');
+  await r.app.advance(25000);
+  assert.ok(!r.app.posts.some((p) => /abort/.test(p.url)), 'the answer was cancelled');
+  assert.deepStrictEqual(r.app.sent(), ['is it done', 'and the other one']);
+  assert.strictEqual(r.overs - voices, 3, 'status, answer and the answer to the other one are spoken');
+});
+
+check('app: an interjection the server refuses goes after the reply; one that failed is marked, not repeated', async () => {
+  for (const status of [409, 502]) {
+    const r = room();
+    r.app.answers = [r.answer(['Good morning.', 1]), r.answer(['It is sunny.', 2], { think: 9000 }), r.answer(['Okay.', 0.5])];
+    r.app.other = (url) => (/interject/.test(url) ? Promise.resolve({ ok: false, status, json: async () => ({ error: 'failure' }) }) : undefined);
+    const marked = [];
+    r.w.TranscriptPanel.markNotSent = (text) => marked.push(text);
+    await r.call(6000);
+    r.says('what is the weather');
+    await r.app.advance(3500);
+    r.says('in Toronto I mean');
+    await r.app.advance(20000);
+    assert.deepStrictEqual([r.app.sent().slice(1), marked], status === 409 ? [['in Toronto I mean'], []] : [[], ['in Toronto I mean']]);
   }
 });
 

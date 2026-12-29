@@ -4684,6 +4684,17 @@ connectAiradio();
                 return window._activeProfileData?.conversation?.hold_speech_while_thinking !== false;
             }
 
+            // The voice of a written reply did not come, and its stream does not end: the words go all the same.
+            _heldAtMost(ms) {
+                const run = this._fetchAbortController;
+                clearTimeout(this._heldTimer);
+                this._heldTimer = setTimeout(() => {
+                    if (!this._voiceActive || !this._heldSpeech.length || this._fetchAbortController !== run) return;
+                    if (this._ttsPlaying || this.isPlaying) return this._heldAtMost(2000);
+                    this.sendMessage(this._heldSpeech.splice(0).join(' '), { skipDisplay: true, spoken: true });
+                }, ms);
+            }
+
             // Send what was held while the agent was thinking, once its reply is
             // completely over: stream closed AND nothing playing. Called from the
             // onListening path; if the reply is not over yet the speech stays held
@@ -4912,10 +4923,11 @@ connectAiradio();
                         // owner said during it. The words are already on screen
                         // (onListenFinal); nothing is sent mid-turn, so a running turn
                         // is never steered or aborted by it. The same for everybody when the
-                        // reply is written and its voice is about to begin: it is spoken first.
-                        const voiceComes = this._textDoneReceived && !this._voiceBegun && this._hearsWhileThinking();
+                        // reply is written: its voice may still be on the way, and it is spoken first.
+                        const voiceComes = this._textDoneReceived && this._hushed !== this._fetchAbortController && this._hearsWhileThinking();
                         if ((this._holdSpeechEnabled() || voiceComes) && this._fetchAbortController && !this._greetingInFlight) {
                             this._heldSpeech.push(transcript.trim());
+                            if (!this._holdSpeechEnabled()) this._heldAtMost(20000);
                             console.log(`🕒 Held while the agent is thinking: "${transcript.trim().substring(0, 60)}"`);
                             ActionConsole.addEntry('stt', 'Heard you — sending as soon as this reply finishes');
                             if (this.stt.resetProcessing) this.stt.resetProcessing();  // keep listening
@@ -5637,7 +5649,12 @@ connectAiradio();
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ message: text, source: 'clawdbot-sendMessage' }),
-                        }).then(r => r.json()).then(data => {
+                        }).then(async r => {
+                            if (r.ok !== false) return r.json();
+                            // Refused (4xx): it did not reach the turn. Any other failure: nobody can tell.
+                            if (r.status >= 400 && r.status < 500) return { delivered: false };
+                            throw new Error(`interject ${r.status}`);
+                        }).then(data => {
                             // Hung up (spoken words) or agent/session changed since: not sent, and shown so.
                             const gone = data && data.delivered === false && droppedSince();
                             if (gone) return TranscriptPanel.markNotSent(text, `not sent, ${gone}`);
@@ -5665,7 +5682,9 @@ connectAiradio();
                                 window.__canvasAction?.dispatchFrom(data.response);
                             }
                         }).catch(() => {
-                            ActionConsole.addEntry('system', `Interjecting: "${text.substring(0, 60)}"`);
+                            // Not sent once more by itself: it may have arrived.
+                            ActionConsole.addEntry('system', `May not have arrived: "${text.substring(0, 60)}"`);
+                            TranscriptPanel.markNotSent(text, 'may not have arrived, please say it again');
                         });
                         // Show the user's message in transcript
                         if (!opts.skipDisplay) {
@@ -5737,7 +5756,6 @@ connectAiradio();
                     // within this same turn (text_done sets _lastResponse below).
                     this._lastResponse = null;
                     this._textDoneReceived = false;  // new stream — reset the race-window guard
-                    this._voiceBegun = false;        // nothing of this reply was spoken yet
                     this._streamingResponseActive = true;  // stream open — TTS chunks may arrive with long gaps; see constructor note
                     const response = await fetch(`${this.config.serverUrl}/api/conversation?stream=1`, {
                         method: 'POST',
@@ -7129,7 +7147,6 @@ connectAiradio();
                     const now = this._audioCtx.currentTime;
                     const startAt = Math.max(now + 0.015, this._pcmNextTime || 0);
                     this._pcmNextTime = startAt + audioBuffer.duration;
-                    this._voiceBegun = true;
                     this._voiceOverAt = null;       // also after a pause: that goes on without onSpeaking()
                     this._voiceLasts((this._pcmNextTime - now) * 1000, () => this._audioCtx.currentTime * 1000);
                     this._pcmActiveCount = (this._pcmActiveCount || 0) + 1;
@@ -7518,7 +7535,6 @@ connectAiradio();
                             }
                         }
                         this.clawdbotMode._ttsPlaying = true;
-                        this.clawdbotMode._voiceBegun = true;
                         this.clawdbotMode._voiceOverAt = null;
                         this.clawdbotMode._voiceLeft = () => Infinity;     // until the piece begins
                         this.clawdbotMode._voiceBy = Date.now() + 20000;
