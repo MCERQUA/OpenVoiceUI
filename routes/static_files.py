@@ -19,6 +19,7 @@ import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 from flask import Blueprint, Response, jsonify, redirect, request, send_file
 
@@ -834,6 +835,105 @@ def sign_upload_url():
     return _mint_signed_upload_response()
 
 
+_KEPT_LINK_ERROR_STATUS = {
+    'invalid-path': 400,
+    'invalid-note': 400,
+    'invalid-id': 400,
+    'not-media': 400,
+    'private': 400,
+    'unsafe-path': 400,
+    'hash-failed': 400,
+    'changed-during-check': 400,
+    'missing': 404,
+    'unavailable': 503,
+    'list-damaged': 503,
+    'list-unreadable': 503,
+    'list-unwritable': 503,
+}
+
+
+def _kept_link_unauthorized():
+    return jsonify({'ok': False, 'error': 'Unauthorized', 'code': 'agent_key_required'}), 401
+
+
+def _kept_link_error(exc):
+    status = _KEPT_LINK_ERROR_STATUS.get(getattr(exc, 'status', ''), 400)
+    return jsonify({'ok': False, 'error': str(exc) or getattr(exc, 'status', 'error')}), status
+
+
+@static_files_bp.route('/api/uploads/keep-link', methods=['POST'])
+def make_upload_keep_link():
+    """Mint a non-expiring, withdrawable kept link for one media file. X-Agent-Key only."""
+    if _upload_agent_key_state() != 'ok':
+        return _kept_link_unauthorized()
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({'ok': False, 'error': 'JSON object body required'}), 400
+    raw_path = body.get('path')
+    if not isinstance(raw_path, str):
+        return jsonify({'ok': False, 'error': 'path must be a non-empty string'}), 400
+    note = body.get('note', '')
+    from services import kept_links
+    try:
+        made = kept_links.make_link(raw_path, note, uploads_dir=UPLOADS_DIR,
+                                    is_private=_upload_is_private)
+    except kept_links.KeptLinkError as exc:
+        return _kept_link_error(exc)
+    code = made['code']
+    rel = made['path']
+    url = (public_base_url().rstrip('/')
+           + '/uploads/' + quote(rel, safe='/') + '?' + kept_links.kept_query(code))
+    resp = jsonify({
+        'ok': True,
+        'id': made['id'],
+        'path': rel,
+        'note': note,
+        'created': made['created'],
+        'withdrawn': made['withdrawn'],
+        'code': code,
+        'url': url,
+    })
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
+
+
+@static_files_bp.route('/api/uploads/keep-link', methods=['GET'])
+@static_files_bp.route('/api/uploads/keep-links', methods=['GET'])
+def list_upload_keep_links():
+    """List kept links (id, path, created, withdrawn; never the code or hashes). X-Agent-Key only."""
+    if _upload_agent_key_state() != 'ok':
+        return _kept_link_unauthorized()
+    from services import kept_links
+    try:
+        links = kept_links.list_links()
+    except kept_links.KeptLinkError as exc:
+        return _kept_link_error(exc)
+    resp = jsonify({'ok': True, 'links': links})
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
+
+
+@static_files_bp.route('/api/uploads/keep-link/withdraw', methods=['POST'])
+def withdraw_upload_keep_link():
+    """Withdraw one kept link by id. X-Agent-Key only."""
+    if _upload_agent_key_state() != 'ok':
+        return _kept_link_unauthorized()
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({'ok': False, 'error': 'JSON object body required'}), 400
+    ident = body.get('id')
+    from services import kept_links
+    try:
+        out = kept_links.withdraw_link(ident)
+    except kept_links.KeptLinkError as exc:
+        return _kept_link_error(exc)
+    if out is None:
+        return jsonify({'ok': False, 'error': 'Not found'}), 404
+    resp = jsonify({'ok': True, **out})
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
+
+
 @static_files_bp.route('/api/uploads/share-link', methods=['POST'])
 def sign_upload_share_link():
     """Mint a time-limited signed /uploads/<rel> URL for an authenticated browser session (SEC-062).
@@ -1448,6 +1548,27 @@ def _upload_is_sms_only(filename, resolved_rel=None):
     return saw_sms
 
 
+def _upload_kept_link_state(filename):
+    """'ok' when a ?keep=<code> opens exactly `filename`, else absent/refusal state.
+    Unknown, changed, withdrawn, other-path, changed-file, symlink, private and
+    damaged-list cases all fail closed inside services.kept_links.verify. The code is
+    never returned in a state string or log line."""
+    try:
+        values = request.args.getlist('keep')
+    except Exception:  # noqa: BLE001 - doubt means refused
+        return 'malformed'
+    if not values:
+        return 'absent'
+    if len(values) != 1 or not values[0]:
+        return 'malformed'
+    try:
+        from services import kept_links
+        return kept_links.verify(values[0], filename, UPLOADS_DIR, is_private=_upload_is_private)
+    except Exception as exc:  # noqa: BLE001 - fail closed, never log the code
+        logger.warning('[uploads-auth] kept-link check failed (%s)', type(exc).__name__)
+        return 'error'
+
+
 def _upload_grants(filename, listing=False, private=False, owner_media=False):
     """Evaluate grants cheapest-first, stopping at the first that holds. Returns
     (granted_by or None, {grant: state}) — states are only complete when nothing granted.
@@ -1461,6 +1582,8 @@ def _upload_grants(filename, listing=False, private=False, owner_media=False):
     checks = [('agent_key', _upload_agent_key_state)]
     if not listing:
         checks.append(('signature', lambda: _upload_signature_state(filename)))
+        if 'keep' in request.args:
+            checks.append(('kept_link', lambda: _upload_kept_link_state(filename)))
     if not listing and (not private or owner_media):
         checks.append(('upload_cookie', _upload_asset_cookie_state))
         checks.append(('public_page', lambda: _upload_public_page_state(filename)))
@@ -1476,7 +1599,7 @@ def _upload_grants(filename, listing=False, private=False, owner_media=False):
 
 def _upload_deny_reason(states):
     """The most specific reason: the first PRESENTED credential that failed, else no credential."""
-    for name in ('signature', 'agent_key', 'session', 'upload_cookie'):
+    for name in ('signature', 'kept_link', 'agent_key', 'session', 'upload_cookie'):
         if states.get(name) not in (None, 'absent'):
             return f'{name}-{states[name]}'
     return 'no-credential'
@@ -1646,7 +1769,8 @@ def _preview_rel(upload_path, width):
         if src_st is None or not _stat.S_ISREG(src_st.st_mode):
             return None
         dst_st = lstat_beneath(UPLOADS_DIR, dest_rel)
-        if dst_st is not None and _stat.S_ISREG(dst_st.st_mode) and dst_st.st_mtime >= src_st.st_mtime:
+        # ctime too: mv, cp -p and rsync -t put another picture here with an old mtime
+        if dst_st is not None and _stat.S_ISREG(dst_st.st_mode) and dst_st.st_mtime >= max(src_st.st_mtime, src_st.st_ctime):
             return dest_rel
         from PIL import Image, ImageOps
         data = read_beneath(UPLOADS_DIR, src_rel, max_bytes=64 * 1024 * 1024)
@@ -1709,7 +1833,7 @@ def serve_upload(filename):
         return jsonify({"error": "File not found"}), 404
     resp = None
     _w = request.args.get('w', type=int)
-    if _w in _PREVIEW_WIDTHS and not request.args.get('download'):
+    if _w in _PREVIEW_WIDTHS and not request.args.get('download') and 'keep' not in request.args:
         _pv = _preview_rel(upload_path, _w)
         if _pv is not None:
             resp = send_file_beneath(UPLOADS_DIR, _pv, mimetype='image/webp')

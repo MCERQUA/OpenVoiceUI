@@ -269,6 +269,8 @@ def serve_album_photo(album_id: str, filename: str):
     safe_id = ''.join(c for c in album_id if c.isalnum())
     safe_file = Path(filename).name
     dest = ALBUMS_DIR / safe_id / safe_file
+    if safe_id != album_id or safe_file != filename:
+        return 'Not found', 404   # the gate judges the name as asked; serve only that file
     exists = dest.exists() and dest.is_file()
     # Always-private areas and document extensions are judged on the RESOLVED path too: a symlink
     # in an album that points into uploads/field-dock/ or a .pdf must not serve publicly.
