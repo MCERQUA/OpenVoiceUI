@@ -382,3 +382,16 @@ class TestDelegatedTurnEndToEnd:
         _run(app_client, monkeypatch, script)
         texts = [x.lower() for _, x in spoken]
         assert sum(1 for x in texts if 'rentals run about' in x) == 1
+
+
+def test_text_only_skips_waiting_lines_and_speech(app_client, tmp_path, monkeypatch, spoken):
+    from services import paths, reply_mode
+    monkeypatch.setattr(paths, 'DB_PATH', tmp_path / 'usage.db')
+    reply_mode.set_text_only(True)
+    script = _spawn_events()
+    script.extend((0.1, _sub_step('web_search')) for _ in range(8))
+    script.append((0, {'type': 'text_done', 'response': ANSWER, 'actions': []}))
+    _, events = _run(app_client, monkeypatch, script)
+    assert not spoken and not ASKED
+    assert any(e.get('response') == ANSWER for e in events)
+    assert any(e['type'] == 'no_audio' for e in events)

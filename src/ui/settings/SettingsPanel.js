@@ -93,6 +93,7 @@ window.SettingsPanel = {
                 break;
             case 'voice':
                 content.innerHTML = this.renderVoicePanel();
+                this.attachReplyMode();
                 this.attachTTSProviderControls();
                 this.mountVoicePreview();
                 this.attachSilenceSlider();
@@ -131,7 +132,8 @@ window.SettingsPanel = {
                     ${this.renderFaceContent()}
                 </div>
             </div>
-            <div class="settings-section">
+            ${this.renderReplyMode()}
+            <div class="settings-section" id="voice-preview-section">
                 <h3 onclick="SettingsPanel.toggleSection(this)">
                     <span class="section-arrow">&#9660;</span> Voice Preview
                 </h3>
@@ -254,12 +256,60 @@ window.SettingsPanel = {
         `;
     },
 
+    renderReplyMode() {
+        return `
+            <div class="settings-section reply-mode">
+                <label>
+                    Replies as text only
+                    <input id="reply-text-only" type="checkbox" role="switch"
+                           aria-describedby="reply-mode-help" disabled>
+                </label>
+                <p id="reply-mode-help">You can still speak into the microphone. Replies appear silently. Voice samples still play when you select them.</p>
+                <div id="reply-mode-status" role="status">Loading…</div>
+            </div>
+        `;
+    },
+
+    async attachReplyMode() {
+        const toggle = document.getElementById('reply-text-only');
+        const status = document.getElementById('reply-mode-status');
+        let confirmed = false;
+        const sync = async (save) => {
+            toggle.disabled = true;
+            if (save) status.textContent = 'Saving…';
+            try {
+                const response = await fetch('/api/tts/replies', save ? {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ text_only: toggle.checked }),
+                } : { cache: 'no-store' });
+                if (!response.ok) throw new Error('Request failed');
+                const data = await response.json();
+                if (typeof data.text_only !== 'boolean') throw new Error('Invalid preference');
+                confirmed = data.text_only;
+                status.textContent = '';
+                toggle.disabled = false;
+            } catch {
+                status.textContent = save
+                    ? 'Could not save. Reopen settings to check before speaking.'
+                    : 'Could not load this setting. Reopen settings to retry.';
+                toggle.disabled = !save;
+            }
+            toggle.checked = confirmed;
+        };
+        // Reopening while a save is in flight must read the committed value.
+        await this._replySave;
+        await sync(false);
+        toggle.addEventListener('change', () => (this._replySave = sync(true)));
+    },
+
     renderVoicePanel() {
         const currentMs = window._sttInstance?.silenceDelayMs
             ?? window._activeProfileData?.stt?.silence_timeout_ms
             ?? 1400;
         const currentSec = (currentMs / 1000).toFixed(1);
         return `
+            ${this.renderReplyMode()}
             <div class="settings-section open">
                 <h3>TTS Provider &amp; Voice</h3>
                 <div class="section-content">
@@ -276,7 +326,7 @@ window.SettingsPanel = {
                     </div>
                 </div>
             </div>
-            <div class="settings-section open">
+            <div class="settings-section open" id="voice-preview-section">
                 <h3>Voice Preview</h3>
                 <div class="section-content">
                     <p class="tts-preview-hint">Click a voice to hear a sample.</p>
@@ -459,6 +509,7 @@ window.SettingsPanel = {
     },
 
     attachAllListeners() {
+        this.attachReplyMode();
         this.attachThemeListeners();
         this.attachFaceListeners();
         this.attachSilenceSlider();

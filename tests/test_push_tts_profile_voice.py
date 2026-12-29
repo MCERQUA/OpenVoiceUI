@@ -131,3 +131,24 @@ def test_no_profile_keeps_the_old_default(monkeypatch, tmp_path):
     _connect(ns)
     ns["push_proactive_message"]("hello")
     assert calls[0] == {"voice": "M1"}
+
+
+def test_text_only_push_and_ws_proxy_skip_synthesis(monkeypatch, tmp_path):
+    """Both handlers can run without a Flask context, including after a call ends."""
+    _install_profile(monkeypatch, "groq", "autumn")
+    from services import paths, reply_mode
+    monkeypatch.setattr(paths, "DB_PATH", tmp_path / "usage.db")
+    reply_mode.set_text_only(True)
+    calls = []
+    ns = _load(calls, tmp_path / "receipt.jsonl")
+    ws = _connect(ns)
+    text = "Here is the report [CANVAS:report]"
+    ns["push_proactive_message"](text)
+    frame = json.loads(ns["_push_clients"][ws].get_nowait())
+    assert frame["text"] == text
+    assert frame["audio"] is None
+    assert ns["_tts_bytes"]("Checking in.") is None
+    assert calls == []
+    reply_mode.set_text_only(False)
+    assert ns["_tts_bytes"]("Welcome back.") == b"AUDIO"
+    assert len(calls) == 1

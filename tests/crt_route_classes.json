@@ -299,6 +299,7 @@
  "conversation.conversation_interject": "fs-caller-path",
  "conversation.conversation_reset": "no-fs",
  "conversation.conversation_steer": "fs-caller-path",
+ "conversation.reply_preferences": "fs-caller-path",
  "conversation.session_reset": "fs-fixed",
  "conversation.stt_events": "no-fs",
  "conversation.supertonic_tts_endpoint": "no-fs",

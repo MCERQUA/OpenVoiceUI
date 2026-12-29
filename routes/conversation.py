@@ -62,6 +62,7 @@ logger = logging.getLogger(__name__)
 # Constants
 # ---------------------------------------------------------------------------
 
+from services import reply_mode
 from services.paths import DB_PATH, UPLOADS_DIR, VOICE_SESSION_FILE
 
 from services.events_file import EVENTS_PATH as _EVENTS_PATH  # server-private, not /tmp
@@ -1959,8 +1960,53 @@ def get_supertonic_for_voice(voice_style: str):
 conversation_bp = Blueprint('conversation', __name__)
 
 # ---------------------------------------------------------------------------
-# POST /api/conversation — main voice conversation endpoint
+# Account reply preference and voice conversation endpoints
 # ---------------------------------------------------------------------------
+
+
+@conversation_bp.route('/api/tts/replies', methods=['GET', 'PUT'])
+def reply_preferences():
+    """Settings and agents use the same server-side preference."""
+    if request.method == 'GET':
+        response = jsonify(text_only=reply_mode.text_only())
+    else:
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or type(body.get('text_only')) is not bool:
+            return jsonify(error='text_only must be a boolean'), 400
+        try:
+            response = jsonify(_change_reply_mode(body['text_only']))
+        except OSError:
+            logger.exception('Could not save reply preference')
+            return jsonify(error='Could not save reply preference'), 500
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+def _change_reply_mode(enabled):
+    reply_mode.set_text_only(enabled)
+    return {'text_only': enabled, 'response': (
+        'I’ll reply in text only.' if enabled else 'Voice replies are back on.')}
+
+
+def _mode_command(message, session_id='default', *, stream=False, interject=False):
+    enabled = reply_mode.requested_mode(message)
+    if enabled is None:
+        return None
+    try:
+        result = _change_reply_mode(enabled)
+    except OSError:
+        logger.exception('Could not save reply preference')
+        result = {'response': 'I couldn’t save the voice setting.'}
+    log_conversation('user', message, session_id=session_id)
+    log_conversation('assistant', result['response'], session_id=session_id)
+    if stream:
+        frames = [{'type': 'text_done', 'actions': [], 'timing': {}, **result},
+                  {'type': 'no_audio'}]
+        return Response(''.join(json.dumps(e) + '\n' for e in frames),
+                        mimetype='application/x-ndjson')
+    if interject:
+        result.update(ok=True, delivered=True, lane='fast_lane', action='reply_mode')
+    return jsonify(result)
 
 
 @conversation_bp.route('/api/conversation', methods=['POST'])
@@ -2072,7 +2118,8 @@ def _conversation_inner():
     # Agent/API per-utterance override (optional): {"provider": "...", "voice": "..."}
     # or "provider/voice" or voice/cast name — overrides UI selection for this turn.
     _tts_override = data.get('tts_override')
-    if _tts_override:
+    _quiet_turn = reply_mode.text_only()
+    if _tts_override and not _quiet_turn:
         try:
             _spec = None
             if isinstance(_tts_override, str):
@@ -2155,6 +2202,11 @@ def _conversation_inner():
         request.args.get('stream') == '1'
         or request.headers.get('X-Stream-Response') == '1'
     )
+
+    if not image_path and not data.get('unprompted') and not text_tool:
+        control = _mode_command(user_message, session_id, stream=wants_stream)
+        if control is not None:
+            return control
 
     # Update canvas context from UI state
     if ui_context.get('canvasDisplayed'):
@@ -2682,7 +2734,7 @@ def _conversation_inner():
     # auto-speak), as TEXT ONLY: no TTS is generated and the stream ends with
     # no_audio so the browser re-opens the mic exactly as for a silent reply.
     # Replies to what the user says are untouched. Default (unset/true) unchanged.
-    _quiet_turn = False
+    skip_tts = skip_tts or _quiet_turn
     if user_message == '__session_start__' or data.get('unprompted') is True:
         try:
             from routes.profiles import speaks_unprompted as _speaks_unprompted
@@ -3104,11 +3156,13 @@ def _conversation_inner():
                     nonlocal ai_response, event_queue, t_llm_start
 
                     # ── TTS helpers ───────────────────────────────────────
-                    try:
-                        _prov = get_provider(tts_provider)
-                        _audio_fmt = _prov.get_info().get('audio_format', 'wav')
-                    except Exception:
-                        _audio_fmt = 'wav'
+                    _audio_fmt = 'wav'
+                    if not skip_tts:
+                        try:
+                            _prov = get_provider(tts_provider)
+                            _audio_fmt = _prov.get_info().get('audio_format', 'wav')
+                        except Exception:
+                            pass
 
                     def _detect_audio_fmt(audio_b64):
                         """Sniff the real container from the audio header (TTS-11).
@@ -3210,7 +3264,7 @@ def _conversation_inner():
                         already split by _fire_tts_multi (the markup state is not touched)."""
                         done = threading.Event()
                         result = {'audio': None, 'error': None}
-                        if skip_tts:
+                        if skip_tts or reply_mode.text_only():
                             done.set()
                             return (done, result)
                         # Voice-tool markup: split NOW, in stream order (the open
@@ -3232,6 +3286,8 @@ def _conversation_inner():
 
                         def _run():
                             try:
+                                if reply_mode.text_only():
+                                    return
                                 t0 = time.time()
                                 if _segments is not None:
                                     _vt_events = []
@@ -4467,7 +4523,7 @@ def _conversation_inner():
                                 full_response = full_response.replace('[SESSION_RESET]', '').strip()
 
                             # Detect agent returning a bare file path (e.g. from TTS tool use)
-                            if full_response and re.match(r'^/tmp/[\w/.-]+$', full_response.strip()):
+                            if not _quiet_turn and not reply_mode.text_only() and full_response and re.match(r'^/tmp/[\w/.-]+$', full_response.strip()):
                                 file_path = full_response.strip()
                                 logger.warning(f'Agent returned file path — serving directly: {file_path}')
                                 try:
@@ -4532,7 +4588,7 @@ def _conversation_inner():
                                 if tts_text and tts_text.strip():
                                     _tts_pending.extend(_fire_tts_multi(tts_text))
 
-                            if _quiet_turn:
+                            if _quiet_turn or reply_mode.text_only():
                                 # skip_tts placeholders carry no audio; drop them so the
                                 # no_audio below re-opens the mic (speak_unprompted=false).
                                 _tts_pending.clear()
@@ -4902,7 +4958,7 @@ def _conversation_inner():
     # Generate TTS audio
     t_tts_start = time.time()
     audio_base64 = None
-    if tts_text and tts_text.strip() and not _quiet_turn:
+    if tts_text and tts_text.strip() and not _quiet_turn and not reply_mode.text_only():
         if _has_voice_markup(ai_response):
             audio_base64 = _render_voice_segments(
                 _VoiceMarkupState().split(ai_response),
@@ -5081,6 +5137,10 @@ def conversation_interject():
         return jsonify({'ok': False, 'error': 'No message provided'}), 400
     if len(message) > 500000:  # raised 2026-06-25 — never reject a user's pasted text (steer/interject)
         return jsonify({'ok': False, 'error': 'Message too long'}), 400
+
+    control = _mode_command(message, interject=True)
+    if control is not None:
+        return control
 
     lane = classify_message(message, agent_busy=True)
     session_key = get_voice_session_key()
@@ -5499,6 +5559,8 @@ def tts_generate():
     """
     try:
         data = request.get_json()
+        if isinstance(data, dict) and data.get('purpose') == 'reply' and reply_mode.text_only():
+            return jsonify({'error': 'Replies are set to text only.'}), 409
         if not data:
             return jsonify({'error': 'No JSON data provided'}), 400
 

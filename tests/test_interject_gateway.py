@@ -4,7 +4,7 @@ The steer and fast lanes are openclaw's. With another gateway answering, a messa
 was in flight could reach (and be answered by) an agent the user is not talking to. And a fast lane
 that produced nothing used to report no `delivered` at all, so the client dropped the words.
 
-The two real functions are loaded out of routes/conversation.py and run with stand-ins for what they
+The real functions are loaded out of routes/conversation.py and run with stand-ins for what they
 call, so this needs neither Flask nor a running gateway.
 """
 import ast
@@ -20,7 +20,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = (ROOT / "routes" / "conversation.py").read_text(encoding="utf-8")
-WANT = ("_gateway_in_charge", "conversation_interject")
+WANT = ("_mode_command", "_gateway_in_charge", "conversation_interject")
 
 FAST = "open the calendar page"
 CONTEXT = "here is one more detail about the colour"
@@ -102,6 +102,7 @@ def world(monkeypatch):
     # the real filter, not a stand-in: ordinary words must reach the agent unchanged
     privacy = _load(ROOT / "services" / "spoken_privacy.py", "spoken_privacy_real")
     space = {
+        "reply_mode": _load(ROOT / "services" / "reply_mode.py", "reply_mode_real"),
         "mask_spoken": privacy.mask_spoken,
         "safe_turn": privacy.safe_turn,
         "request": types.SimpleNamespace(get_json=lambda silent=False: state.body),

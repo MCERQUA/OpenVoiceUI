@@ -132,6 +132,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "monitor-head-closeup.test.js",
     "uploads-media-recover.test.js",
     "blocked-audio.test.js",
+    "text-only-settings.test.js",
     "ptt-hotkey-server.test.js",
     "canvas-hidden.test.js",
 ])

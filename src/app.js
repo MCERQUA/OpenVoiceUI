@@ -2606,7 +2606,7 @@ connectAiradio();
                     const tts = await fetch(`${CONFIG.serverUrl}/api/tts/generate`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ text: sentence, provider, voice }),
+                        body: JSON.stringify({ text: sentence, provider, voice, purpose: 'reply' }),
                     });
                     if (!tts.ok) return;
                     const blob = await tts.blob();
@@ -5419,6 +5419,8 @@ connectAiradio();
                         // Nothing will play (text mode, a throw): restore it now.
                         if (wakePaused && !queued) this._pushWake.resume();
                     }
+                } else if (data.text_only && clean) {
+                    data.heard?.(true, 'shown as text');
                 } else {
                     data.heard?.(false, 'no voice came with the words: they are on the screen only');
                 }
