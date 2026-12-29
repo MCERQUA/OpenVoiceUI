@@ -4896,11 +4896,15 @@ connectAiradio();
                     if (this.stt._micMuted) return;  // PTT mode — ignore leaked transcripts
                     const heard = this._heard;
                     if (tail) {
-                        if (!heard.kept && this._isOwnVoice(text)) return;
+                        if (!heard.kept && this._isOwnVoice(text)) return false;
                         heard.kept = `${heard.kept || ''} ${text.trim()}`.trim();
                         this._showHeard(text.trim());
                         return;
                     }
+                    const ear = this._ear();
+                    // Its own last words: out of it, and what follows is heard without them. A recogniser that does
+                    // not say when it heard a word gets its answer when the sentence is complete.
+                    if (!heard.shown && (this._quickEar() || ear.firstHeardAt) && this._isOwnVoice(text)) return false;
                     heard.text = `${heard.text} ${text.trim()}`.trim();
                     if (!heard.shown && this._isOwnVoice(heard.text)) return;
                     this._showHeard(heard.shown ? text.trim() : heard.text);

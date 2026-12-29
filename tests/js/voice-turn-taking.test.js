@@ -419,6 +419,16 @@ check('app: the end of its own voice is not hung on to words from before the rep
     await r.app.advance(8500);
     assert.deepStrictEqual(r.app.sent(), ['hello there']);
   }
+  for (const before of [true, false]) {             // and he goes on speaking right after it
+    const r = room({ quiet: 3500 });
+    r.app.answers = [r.answer(['Good morning. Shall I send it?', 1], { think: 2500 }), r.answer(['Okay.', 1])];
+    r.afterVoice(350, () => r.burst('shall I send it'));
+    r.afterVoice(1300, 'no wait');
+    await r.call(400);
+    if (before) r.says('hello there');
+    await r.app.advance(12000);
+    assert.deepStrictEqual(r.app.sent(), [before ? 'hello there no wait' : 'no wait']);
+  }
 });
 
 check('app: words that wait for a voice that does not come go out 20 seconds after the first of them', async () => {

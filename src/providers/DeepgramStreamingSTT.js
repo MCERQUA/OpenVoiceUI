@@ -878,7 +878,12 @@ class DeepgramStreamingSTT {
                 console.log('Deepgram Streaming final:', transcript);
                 const fresh = taken?.shown && !taken.sent && !this._provisional && this._replaced === taken
                     ? this._after(taken, transcript, words) : transcript;
-                if (fresh && this.onListenFinal) this.onListenFinal(fresh, { tail });
+                // false: not the person, the app heard itself.
+                if (fresh && this.onListenFinal?.(fresh, { tail }) === false && !fromFlush) {
+                    this.firstHeardAt = 0;
+                    if (this._finalizing && !ptt) this._flushAccumulated();
+                    return;
+                }
 
                 if (fromFlush) {
                     this._flushText = this._flushText

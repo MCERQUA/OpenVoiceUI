@@ -104,6 +104,7 @@ class WebSpeechSTT {
                 else if (i >= event.resultIndex) finalTranscript += words;
             }
 
+            const before = this.accumulatedText;
             if (finalTranscript.trim()) {
                 // APPEND — user can speak across multiple Chrome final results
                 this.accumulatedText = this.accumulatedText
@@ -123,7 +124,11 @@ class WebSpeechSTT {
             }
 
             // Listen panel hook
-            if (finalTranscript.trim() && this.onListenFinal) this.onListenFinal(finalTranscript.trim());
+            // false: not the person, the app heard itself.
+            if (finalTranscript.trim() && this.onListenFinal?.(finalTranscript.trim()) === false) {
+                this.accumulatedText = before;
+                this._wordCount = before.match(/\S+/g)?.length || 0;
+            }
 
             // During PTT hold, just accumulate — pttRelease() will flush
             if (this._pttHolding) return;

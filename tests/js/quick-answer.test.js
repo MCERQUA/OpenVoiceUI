@@ -120,14 +120,14 @@ check('cut-off ends of the voice are not sent; a profile can give a loudspeaker 
     }
 });
 
-check('its last word and then his answer go out together', async () => {
+check('its last word and then his answer: only the answer goes out', async () => {
     const r = room();
     r.answers([Q, 1]);
     r.afterVoice(100, () => r.burst('today'));
     r.afterVoice(900, 'yes please');
     await r.call(8000);
-    assert.deepStrictEqual(r.app.sent(), ['today yes please']);
-    assert.ok(r.shown().includes('today yes please'), JSON.stringify(r.shown()));
+    assert.deepStrictEqual(r.app.sent(), ['yes please']);
+    assert.ok(r.shown().includes('yes please'), JSON.stringify(r.shown()));
 });
 
 check('the voice ends with "yes": a yes at once is not taken, said again it is; a stop always is', async () => {
