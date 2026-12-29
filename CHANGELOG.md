@@ -7,6 +7,11 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Voice: what you say is sent after 3.5 seconds of quiet, with every speech engine. Deepgram streaming ignored the
+  "Silence before sending" setting and sent after 1.2 seconds, in the middle of a sentence. A profile or the setting can
+  still make it shorter.
+- Voice: words said while the assistant thinks are heard. They go into the reply that is running, or after it. Words from
+  just before the voice begins, and the first word after it, are no longer lost.
 - Connections: a saved login or key can be removed (plus menu and admin page), not only overwritten. It leaves the
   vault and the settings files it was written to, and what stood there before comes back. Where something cannot be
   cleaned, the answer says so.

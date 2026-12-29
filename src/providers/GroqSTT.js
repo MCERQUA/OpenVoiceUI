@@ -36,7 +36,7 @@ class GroqSTT {
 
         // VAD (Voice Activity Detection) settings
         this.silenceTimer = null;
-        this.silenceDelayMs = 800;      // 0.8s silence = end of speech (profile can override)
+        this.silenceDelayMs = 3500;     // 3.5s silence = end of speech (profile can override)
         this.accumulationDelayMs = config.accumulationDelayMs || 0; // No accumulation delay — send immediately (profile can override)
         this.vadThreshold = 25;         // FFT average amplitude threshold (profile can override)
         this.minSpeechMs = 300;         // Must sustain above threshold for this long before counting as speech

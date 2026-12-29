@@ -3,7 +3,7 @@
 //          echo suppression preserved during active playback, greeting barge-in, and
 //          provider-aware _ttsEchoCooldownUntil (600ms Deepgram vs 2500ms WebSpeech).
 //   Fix 2: Raw PCM WebAudio gapless scheduling + automatic WAV fallback on ClawdBotMode & TTSPlayer.
-//   Fix 3: Browser silence timers (WebSpeechSTT 1400ms, DeepgramStreamingSTT 700ms).
+//   Silence timers: 3500 ms in every engine.
 //
 // Run:
 //   node tests/js/voice-speed-fixes.test.js
@@ -217,6 +217,7 @@ function buildClawdbotHarness({ profile = {}, sttKind = 'deepgram', usingFallbac
         this.sent = [];
         this.callbacks = {};
       }
+      _hearsWhileThinking() { return true; }
       _holdSpeechEnabled() { return !!window._activeProfileData?.conversation?.hold_speech_while_thinking; }
       _flushHeldSpeech() {}
       _clearTTSErrorBanner() {}
@@ -331,7 +332,7 @@ test('Fix 1: _ttsEchoCooldownUntil is 600ms on Deepgram streaming and 2500ms on 
 
 test('Fix 1: greeting barge-in path exists in sendMessage and bypasses hold_speech_while_thinking', () => {
   assert(APP_SRC.includes("this._abortReason = 'greeting-barge-in'"), 'greeting barge-in abort missing in sendMessage');
-  assert(APP_SRC.includes('this._holdSpeechEnabled() && this._fetchAbortController && !this._greetingInFlight'),
+  assert(APP_SRC.includes('(this._holdSpeechEnabled() || voiceComes) && this._fetchAbortController && !this._greetingInFlight'),
     'stt.onResult must allow barge-in during greeting even when hold_speech_while_thinking is true');
   assert(APP_SRC.includes('pcm_stream: true'), 'sendMessage POST body must advertise pcm_stream: true');
 });
@@ -404,17 +405,14 @@ test('Fix 2: TTSPlayer.queuePcmChunk schedules PCM via AudioContext and falls ba
   assert(fakeCtx.scheduled[0].stopped === true, 'TTSPlayer.stop must stop scheduled PCM source');
 });
 
-// ── Fix 3: Browser silence timers ────────────────────────────────────────────
+// ── Silence timers ────────────────────────────────────────────
 
-test('Fix 3: WebSpeechSTT default silenceDelayMs is 1400ms (1300-1500ms) and Deepgram accumulationDelayMs is 700ms', () => {
+test('every engine waits for 3.5 s of quiet unless the profile says otherwise', () => {
   const { WebSpeechSTT, DeepgramStreamingSTT } = loadProviderClasses();
   const ws = new WebSpeechSTT();
   const dg = new DeepgramStreamingSTT();
-  assert(ws.silenceDelayMs >= 1300 && ws.silenceDelayMs <= 1500,
-    `WebSpeechSTT.silenceDelayMs out of target range: ${ws.silenceDelayMs}`);
-  assert(ws.silenceDelayMs === 1400, `expected 1400ms, got ${ws.silenceDelayMs}`);
-  assert(dg.accumulationDelayMs === 700,
-    `DeepgramStreamingSTT.accumulationDelayMs expected 700ms, got ${dg.accumulationDelayMs}`);
+  assert(ws.silenceDelayMs === 3500, `expected 3500ms, got ${ws.silenceDelayMs}`);
+  assert(dg.silenceDelayMs === 3500, `expected 3500ms, got ${dg.silenceDelayMs}`);
 });
 
 (async () => {

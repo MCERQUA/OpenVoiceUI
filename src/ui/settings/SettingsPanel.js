@@ -306,7 +306,7 @@ window.SettingsPanel = {
     renderVoicePanel() {
         const currentMs = window._sttInstance?.silenceDelayMs
             ?? window._activeProfileData?.stt?.silence_timeout_ms
-            ?? 1400;
+            ?? 3500;
         const currentSec = (currentMs / 1000).toFixed(1);
         return `
             ${this.renderReplyMode()}
@@ -533,7 +533,7 @@ window.SettingsPanel = {
     _renderSilenceSlider() {
         const currentMs = window._sttInstance?.silenceDelayMs
             ?? window._activeProfileData?.stt?.silence_timeout_ms
-            ?? 1400;
+            ?? 3500;
         const currentSec = (currentMs / 1000).toFixed(1);
         return `
             <div class="stt-silence-setting">

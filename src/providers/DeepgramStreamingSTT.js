@@ -31,6 +31,8 @@ class DeepgramStreamingSTT {
         this.onInterim = null;       // Called with interim text as user speaks
         this.isProcessing = false;
         this.accumulatedText = '';
+        this.firstHeardAt = 0;       // when the first words of accumulatedText arrived
+        this._interimText = '';      // heard, but not yet final
 
         // PTT support
         this._micMuted = false;
@@ -44,8 +46,8 @@ class DeepgramStreamingSTT {
         this._openingStream = false;   // a no-call press is waiting on getUserMedia
 
         // Profile-overridable settings (same interface as DeepgramSTT)
-        this.silenceDelayMs = 800;       // Not used for VAD (Deepgram handles it), but kept for profile compat
-        this.accumulationDelayMs = config.accumulationDelayMs ?? 700; // Deepgram endpointing=500ms + 700ms = ~1.2s total pause tolerance
+        this._silenceDelayMs = 3500;     // how long the user must be quiet before the words are sent (see _quietMs)
+        this.accumulationDelayMs = config.accumulationDelayMs ?? null; // optional: wait at least this long after Deepgram's own 500ms
         this.vadThreshold = 25;          // Not used (Deepgram server-side VAD), kept for profile compat
         this.minSpeechMs = 300;          // Not used (Deepgram server-side VAD), kept for profile compat
         this.maxRecordingMs = 45000;     // Not used (streaming is continuous), kept for profile compat
@@ -62,6 +64,12 @@ class DeepgramStreamingSTT {
         this._intentionalClose = false;
         this._reconnectFailures = 0;
         this._connectPromise = null;   // in-flight _connectWebSocket()
+        this._quietAt = 0;             // when the quiet timer is due
+        this._lastWordsAt = 0;         // when words were last heard
+        this._finalizing = false;      // asked Deepgram for the last words; sending when they come
+        this._tailUntil = 0;           // after mute(): finals for audio from before it are kept until then
+        this._mutedAudio = [];         // the newest audio of a mute: [{ from, pcm }]
+        this._unsentAudio = [];        // audio recorded while the socket was not open
 
         // Deepgram model config
         this._model = config.model || 'nova-2';
@@ -84,6 +92,13 @@ class DeepgramStreamingSTT {
             'like and subscribe', 'please subscribe',
             'subtitles by', 'translated by', 'closed captioning',
         ];
+    }
+
+    // The profile and the Settings slider write this one; the fallback engine must follow it.
+    get silenceDelayMs() { return this._silenceDelayMs; }
+    set silenceDelayMs(ms) {
+        this._silenceDelayMs = ms;
+        if (this._fallback) this._fallback.silenceDelayMs = ms;
     }
 
     isSupported() {
@@ -160,6 +175,7 @@ class DeepgramStreamingSTT {
         this._stopAudioPipeline();
         this._closeWebSocket();
         this._clearTimers();
+        this._forgetWords();   // speech is never sent after hang-up
 
         // Release mic stream
         if (this._stream) {
@@ -175,8 +191,23 @@ class DeepgramStreamingSTT {
             this._fallback.resetProcessing();
             return;
         }
+        // Words heard since the last result stay: they are the start of the next one.
         this.isProcessing = false;
+    }
+
+    /** Throw away what was heard and not sent: it was not meant for the assistant (listen mode). */
+    dropWords() {
+        this._forgetWords();
+        this._clearQuiet();
+        this._tailUntil = 0;
+        if (this._fallback) this._fallback.dropWords?.();
+    }
+
+    _forgetWords() {
         this.accumulatedText = '';
+        this._interimText = '';
+        this._finalizing = false;
+        this.firstHeardAt = 0;
     }
 
     /** Alias for mute() — VoiceConversation calls pause() during greeting. */
@@ -186,21 +217,24 @@ class DeepgramStreamingSTT {
 
     /**
      * Mute STT — called when TTS starts speaking.
-     * Sends KeepAlive to Deepgram to pause without disconnecting,
-     * and ignores any incoming transcripts.
+     * Sends KeepAlive to Deepgram to pause without disconnecting. No audio is
+     * sent from here on, but what was said before is kept: Deepgram is asked for
+     * the words it still owes, and resume() goes on from there.
      */
     mute() {
         if (this._usingFallback && this._fallback) {
             this._fallback.mute();
             return;
         }
+        if (!this._muteActive) {
+            this._tailUntil = Date.now() + 2500;
+            this._mutedAudio = [];
+            this._sendFinalize();
+        }
         this._muteActive = true;
         this.isProcessing = true;
-        this.accumulatedText = '';
-        if (this._accumulationTimer) {
-            clearTimeout(this._accumulationTimer);
-            this._accumulationTimer = null;
-        }
+        this._finalizing = false;
+        this._clearQuiet();
         // Don't close the WebSocket — just stop sending audio.
         // Deepgram's KeepAlive keeps the connection alive without audio.
         this._sendKeepAlive();
@@ -209,15 +243,24 @@ class DeepgramStreamingSTT {
     /**
      * Resume STT after TTS finishes.
      * Audio pipeline is still running, just start paying attention again.
+     * since: when the reply stopped sounding. What was recorded from then on is
+     * sent too, so the first word after a reply is not lost.
      */
-    resume() {
+    resume({ since } = {}) {
         if (this._usingFallback && this._fallback) {
             this._fallback.resume();
             return;
         }
+        const wasMuted = this._muteActive;
         this._muteActive = false;
         this.isProcessing = false;
-        this.accumulatedText = '';
+        if (wasMuted) {
+            if (since) for (const { from, pcm } of this._mutedAudio) if (from >= since) this._sendAudio(pcm);
+            this._mutedAudio = [];
+            this._keepInterim();
+        }
+        // Said before the reply: goes out with what follows, or alone after the usual quiet.
+        if (this.accumulatedText.trim() && !this._accumulationTimer && !this._pttHolding) this._waitForQuiet(this._quietMs());
 
         // If WebSocket died during mute, reconnect
         if (this.isListening && !this._micMuted && (!this._ws || this._ws.readyState !== WebSocket.OPEN)) {
@@ -251,8 +294,8 @@ class DeepgramStreamingSTT {
         this._micMuted = false;
         this._muteActive = false;
         this.isProcessing = false;
-        this.accumulatedText = '';
-        if (this._accumulationTimer) { clearTimeout(this._accumulationTimer); this._accumulationTimer = null; }
+        this._forgetWords();
+        this._clearQuiet();
 
         // No mic stream means no call is running (start() never ran, or stop()
         // released it). Open the mic for this press; the app releases it again
@@ -311,10 +354,11 @@ class DeepgramStreamingSTT {
         this._pttFlushing = true;
         // This press's text, plus finals still to come on the socket being
         // flushed — kept apart from a new press that starts before the flush ends.
-        this._flushText = this.accumulatedText;
-        this.accumulatedText = '';
-
         const ws = this._ws;
+        if (!ws || ws.readyState !== WebSocket.OPEN) this._keepInterim();   // no final will come for it
+        this._flushText = this.accumulatedText;
+        this._forgetWords();
+
         if (ws && ws.readyState === WebSocket.OPEN) {
             // CloseStream makes Deepgram send its remaining finals, then Metadata,
             // then close the socket — the close is the "everything delivered"
@@ -364,6 +408,7 @@ class DeepgramStreamingSTT {
         // Back to the pre-press state: muted in PTT mode, listening after a hotkey
         // press during hands-free mode (always muting here left hands-free dead).
         this._micMuted = !!this._pttRestoreMuted;
+        if (this._micMuted) this._unsentAudio = [];   // recorded after the button was let go
 
         // Re-open the socket now so the next press (or hands-free listening)
         // streams at once instead of losing its first words to the handshake.
@@ -380,8 +425,10 @@ class DeepgramStreamingSTT {
         this._micMuted = true;
         this._pttRestoreMuted = true;
         this.isProcessing = true;
-        this.accumulatedText = '';
-        if (this._accumulationTimer) { clearTimeout(this._accumulationTimer); this._accumulationTimer = null; }
+        this._forgetWords();
+        this._unsentAudio = [];
+        this._mutedAudio = [];
+        this._clearQuiet();
     }
 
     pttUnmute() {
@@ -391,7 +438,7 @@ class DeepgramStreamingSTT {
         this._pttHolding = false;
         this.isProcessing = false;
         this._muteActive = false;  // clear stuck TTS mute from when TTS played during PTT mode
-        this.accumulatedText = '';
+        this._forgetWords();
 
         if (this.isListening && (!this._ws || this._ws.readyState !== WebSocket.OPEN)) {
             this._connectWebSocket().then(ok => {
@@ -422,6 +469,7 @@ class DeepgramStreamingSTT {
         if (!this._fallback) {
             this._fallback = new WebSpeechSTT();
         }
+        this._fallback.silenceDelayMs = this._silenceDelayMs;
 
         // Wire callbacks through so callers see the same interface
         this._syncFallbackCallbacks();
@@ -532,6 +580,9 @@ class DeepgramStreamingSTT {
                 console.log('Deepgram WebSocket connected');
                 this._reconnectFailures = 0;
                 this._startKeepAlive();
+                const waiting = this._unsentAudio;
+                this._unsentAudio = [];
+                if (ws === this._ws && !this._micMuted) for (const pcm of waiting) ws.send(pcm);
                 resolve(true);
             };
 
@@ -627,6 +678,15 @@ class DeepgramStreamingSTT {
         }
     }
 
+    /** Ask Deepgram for the final text of everything it has been sent so far. */
+    _sendFinalize() {
+        if (!this._ws || this._ws.readyState !== WebSocket.OPEN) return false;
+        try {
+            this._ws.send(JSON.stringify({ type: 'Finalize' }));
+            return true;
+        } catch (_) { return false; }
+    }
+
     _startKeepAlive() {
         this._stopKeepAlive();
         // Send KeepAlive every 8 seconds to prevent timeout
@@ -678,8 +738,7 @@ class DeepgramStreamingSTT {
         this._processorNode = this._audioCtx.createScriptProcessor(bufferSize, 1, 1);
 
         this._processorNode.onaudioprocess = (event) => {
-            if (this._muteActive || this._micMuted) return;
-            if (!this._ws || this._ws.readyState !== WebSocket.OPEN) return;
+            if (this._micMuted) return;
 
             const inputData = event.inputBuffer.getChannelData(0);
 
@@ -690,15 +749,33 @@ class DeepgramStreamingSTT {
                 pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
             }
 
-            // Send raw PCM bytes to Deepgram
-            this._ws.send(pcm16.buffer);
+            if (this._muteActive) {
+                // Not sent. The newest second is kept for resume({ since }).
+                const ms = inputData.length / 16;
+                this._mutedAudio.push({ from: Date.now() - ms, pcm: pcm16.buffer });
+                if (this._mutedAudio.length > 4) this._mutedAudio.shift();
+                return;
+            }
+            this._sendAudio(pcm16.buffer);
         };
 
         this._sourceNode.connect(this._processorNode);
         this._processorNode.connect(this._audioCtx.destination);
     }
 
+    /** Raw PCM to Deepgram. While the socket is (re)connecting, the last 8 seconds wait for it. */
+    _sendAudio(pcm) {
+        if (this._ws && this._ws.readyState === WebSocket.OPEN) {
+            this._ws.send(pcm);
+            return;
+        }
+        this._unsentAudio.push(pcm);
+        if (this._unsentAudio.length > 32) this._unsentAudio.shift();
+    }
+
     _stopAudioPipeline() {
+        this._mutedAudio = [];
+        this._unsentAudio = [];
         if (this._processorNode) {
             this._processorNode.disconnect();
             this._processorNode = null;
@@ -725,23 +802,21 @@ class DeepgramStreamingSTT {
         // Sent by the socket flushing a released PTT press (after CloseStream)
         const fromFlush = !!ws && ws === this._flushWs;
 
-        // Speech started event (Deepgram VAD)
+        // Deepgram hears a voice again, a moment before its first words come.
         if (data.type === 'SpeechStarted') {
-            // Could emit event for UI feedback
+            const now = Date.now();
+            // Noise can do this too, so it moves the end by a little, and not for ever.
+            if (this._accumulationTimer && !this._finalizing && now < this._lastWordsAt + this._quietMs() + 3000) {
+                this._waitForQuiet(Math.max(this._quietAt - now, 1500));
+            }
             return;
         }
 
-        // UtteranceEnd — Deepgram detected end of utterance (silence after speech)
-        // Use same accumulation window as speech_final so pauses don't split mid-sentence
+        // UtteranceEnd: Deepgram has heard no word for a second.
         if (data.type === 'UtteranceEnd') {
             // PTT delivers on release, never on a pause mid-hold.
-            if (this.accumulatedText.trim() && !this._pttHolding && !fromFlush) {
-                if (this._accumulationTimer) clearTimeout(this._accumulationTimer);
-                this._accumulationTimer = setTimeout(() => {
-                    this._accumulationTimer = null;
-                    this._flushAccumulated();
-                }, this.accumulationDelayMs);
-            }
+            if (this._pttHolding || fromFlush || this._muteActive || this._accumulationTimer) return;
+            if (this.accumulatedText.trim() || this._interimText) this._waitForQuiet(this._quietMs() - 1000);
             return;
         }
 
@@ -750,118 +825,135 @@ class DeepgramStreamingSTT {
             const channel = data.channel;
             if (!channel || !channel.alternatives || !channel.alternatives.length) return;
 
-            const transcript = channel.alternatives[0].transcript || '';
+            const transcript = (channel.alternatives[0].transcript || '').trim();
             const isFinal = data.is_final;
-            const speechFinal = data.speech_final;
-
-            if (!transcript.trim()) return;
 
             // Held, or released and waiting for the last finals after CloseStream
             const ptt = this._pttHolding || fromFlush;
             if (fromFlush && !isFinal) return;
 
-            // Ignore during mute (TTS playing)
-            if (this._muteActive || (this.isProcessing && !ptt)) return;
+            // While a reply plays, only words from before it still count.
+            const tail = this._muteActive && !ptt;
+            if (tail ? !isFinal || Date.now() > this._tailUntil : this.isProcessing && !ptt) return;
+
+            if (isFinal && !fromFlush) this._interimText = '';
+            if (!transcript) {
+                // Nothing (more) was owed: what we have is all of it.
+                if (isFinal && this._finalizing && !ptt) this._flushAccumulated();
+                return;
+            }
 
             if (isFinal) {
-                // Filter hallucinations
-                if (this._isHallucination(transcript)) {
-                    console.log('Deepgram Streaming: filtered hallucination:', transcript);
-                    return;
-                }
-
                 console.log('Deepgram Streaming final:', transcript);
-                if (this.onListenFinal) this.onListenFinal(transcript.trim());
+                if (this.onListenFinal) this.onListenFinal(transcript, { tail });
 
                 if (fromFlush) {
                     this._flushText = this._flushText
-                        ? this._flushText + ' ' + transcript.trim()
-                        : transcript.trim();
+                        ? this._flushText + ' ' + transcript
+                        : transcript;
                     return;
                 }
 
-                // PTT mode: accumulate and wait for pttRelease to send
-                if (ptt) {
-                    this.accumulatedText = this.accumulatedText
-                        ? this.accumulatedText + ' ' + transcript.trim()
-                        : transcript.trim();
-                    return;
-                }
+                this._addWords(transcript);
+                // PTT waits for pttRelease, words from before a reply for resume().
+                if (ptt || tail) return;
 
-                // Accumulate finals
-                this.accumulatedText = this.accumulatedText
-                    ? this.accumulatedText + ' ' + transcript.trim()
-                    : transcript.trim();
-
-                // If speech_final (Deepgram's endpointing), flush after short accumulation window
-                if (speechFinal) {
-                    if (this._accumulationTimer) {
-                        clearTimeout(this._accumulationTimer);
-                    }
-                    this._accumulationTimer = setTimeout(() => {
-                        this._accumulationTimer = null;
-                        this._flushAccumulated();
-                    }, this.accumulationDelayMs);
-                }
+                this._lastWordsAt = Date.now();
+                if (this._finalizing) this._flushAccumulated();
+                // speech_final comes after 500ms of quiet (endpointing).
+                else this._waitForQuiet(this._quietMs() - (data.speech_final ? 500 : 0));
             } else {
-                // Interim result — user is STILL speaking. Cancel any pending
-                // accumulation timer so we don't fire it mid-sentence.
-                //
-                // Deepgram's endpointing=300 emits speech_final after just 300ms
-                // of silence (a normal mid-sentence pause). That schedules the
-                // 1.5s flush timer. Without this cancellation, if the user
-                // resumes speaking, the timer keeps counting down and fires
-                // while they're still mid-thought — chopping the transcript.
-                if (this._accumulationTimer) {
-                    clearTimeout(this._accumulationTimer);
-                    this._accumulationTimer = null;
-                }
+                // Interim result: the user is speaking, the quiet starts over.
+                if (!this.accumulatedText && !this._interimText) this.firstHeardAt = Date.now();
+                this._interimText = transcript;
+                this._lastWordsAt = Date.now();
+                this._finalizing = false;
+                if (!ptt) this._waitForQuiet(this._quietMs());
                 // Show live feedback
                 if (this.onInterim) {
                     const preview = this.accumulatedText
-                        ? this.accumulatedText + ' ' + transcript.trim()
-                        : transcript.trim();
+                        ? this.accumulatedText + ' ' + transcript
+                        : transcript;
                     this.onInterim(preview);
                 }
             }
         }
     }
 
-    _flushAccumulated() {
-        if (this._accumulationTimer) {
-            clearTimeout(this._accumulationTimer);
-            this._accumulationTimer = null;
-        }
+    // ---- End of turn ----
 
+    /** How long the user must be quiet: the silence setting, or the older accumulation setting if that is longer. */
+    _quietMs() {
+        const older = this.accumulationDelayMs == null ? 0 : 500 + this.accumulationDelayMs;
+        return Math.max(this._silenceDelayMs || 0, older);
+    }
+
+    _waitForQuiet(ms) {
+        this._clearQuiet();
+        ms = Math.max(0, ms);
+        this._quietAt = Date.now() + ms;
+        this._accumulationTimer = setTimeout(() => {
+            this._accumulationTimer = null;
+            // Words were heard that Deepgram has not finished: ask for them, and send when they come.
+            if (this._interimText && !this._finalizing && this._sendFinalize()) {
+                this._finalizing = true;
+                this._waitForQuiet(700);
+                return;
+            }
+            this._keepInterim();
+            this._flushAccumulated();
+        }, ms);
+    }
+
+    _clearQuiet() {
+        if (this._accumulationTimer) clearTimeout(this._accumulationTimer);
+        this._accumulationTimer = null;
+    }
+
+    _addWords(text) {
+        if (!this.accumulatedText && !this._interimText && !this.firstHeardAt) this.firstHeardAt = Date.now();
+        this.accumulatedText = this.accumulatedText ? this.accumulatedText + ' ' + text : text;
+    }
+
+    /** The final version never came: the interim words are better than none. */
+    _keepInterim() {
+        const text = this._interimText;
+        this._interimText = '';
+        if (text) this._addWords(text);
+    }
+
+    _flushAccumulated() {
+        this._clearQuiet();
+        this._finalizing = false;
+
+        // Taken out first: onResult may already start the next sentence.
         const text = this.accumulatedText.trim();
+        this.accumulatedText = '';
         if (!text) return;
 
         // Filter garbage
         const meaningful = text.replace(/[^a-zA-Z0-9]/g, '');
         if (meaningful.length < 2) {
             console.log('Deepgram Streaming: filtered too short:', text);
-            this.accumulatedText = '';
+            this.firstHeardAt = 0;
             return;
         }
 
         if (this._isHallucination(text)) {
             console.log('Deepgram Streaming: filtered hallucination:', text);
-            this.accumulatedText = '';
+            this.firstHeardAt = 0;
             return;
         }
 
         console.log('Deepgram Streaming result:', text);
         this.isProcessing = true;
         if (this.onResult) this.onResult(text);
-        this.accumulatedText = '';
+        this.firstHeardAt = 0;
     }
 
     _isHallucination(text) {
         const lower = text.toLowerCase().replace(/[.!?,;:]+$/, '');
         if (this._hallucinations.has(lower)) return true;
-
-        const meaningful = text.replace(/[^a-zA-Z0-9]/g, '');
-        if (meaningful.length < 3) return true;
 
         for (const sub of this._hallucinationSubstrings) {
             if (lower.includes(sub)) return true;
@@ -883,10 +975,7 @@ class DeepgramStreamingSTT {
     }
 
     _clearTimers() {
-        if (this._accumulationTimer) {
-            clearTimeout(this._accumulationTimer);
-            this._accumulationTimer = null;
-        }
+        this._clearQuiet();
         this._stopKeepAlive();
     }
 }
@@ -909,6 +998,7 @@ class DeepgramStreamingWakeWordDetector {
         if (this.isListening) return true;
 
         this._stt = new DeepgramStreamingSTT();
+        this._stt.silenceDelayMs = 1200;   // a wake word needs no thinking pause
 
         this._stt.onResult = (transcript) => {
             const lower = transcript.toLowerCase();

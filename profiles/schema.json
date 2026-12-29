@@ -242,7 +242,7 @@
           "minimum": 500,
           "maximum": 10000,
           "default": null,
-          "description": "Ms of silence after final result before dispatching to AI. Maps to WebSpeechSTT.silenceDelayMs. null = platform default (1400ms)."
+          "description": "Ms the user must be quiet before the words are sent to the AI. Applies to every STT engine. null = platform default (3500ms)."
         },
         "accumulation_delay_ms": {
           "type": [
@@ -252,7 +252,7 @@
           "minimum": 100,
           "maximum": 5000,
           "default": null,
-          "description": "Ms of extra accumulation wait after Deepgram speech_final/UtteranceEnd before dispatching. null = platform default (700ms)."
+          "description": "Older setting for Deepgram streaming: ms to wait after its own 500ms of quiet. Counts only where it makes the wait longer than silence_timeout_ms. null = not used."
         },
         "tts_echo_cooldown_ms": {
           "type": [
@@ -559,7 +559,7 @@
             "null"
           ],
           "default": null,
-          "description": "Keep the mic open while the agent is thinking: words spoken during an in-flight reply are held and sent as the next turn the moment that reply finishes (nothing is sent mid-turn). null/false = platform default (speech during thinking is dropped). Built for slow-thinking gateways such as comms-brain."
+          "description": "Keep the mic open while the agent is thinking: words spoken during an in-flight reply are held and sent as the next turn the moment that reply finishes (nothing is sent mid-turn). null = platform default: they go into the running reply, or after it if it cannot take them. false = speech during thinking is dropped."
         },
         "speak_unprompted": {
           "type": [

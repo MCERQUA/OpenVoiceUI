@@ -38,13 +38,14 @@ class WebSpeechSTT {
 
         // Silence detection for continuous listening
         this.silenceTimer = null;
-        this.silenceDelayMs = 1400; // 1.4s — responsive without cutting off mid-sentence (3.5s was too sluggish)
+        this.silenceDelayMs = 3500; // people pause while they think; the profile and Settings can change it
         this.accumulatedText = '';
         this.isProcessing = false;
 
         // When the last new word came in. The app compares it with the end of its own voice (src/core/ownVoice.js).
         this.heardAt = 0;
         this._wordCount = 0;
+        this._kept = false;              // muted with words that were not sent yet: they go out after the reply
 
         // PTT support
         this._micMuted = false;
@@ -127,22 +128,7 @@ class WebSpeechSTT {
             if (this._pttHolding) return;
 
             // Start/restart silence timer — only fires when Chrome stops sending ANY results
-            if (this.accumulatedText) {
-                this.silenceTimer = setTimeout(() => {
-                    const text = this.accumulatedText.trim();
-                    // Filter out garbage: punctuation-only, single words under 3 chars
-                    const meaningful = text.replace(/[^a-zA-Z0-9]/g, '');
-                    if (text && meaningful.length >= 2 && !this.isProcessing) {
-                        console.log('Sending to AI:', text);
-                        this.isProcessing = true;
-                        if (this.onResult) this.onResult(text);
-                        this._forget();
-                    } else if (text) {
-                        console.log('STT filtered garbage:', text);
-                        this._forget();
-                    }
-                }, this.silenceDelayMs);
-            }
+            if (this.accumulatedText) this._waitForQuiet();
         };
 
         this.recognition.onerror = (event) => {
@@ -175,6 +161,24 @@ class WebSpeechSTT {
 
         console.log('STT: SpeechRecognition instance created');
         return true;
+    }
+
+    _waitForQuiet() {
+        clearTimeout(this.silenceTimer);
+        this.silenceTimer = setTimeout(() => {
+            const text = this.accumulatedText.trim();
+            // Filter out garbage: punctuation-only, single words under 3 chars
+            const meaningful = text.replace(/[^a-zA-Z0-9]/g, '');
+            if (text && meaningful.length >= 2 && !this.isProcessing) {
+                console.log('Sending to AI:', text);
+                this.isProcessing = true;
+                if (this.onResult) this.onResult(text);
+                this._forget();
+            } else if (text) {
+                console.log('STT filtered garbage:', text);
+                this._forget();
+            }
+        }, this.silenceDelayMs);
     }
 
     // start() throws while it runs, and while it is still stopping: fine, `end` starts it again.
@@ -261,11 +265,18 @@ class WebSpeechSTT {
         this.accumulatedText = '';
         this._interim = '';
         this._wordCount = 0;
+        this._kept = false;
     }
 
-    resetProcessing() {
-        this.isProcessing = false;
+    /** Throw away what was heard and not sent: it was not meant for the assistant (listen mode). */
+    dropWords() {
         this._forget();
+    }
+
+    // Listens on after a result. Words that came since then, or before a reply, stay.
+    resetProcessing() {
+        if (this.isProcessing && !this._kept) this._forget();
+        this.isProcessing = false;
     }
 
     /** Alias for mute() — VoiceConversation calls pause() during greeting. */
@@ -286,8 +297,15 @@ class WebSpeechSTT {
      * and physically captures speaker audio via mic when only flagged.
      */
     mute() {
+        if (!this.isProcessing) {
+            // Said before the reply began to sound. abort() would throw away what is not final yet.
+            this._keepRest({ tail: true });
+            this._kept = !!this.accumulatedText;
+            clearTimeout(this.silenceTimer);
+            this.silenceTimer = null;
+        }
         this.isProcessing = true;
-        this._forget();
+        if (!this._kept) this._forget();
         if (this.recognition) {
             try { this.recognition.abort(); } catch (e) {}
         }
@@ -300,8 +318,12 @@ class WebSpeechSTT {
      * Called while it listens already, it changes nothing: what the person is saying stays.
      */
     resume() {
-        if (this.isProcessing) this._forget();
+        if (this.isProcessing && !this._kept) this._forget();
         this.isProcessing = false;
+        if (this._kept) {
+            this._kept = false;
+            if (!this._pttHolding) this._waitForQuiet();   // goes out with what follows, or alone after the usual quiet
+        }
         if (this.isListening && !this._micMuted) this._run();
     }
 
@@ -344,12 +366,12 @@ class WebSpeechSTT {
     }
 
     // Let go in the middle of a word, or the recogniser stopped: words that did not become final count as they are.
-    _keepRest() {
+    _keepRest(info) {
         const rest = this._interim.trim();
         this._interim = '';
         if (!rest) return;
         this.accumulatedText = `${this.accumulatedText} ${rest}`.trim();
-        if (this.onListenFinal) this.onListenFinal(rest);
+        if (this.onListenFinal) this.onListenFinal(rest, info);
     }
 
     _pttHandOver() {

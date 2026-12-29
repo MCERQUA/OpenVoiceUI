@@ -31,8 +31,12 @@ init() must open /ws/push itself and the channel must reconnect on its own.
 tests/js/hold-speech-while-thinking.test.js covers speech said while the agent is thinking. WebSpeechSTT
 is deaf from the moment it hands over a transcript until the reply's TTS has played; on a comms-brain tenant
 2026-11-14 (replies take 15-30 s to start) everything the owner said in that window was lost. With the profile
-opt-in conversation.hold_speech_while_thinking the words are held and sent once the reply is over. The test
+opt-in conversation.hold_speech_while_thinking: true the words are held and sent once the reply is over. The test
 fails on an app.js without the change.
+
+tests/js/voice-turn-taking.test.js covers when a spoken turn ends (3.5 s of quiet, or the silence setting; Deepgram
+streaming ignored both and sent after 1.2 s) and that words around a reply are kept: said while the assistant thinks,
+just before its voice begins, or right after it.
 
 tests/js/proactive-canvas-url.test.js covers a PUSHED [CANVAS_URL:...] (an agent the owner texted while the
 app was open on a TV pushes a YouTube embed). The push handler stripped the tag and never opened it while the
@@ -135,6 +139,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "text-only-settings.test.js",
     "ptt-hotkey-server.test.js",
     "canvas-hidden.test.js",
+    "voice-turn-taking.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:
     node = shutil.which("node")
