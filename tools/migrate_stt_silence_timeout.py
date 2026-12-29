@@ -6,6 +6,9 @@ Why:
   ``profiles/default.json`` templates, overriding ``WebSpeechSTT.silenceDelayMs``
   (1400ms) and adding ~2.1s of dead wait on every WebSpeech voice turn.
 
+Since then the default is 3500 ms again, in every engine: 1.4 s cut people off in the middle of a sentence.
+Use this only for an installation that asks for the short pause.
+
 Safety guarantees:
   * Dry-run by default (pass ``--apply`` to write changes).
   * Only updates profiles whose ``stt.silence_timeout_ms`` equals ``--from-ms`` (default 3500),
