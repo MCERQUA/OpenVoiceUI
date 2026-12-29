@@ -861,7 +861,9 @@ class DeepgramStreamingSTT {
 
             // While a reply plays, only words from before it still count.
             const tail = this._muteActive && !ptt;
-            if (tail ? !isFinal || Date.now() > this._tailUntil : this.isProcessing && !ptt) return;
+            // No audio is sent while muted: a result that says where it starts is about audio from before, however late it comes.
+            const before = Date.now() <= this._tailUntil || (start !== null && start * 1000 < this._sentMs);
+            if (tail ? !isFinal || !before : this.isProcessing && !ptt) return;
 
             if (transcript && !fromFlush) transcript = this._withoutProvisional(transcript, start, isFinal, words);
             if (isFinal && !fromFlush) {

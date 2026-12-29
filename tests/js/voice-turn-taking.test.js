@@ -184,6 +184,25 @@ check('Deepgram: said just before the reply sounds: kept, shown, and sent with w
   assert.deepStrictEqual(r.sent, ['one more thing about the roof is it done']);
 });
 
+check('Deepgram: owed words that come 6 seconds after the reply began are kept; dropped ones are not', async () => {
+  for (const drop of [false, true]) {
+    const r = await deepgram();
+    for (let i = 0; i < 8; i++) r.hear(0.1);         // two seconds of audio
+    r.ws.say('one more thing', { end: true, start: 0 });
+    await r.c.advance(300);
+    if (drop) r.stt.dropWords();
+    r.stt.mute();
+    await r.c.advance(6000);
+    r.ws.say('about the roof', { start: 1.2 });
+    r.ws.say('from later on', { start: 2.5 });       // no audio of this was sent
+    r.stt.resume();
+    await r.c.advance(1000);
+    r.ws.say('is it done', { end: true, start: 2.6 });
+    await r.c.advance(3100);
+    assert.deepStrictEqual(r.sent, [drop ? 'is it done' : 'one more thing about the roof is it done']);
+  }
+});
+
 check('Deepgram: the first word after the reply is not lost, the reply itself is not sent', async () => {
   const r = await deepgram();
   r.stt.mute();
@@ -388,6 +407,21 @@ check('app: words that end between the written reply and its voice wait: the voi
   }
 });
 
+check('app: a voice that takes 25 seconds is still heard before the words that wait for it', async () => {
+  const r = room();
+  r.app.answers = [r.answer(['Good morning.', 1]),
+    [250, { type: 'delta', text: 'First.' }, { type: 'text_done', response: 'First.' }, 25000, r.answer(['First.', 2])[3], 30, 'end'], r.answer(['Okay.', 1])];
+  await r.call(6000);
+  const voices = r.overs;
+  r.says('what is the weather');
+  await r.app.advance(3500);
+  r.says('in Toronto I mean');
+  await r.app.advance(34000);
+  assert.ok(!r.app.posts.some((p) => /abort/.test(p.url)), 'the reply was broken off');
+  assert.deepStrictEqual(r.app.sent(), ['what is the weather', 'in Toronto I mean']);
+  assert.strictEqual(r.overs - voices, 2, 'both replies are spoken');
+});
+
 check('app: a spoken status before the answer does not let new words cancel the answer', async () => {
   const r = room();
   const v = (text, s) => r.answer([text, s])[3];
@@ -454,7 +488,7 @@ check('app: its own last words are left out too when the recogniser ends before 
   assert.deepStrictEqual(r.app.sent(), ['hello there no wait']);
 });
 
-check('app: words that wait for a voice that does not come go out 20 seconds after the first of them', async () => {
+check('app: words that wait for a voice that does not come go out 45 seconds after the first of them', async () => {
   const r = room();
   r.app.answers = [r.answer(['Good morning.', 1]), [250, { type: 'delta', text: 'First.' }, { type: 'text_done', response: 'First.' }, 90000, 'end'], r.answer(['Okay.', 1])];
   await r.call(6000);
@@ -463,7 +497,9 @@ check('app: words that wait for a voice that does not come go out 20 seconds aft
   r.says('in Toronto');
   await r.app.advance(10000);
   r.says('and Montreal');
-  await r.app.advance(15000);
+  await r.app.advance(30000);
+  assert.deepStrictEqual(r.app.sent(), ['what is the weather']);
+  await r.app.advance(10000);
   assert.deepStrictEqual(r.app.sent(), ['what is the weather', 'in Toronto and Montreal']);
 });
 
