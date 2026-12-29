@@ -467,6 +467,9 @@ def wav_duration_ms(b: bytes) -> int:
 def speak_one(provider_id: str, voice_id: str, text: str) -> bytes:
     """One attempt on exactly this engine + voice (no chain: a wrong voice must not be
     replaced by the chain's generic one). Records 4xx failures."""
+    from services.reply_mode import text_only
+    if text_only():
+        return b''
     from services.tts import _generate_with_provider
     try:
         if provider_id == 'qwen3-mlx':
@@ -511,6 +514,9 @@ def render_segments(segments: List[Tuple[Optional[str], str]], *,
     ``budget_s`` (default: live_segment_budget_s(); None = wait as long as it takes, for
     saved stories). ``events`` collects one dict per segment:
     {voice, provider, used, fallback, reason, chars}."""
+    from services.reply_mode import text_only
+    if text_only():
+        return None
     from concurrent.futures import ThreadPoolExecutor, TimeoutError as _FTimeout
     if budget_s is not None and budget_s < 0:
         budget_s = live_segment_budget_s()

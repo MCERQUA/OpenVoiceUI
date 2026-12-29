@@ -205,3 +205,89 @@ def test_control_default_profile_push_still_speaks(monkeypatch, tmp_path):
 def test_control_push_speaks_when_the_helper_is_missing(monkeypatch, tmp_path):
     calls, frame = _push(monkeypatch, tmp_path, speaks=None)   # older routes.profiles
     assert calls and frame["audio"]
+
+
+@pytest.fixture
+def account(tmp_path, monkeypatch):
+    from services import paths
+    def select(name):
+        folder = tmp_path / name
+        folder.mkdir(exist_ok=True)
+        monkeypatch.setattr(paths, 'DB_PATH', folder / 'usage.db')
+    select('first')
+    return select
+
+
+def test_reply_preference_is_server_side_and_account_scoped(app_client, account):
+    url = '/api/tts/replies'
+    assert app_client.get(url).get_json()['text_only'] is False
+    for bad in ({}, {'text_only': 'false'}, {'text_only': 1}, ['on']):
+        assert app_client.put(url, json=bad).status_code == 400
+    assert app_client.put(url, json={'text_only': True}).status_code == 200
+    account('second')
+    assert app_client.get(url).get_json()['text_only'] is False
+    account('first')
+    assert app_client.application.test_client().get(url).get_json()['text_only'] is True
+
+
+@pytest.mark.parametrize('message', ['Hello there', '__session_start__', 'go to sleep', 'wake up'])
+def test_text_only_never_starts_speech(app_client, account, monkeypatch, tts_calls, message):
+    assert app_client.put('/api/tts/replies', json={'text_only': True}).status_code == 200
+    ev = _stream(app_client, monkeypatch, speaks=True, message=message,
+                 reply='The meeting starts at eleven. Here is your agenda for the day.')
+    assert 'text_done' in _types(ev) and 'no_audio' in _types(ev)
+    assert not {'audio', 'tts_error', 'audio_chunk'}.intersection(_types(ev))
+    assert tts_calls == []
+
+
+def test_spoken_switch_both_ways_is_itself_silent(app_client, account, monkeypatch, tts_calls):
+    for message, enabled in [('turn off voice', True), ('be quiet, just write', True),
+                             ('voice back on', False)]:
+        ev = _stream(app_client, monkeypatch, speaks=True, message=message, reply='Gateway reply')
+        assert app_client.application.test_client().get('/api/tts/replies').get_json()['text_only'] is enabled
+        assert 'no_audio' in _types(ev) and not tts_calls
+        assert len([e for e in ev if e.get('type') == 'text_done' and e['response']]) == 1
+    _stream(app_client, monkeypatch, speaks=True, message='Tell me more', reply=GREETING)
+    assert tts_calls
+
+
+def test_text_only_plain_json_and_direct_audio(app_client, account, monkeypatch, tts_calls):
+    assert app_client.put('/api/tts/replies', json={'text_only': True}).status_code == 200
+    monkeypatch.setattr(conv, 'gateway_manager', _Gateway(GREETING))
+    r = app_client.post('/api/conversation', json={'message': 'hello there'}).get_json()
+    assert GREETING in r['response'] and not r.get('audio')
+    for url in ('/api/tts/generate', '/api/tts/preview', '/api/supertonic-tts'):
+        assert app_client.post(url, json={'text': 'test'}).status_code == 409
+    assert not tts_calls
+
+
+def test_settings_change_during_agent_turn(app_client, account, monkeypatch, tts_calls):
+    class Switch(_Gateway):
+        def stream_to_queue(self, *args, **kwargs):
+            client = app_client.application.test_client()
+            r = client.put('/api/tts/replies', json={'text_only': self.reply == 'Text only.'})
+            assert r.status_code == 200
+            super().stream_to_queue(*args, **kwargs)
+
+    for line in ('Text only.', 'Voice replies are back on.'):
+        monkeypatch.setattr(conv, 'gateway_manager', Switch(line))
+        r = app_client.post('/api/conversation?stream=1', json={'message': 'change reply preference'})
+        frames = [json.loads(x) for x in r.get_data(as_text=True).splitlines() if x]
+        assert any(e.get('response') == line for e in frames)
+        assert 'no_audio' in _types(frames) and not tts_calls
+
+
+def test_text_only_interject_and_markup(app_client, account, monkeypatch, tts_calls):
+    result = app_client.post('/api/conversation/interject', json={'message': 'Turn the voice off.'})
+    assert result.get_json()['text_only'] is True
+    def forbidden(*args, **kwargs):
+        raise AssertionError('speech provider reached')
+    from services import tts, voice_markup
+    monkeypatch.setattr(tts, 'get_provider', forbidden)
+    assert tts.generate_tts_b64('example') is None
+    assert list(tts.stream_tts_chunks('example', tts_provider='qwen3-mlx')) == []
+    assert voice_markup.render_segments([(None, 'hello')], default_provider='groq',
+                                        default_voice='autumn', default_generate=forbidden) is None
+    ev = _stream(app_client, monkeypatch, speaks=True, message='Please read this',
+                 reply='[voice:autumn]Hello there.[/voice]', pcm_stream=True)
+    assert 'no_audio' in _types(ev) and not tts_calls

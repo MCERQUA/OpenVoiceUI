@@ -67,6 +67,9 @@ def generate_groq_tts(text: str, voice: str = 'autumn') -> bytes:
     Raises:
         RuntimeError: If Groq client unavailable or API call fails.
     """
+    from services.reply_mode import text_only
+    if text_only():
+        return b''
     groq = get_groq_client()
     if not groq:
         raise RuntimeError("Groq client not available")
@@ -104,6 +107,9 @@ def generate_tts_chunked(provider, text: str, voice: str, max_chars: int = 800) 
         WAV audio bytes (concatenated from all chunks).
     """
     # Supertonic-specific kwargs (ignored by other providers via **kwargs)
+    from services.reply_mode import text_only
+    if text_only():
+        return b''
     provider_id = provider.get_info().get('provider_id', '')
     extra_kwargs = {'speed': 1.05, 'total_step': 40} if provider_id == 'supertonic' else {}
 
@@ -140,6 +146,8 @@ def generate_tts_chunked(provider, text: str, voice: str, max_chars: int = 800) 
     for i, chunk in enumerate(chunks):
         if not chunk.strip():
             continue
+        if text_only():
+            return b''
         try:
             chunk_audio = provider.generate_speech(text=chunk, voice=voice, **extra_kwargs)
         except Exception as e:
@@ -174,6 +182,8 @@ def generate_tts_chunked(provider, text: str, voice: str, max_chars: int = 800) 
             logger.warning("No RIFF chunks stitched — returning the non-RIFF chunk as-is")
             return non_riff_only
         logger.warning("All TTS chunks failed, trying truncated text")
+        if text_only():
+            return b''
         return provider.generate_speech(text=text[:max_chars], voice=voice, **extra_kwargs)
 
     # Rebuild WAV with concatenated PCM data
@@ -285,6 +295,9 @@ def _profile_fallback(tts_provider: str, voice: str) -> Optional[tuple]:
 
 def _generate_with_provider(tts_provider: str, text: str, voice: str) -> bytes:
     """Generate audio bytes from a single provider (no retry/fallback)."""
+    from services.reply_mode import text_only
+    if text_only():
+        return b''
     provider = get_provider(tts_provider)
     provider_info = provider.get_info()
     audio_format = provider_info.get('audio_format', 'wav')
@@ -338,6 +351,9 @@ def generate_tts_b64(
     Returns:
         Base64-encoded audio string, or None on failure.
     """
+    from services.reply_mode import text_only
+    if text_only():
+        return None
     voice = voice or 'M1'
 
     # Sticky fallback: if a previous sentence fell back, keep voice consistent —
@@ -496,6 +512,9 @@ def stream_tts_chunks(
     (which walks the profile fallback + global chain to Groq/Supertonic) so audio is
     never silently dropped.
     """
+    from services.reply_mode import text_only
+    if text_only():
+        return
     voice = voice or 'M1'
     use_stream = (
         is_pcm_stream_enabled()

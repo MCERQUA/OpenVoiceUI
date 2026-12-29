@@ -1732,8 +1732,11 @@ def _push_tts_args() -> dict:
     return {"voice": "M1"}
 
 
-def _tts_bytes(text: str) -> bytes:
-    """Generate TTS audio bytes for the WebSocket proxy."""
+def _tts_bytes(text: str) -> bytes | None:
+    """Return no audio in text-only mode without calling the provider."""
+    from services.reply_mode import text_only
+    if text_only():
+        return None
     b64 = _generate_tts_b64(text, **_push_tts_args())
     if b64 is None:
         raise RuntimeError("TTS generation returned no audio")
@@ -1931,6 +1934,10 @@ def push_app_control(user_id, push_id, text, speak=True, timeout=5.0):
         return {"result": "delivered" if got.get("ok") is True else "failed", **out}
 
     def say(**extra):
+        from services.reply_mode import text_only
+        if text_only():
+            return {"type": "proactive_message", "text": words, "audio": None,
+                    "text_only": True, "sessionKey": None, **extra}
         audio = None
         try:
             audio = _generate_tts_b64(words, **_push_tts_args())
@@ -1957,6 +1964,10 @@ def push_app_control(user_id, push_id, text, speak=True, timeout=5.0):
             threading.Thread(target=lambda: window.put_nowait(stamped(voice.get(), words_id)), daemon=True).start()
             return "the words are on their way, not confirmed"
         got = ask(frame, words_id, wait=max(0, end - time.monotonic()))
+        if frame.get("text_only"):
+            return {"delivered": "the words were shown as text",
+                    "failed": "the words could not be displayed"}.get(
+                        got["result"], "cannot tell whether the words were shown")
         if got["result"] == "delivered":
             return "the words were heard"
         if got["result"] == "failed":
@@ -2144,7 +2155,8 @@ def push_proactive_message(text: str, session_key: str = None, run_id: str = Non
             spoken = ""
     except Exception:
         pass
-    if spoken:
+    from services.reply_mode import text_only
+    if spoken and not text_only():
         try:
             audio_b64 = _generate_tts_b64(spoken, **_push_tts_args())
         except Exception as e:
@@ -2516,12 +2528,10 @@ def clawdbot_websocket(ws):
                                     # Offload blocking TTS so it doesn't stall
                                     # keepalives/frames on this loop (WS-5).
                                     raw = await loop.run_in_executor(None, _tts_bytes, content)
-                                    audio_b64 = base64.b64encode(raw).decode()
-                                    _enqueue(json.dumps({
-                                        "type": "assistant_message",
-                                        "text": content,
-                                        "audio": audio_b64,
-                                    }))
+                                    frame = {"type": "assistant_message", "text": content}
+                                    if raw is not None:
+                                        frame["audio"] = base64.b64encode(raw).decode()
+                                    _enqueue(json.dumps(frame))
                                 except Exception as e:
                                     logger.error(f"TTS failed in WebSocket handler: {e}")
                                     _enqueue(json.dumps({"type": "assistant_message", "text": content}))

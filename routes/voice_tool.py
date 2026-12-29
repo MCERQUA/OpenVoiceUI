@@ -161,6 +161,9 @@ def _story_links(filename: str, list_view: bool = False) -> dict:
 
 @voice_tool_bp.route('/api/tts/story', methods=['POST'])
 def tts_story():
+    from services.reply_mode import text_only
+    if text_only():
+        return jsonify({'error': 'Replies are set to text only.'}), 409
     data = request.get_json(silent=True) or {}
     segs = data.get('segments')
     if not isinstance(segs, list) or not segs:

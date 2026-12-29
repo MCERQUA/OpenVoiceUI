@@ -269,3 +269,20 @@ def test_a_drop_is_logged_by_id_and_reason_only(caplog):
         drop(again, id=f"p-{n}", reason="newer")
     lines = [r for r in caplog.records if r.getMessage().startswith("Pushed words")]
     assert len(lines) == s["_PUSH_DROP_MAX"] - 1        # one was used above
+
+
+def test_text_only_control_keeps_action_and_confirms_display(monkeypatch, tmp_path):
+    from services import paths, reply_mode
+
+    monkeypatch.setattr(paths, "DB_PATH", tmp_path / "usage.db")
+    reply_mode.set_text_only(True)
+    calls = []
+    s = server(tts=lambda text, **kw: calls.append(text))
+    b = Browser(s, says={"ok": True})
+    result = go(s, "Here it is. [CANVAS_MENU]")
+    assert calls == []
+    assert result == {"result": "delivered", "note": "the words were shown as text"}
+    command, words = b.frames
+    assert command["text"] == "[CANVAS_MENU]"
+    assert words["text"] == "Here it is."
+    assert words["audio"] is None and words["text_only"] is True
