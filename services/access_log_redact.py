@@ -11,6 +11,7 @@ import re
 
 # Path prefixes whose query string is never logged.
 REDACT_QUERY_PATHS = (
+    '/uploads/',
     '/api/review/v1/media',
     '/api/geo/census',
     '/api/maps/geocode',
