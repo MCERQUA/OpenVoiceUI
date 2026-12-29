@@ -520,7 +520,7 @@ class DeepgramStreamingSTT {
         if (!this._fallback) return;
         this._fallback.onResult = (...args) => { if (this.onResult) this.onResult(...args); };
         this._fallback.onError = (...args) => { if (this.onError) this.onError(...args); };
-        this._fallback.onListenFinal = (...args) => { if (this.onListenFinal) this.onListenFinal(...args); };
+        this._fallback.onListenFinal = (...args) => this.onListenFinal?.(...args);   // its false counts there too
         // WebSpeechSTT has onInterim — proxy it
         this._fallback.onInterim = (...args) => { if (this.onInterim) this.onInterim(...args); };
     }
@@ -962,7 +962,10 @@ class DeepgramStreamingSTT {
         if (!text) return;
         this._provisional = { text, start: this._interimStart, until: this._interimUntil,
             before: this.accumulatedText, at: Date.now(), sent: false, shown: tail };
-        if (tail && this.onListenFinal) this.onListenFinal(text, { tail });   // from before the reply
+        if (tail && this.onListenFinal?.(text, { tail }) === false) {          // from before the reply
+            this._provisional = null;
+            return;
+        }
         this._addWords(text);
     }
 

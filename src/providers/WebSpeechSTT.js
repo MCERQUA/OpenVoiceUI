@@ -380,8 +380,11 @@ class WebSpeechSTT {
         const rest = this._interim.trim();
         this._interim = '';
         if (!rest) return;
+        if (this.onListenFinal?.(rest, info) === false) {      // the app heard itself
+            this._wordCount = this.accumulatedText.match(/\S+/g)?.length || 0;
+            return;
+        }
         this.accumulatedText = `${this.accumulatedText} ${rest}`.trim();
-        if (this.onListenFinal) this.onListenFinal(rest, info);
     }
 
     _pttHandOver() {

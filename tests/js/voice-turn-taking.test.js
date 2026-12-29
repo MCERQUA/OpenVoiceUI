@@ -308,6 +308,18 @@ check('Deepgram: what was recorded in listen mode while the connection was away 
   assert.deepStrictEqual(r.ws.audio, []);
 });
 
+check('Deepgram: what the app refuses as its own voice is refused in the browser engine behind it too', async () => {
+  const r = await deepgram();
+  r.stt.onListenFinal = (text) => (text === 'shall I send it' ? false : undefined);
+  r.stt._fallback = {};
+  r.stt._syncFallbackCallbacks();
+  assert.strictEqual(r.stt._fallback.onListenFinal('shall I send it'), false);
+  r.ws.say('shall I send it', { start: 1 });
+  r.ws.say('no wait', { start: 3 });
+  await r.c.advance(4000);
+  assert.deepStrictEqual(r.sent, ['no wait']);
+});
+
 check('WebSpeech: words are kept when the recogniser ends by itself, and none are sent after hang-up', async () => {
   const w = webspeech();
   const says = await w.start();
@@ -429,6 +441,17 @@ check('app: the end of its own voice is not hung on to words from before the rep
     await r.app.advance(12000);
     assert.deepStrictEqual(r.app.sent(), [before ? 'hello there no wait' : 'no wait']);
   }
+});
+
+check('app: its own last words are left out too when the recogniser ends before they are final', async () => {
+  const r = room({ quiet: 3500 });
+  r.app.answers = [r.answer(['Good morning. Shall I send it?', 1], { think: 2500 }), r.answer(['Okay.', 1])];
+  r.afterVoice(350, () => { const s = r.stt.recognition; s.show(['shall', 'I', 'send', 'it'], false); s.leave(10, false); });
+  r.afterVoice(1500, 'no wait');
+  await r.call(400);
+  r.says('hello there');
+  await r.app.advance(13000);
+  assert.deepStrictEqual(r.app.sent(), ['hello there no wait']);
 });
 
 check('app: words that wait for a voice that does not come go out 20 seconds after the first of them', async () => {
