@@ -128,6 +128,7 @@ def make_client(tmp_path, monkeypatch):
         monkeypatch.delenv('ONBOARDING_FEED_ENABLED', raising=False)
         monkeypatch.delenv('ONBOARDING_FEED_OFF', raising=False)
         monkeypatch.delenv('ONBOARDING_FEED_TENANTS', raising=False)
+        monkeypatch.setenv('ONBOARDING_FEED_IN_APP_TENANTS', '')
 
         monkeypatch.setattr(_vo, 'PATH', str(owner_file))
         monkeypatch.setattr(_vo, '_on_read_only_mount', lambda fd: True)
