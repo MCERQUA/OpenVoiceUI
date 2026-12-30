@@ -1167,3 +1167,227 @@ def test_publish_failure_never_crashes_and_dedupes_identical_retries(make_client
     assert block.exists()
     db_v, pub_v = _q._read_block_versions(st)
     assert db_v == pub_v
+
+
+# ── 11. Caller message_id identity + post-commit fault-injection matrix (all 7 post-commit steps)
+def test_caller_message_id_is_always_identity_for_ask_and_readback(make_client, monkeypatch):
+    c = make_client('test-dev', enable=True)
+    st = BizStore(c['db_dir'], c['tenant'])
+
+    # Ask with caller-supplied message_id while os.replace fails -> recover -> repeat SAME ask with SAME id
+    with monkeypatch.context() as mp:
+        mp.setattr(_q.os, 'replace', lambda *a, **k: (_ for _ in ()).throw(OSError('disk full')))
+        a1 = c['call']('POST', '/questions/company.name/ask', {'to': OWNER_PHONE, 'message_id': 'ask-fixed-1'})
+        assert a1.status_code == 201 and a1.get_json()['block_pending'] is True
+    assert _q.list_facts(st)['block_pending'] is False  # block recovered
+
+    # Repeating after recovery (even 4 times!) leaves ONE activity row, SAME answer, and never parks the question
+    for _ in range(4):
+        a_rep = c['call']('POST', '/questions/company.name/ask', {'to': OWNER_PHONE, 'message_id': 'ask-fixed-1'})
+        assert a_rep.status_code == 201
+        assert a_rep.get_json()['message_id'] == 'ask-fixed-1'
+        assert a_rep.get_json()['at'] == a1.get_json()['at']
+        assert a_rep.get_json()['text'] == a1.get_json()['text']
+        assert a_rep.get_json()['block_pending'] is False
+    assert sum(1 for e in _q._all_events(st) if e.get('message_id') == 'ask-fixed-1') == 1
+    assert _q.list_facts(st)['statuses']['company.name'] == 'open'  # 1 ask count, NOT parked (>= 3)
+
+    # Same message_id with OTHER content (different qid or on readback endpoint) -> 409 message_id_conflict
+    bad_qid = c['call']('POST', '/questions/company.address/ask', {'to': OWNER_PHONE, 'message_id': 'ask-fixed-1'})
+    assert bad_qid.status_code == 409 and bad_qid.get_json()['code'] == 'message_id_conflict'
+    bad_op = c['call']('POST', '/questions/company.name/readback', {'to': OWNER_PHONE, 'message_id': 'ask-fixed-1'})
+    assert bad_op.status_code == 409 and bad_op.get_json()['code'] == 'message_id_conflict'
+
+    # Without a given message_id, normal asks still create distinct events
+    u1 = c['call']('POST', '/questions/company.name/ask', {'to': OWNER_PHONE})
+    u2 = c['call']('POST', '/questions/company.name/ask', {'to': OWNER_PHONE})
+    assert u1.status_code == 201 and u2.status_code == 201
+    assert u1.get_json()['message_id'] != u2.get_json()['message_id']
+
+    # Read-back with caller-supplied message_id: replay after recovery & after answering, 409 on other content
+    c['tlog'].out(u2.get_json()['text'], to=OWNER_PHONE)
+    in_cand = c['tlog'].inbound('Acme Co', sender=OWNER_PHONE)
+    assert c['call']('POST', '/questions/answer', {'delivery_id': in_cand}, headers={'If-Match': 'none'}).status_code == 201
+
+    rb1 = c['call']('POST', '/questions/company.name/readback', {'to': OWNER_PHONE, 'message_id': 'rb-fixed-1'})
+    assert rb1.status_code == 201 and rb1.get_json()['message_id'] == 'rb-fixed-1'
+    assert _q.list_facts(st)['block_pending'] is False
+    rb2 = c['call']('POST', '/questions/company.name/readback', {'to': OWNER_PHONE, 'message_id': 'rb-fixed-1'})
+    assert rb2.status_code == 201
+    assert rb2.get_json()['message_id'] == 'rb-fixed-1' and rb2.get_json()['at'] == rb1.get_json()['at']
+    assert sum(1 for e in _q._all_events(st) if e.get('message_id') == 'rb-fixed-1') == 1
+
+    # Same readback id with OTHER content -> 409
+    bad_rb_qid = c['call']('POST', '/questions/booking.calendar/readback',
+                           {'to': OWNER_PHONE, 'choice': 'google', 'message_id': 'rb-fixed-1'})
+    assert bad_rb_qid.status_code == 409 and bad_rb_qid.get_json()['code'] == 'message_id_conflict'
+    bad_rb_as_ask = c['call']('POST', '/questions/company.name/ask', {'to': OWNER_PHONE, 'message_id': 'rb-fixed-1'})
+    assert bad_rb_as_ask.status_code == 409 and bad_rb_as_ask.get_json()['code'] == 'message_id_conflict'
+
+    # Even after the readback is answered, replaying the exact same readback message_id stays idempotent
+    c['tlog'].out(rb1.get_json()['text'], to=OWNER_PHONE)
+    in_yes = c['tlog'].inbound('Yes', sender=OWNER_PHONE)
+    assert c['call']('POST', '/questions/answer', {'delivery_id': in_yes}, headers={'If-Match': 'none'}).status_code == 201
+    rb3 = c['call']('POST', '/questions/company.name/readback', {'to': OWNER_PHONE, 'message_id': 'rb-fixed-1'})
+    assert rb3.status_code == 201 and rb3.get_json()['message_id'] == 'rb-fixed-1'
+    assert sum(1 for e in _q._all_events(st) if e.get('message_id') == 'rb-fixed-1') == 1
+
+
+def test_post_commit_mark_db_error_and_retry_replay(make_client, monkeypatch, caplog):
+    import logging
+
+    c = make_client('test-dev', enable=True)
+    st = BizStore(c['db_dir'], c['tenant'])
+    _, _ = _ask_and_reply(c, 'company.name', 'Example')
+    rb = c['call']('POST', '/questions/company.name/readback', {'to': OWNER_PHONE})
+    assert rb.status_code == 201
+    c['tlog'].out(rb.get_json()['text'], to=OWNER_PHONE)
+    yes_id = c['tlog'].inbound('Yes', sender=OWNER_PHONE)
+
+    # DB OperationalError inside _mark_block_published after answer commit -> 201 + block_pending=True (no exception)
+    with caplog.at_level(logging.WARNING, logger='services.biz.questions'):
+        with monkeypatch.context() as mp:
+            mp.setattr(_q, '_mark_block_published',
+                       lambda *a, **k: (_ for _ in ()).throw(sqlite3.OperationalError('db locked')))
+            r1 = c['call']('POST', '/questions/answer', {'delivery_id': yes_id}, headers={'If-Match': 'none'})
+    assert r1.status_code == 201
+    assert r1.get_json()['fact']['status'] == 'answered'
+    assert r1.get_json()['block_pending'] is True
+    assert 'mark_published' in r1.get_json()['block_pending_reason']
+    db_v1, pub_v1 = _q._read_block_versions(st)
+    assert db_v1 > pub_v1
+
+    # Retrying the exact same answer call after recovery returns 201 (NOT 409!), same fact id, heals publish mark
+    r2 = c['call']('POST', '/questions/answer', {'delivery_id': yes_id}, headers={'If-Match': 'none'})
+    assert r2.status_code == 201
+    assert r2.get_json()['fact']['id'] == r1.get_json()['fact']['id']
+    assert r2.get_json()['block_pending'] is False
+    db_v2, pub_v2 = _q._read_block_versions(st)
+    assert db_v2 == pub_v2
+
+    # Same for retract: _mark_block_published error -> 201 + block_pending=True; retry -> 201 (NOT 409!), same row id
+    fid = r1.get_json()['fact']['id']
+    with monkeypatch.context() as mp:
+        mp.setattr(_q, '_mark_block_published',
+                   lambda *a, **k: (_ for _ in ()).throw(sqlite3.OperationalError('db locked')))
+        u1 = c['call']('POST', '/questions/company.name/retract', {}, headers={'If-Match': fid})
+    assert u1.status_code == 201 and u1.get_json()['block_pending'] is True
+    u2 = c['call']('POST', '/questions/company.name/retract', {}, headers={'If-Match': fid})
+    assert u2.status_code == 201 and u2.get_json()['row']['id'] == u1.get_json()['row']['id']
+    assert u2.get_json()['block_pending'] is False
+    assert len(set(_q._read_block_versions(st))) == 1
+
+
+@pytest.mark.parametrize('fault_step', [
+    'off_check',
+    'fast_precheck_read',
+    'lock_acquire',
+    'snapshot_read',
+    'file_write_replace',
+    'mark_published',
+    'unlock',
+])
+def test_every_post_commit_step_fault_injected_never_raises(make_client, monkeypatch, caplog, fault_step):
+    """Fault-inject each of the 7 post-commit steps in _sync_owner_facts_block and verify committed calls never raise."""
+    import logging
+
+    c = make_client('test-dev', enable=True)
+    st = BizStore(c['db_dir'], c['tenant'])
+    _, _ = _ask_and_reply(c, 'company.name', 'Acme Co')
+    rb = c['call']('POST', '/questions/company.name/readback', {'to': OWNER_PHONE})
+    assert rb.status_code == 201
+    c['tlog'].out(rb.get_json()['text'], to=OWNER_PHONE)
+    yes_id = c['tlog'].inbound('Yes', sender=OWNER_PHONE)
+
+    with caplog.at_level(logging.WARNING, logger='services.biz.questions'):
+        with monkeypatch.context() as mp:
+            if fault_step == 'off_check':
+                orig_off = _q.off_reason
+                in_sync = {'active': False}
+                orig_sync = _q._sync_owner_facts_block
+
+                def wrapped_sync(*a, **k):
+                    in_sync['active'] = True
+                    try:
+                        return orig_sync(*a, **k)
+                    finally:
+                        in_sync['active'] = False
+
+                def faulty_off(s):
+                    if in_sync['active']:
+                        raise OSError('stat failed')
+                    return orig_off(s)
+
+                mp.setattr(_q, '_sync_owner_facts_block', wrapped_sync)
+                mp.setattr(_q, 'off_reason', faulty_off)
+
+            elif fault_step in ('fast_precheck_read', 'snapshot_read'):
+                orig_read = BizStore._read
+                calls = {'n': 0}
+                target_n = 1 if fault_step == 'fast_precheck_read' else 2
+                in_sync = {'active': False}
+                orig_sync = _q._sync_owner_facts_block
+
+                def wrapped_sync(*a, **k):
+                    in_sync['active'] = True
+                    try:
+                        return orig_sync(*a, **k)
+                    finally:
+                        in_sync['active'] = False
+
+                def faulty_read(self):
+                    if in_sync['active']:
+                        calls['n'] += 1
+                        if calls['n'] == target_n:
+                            raise sqlite3.OperationalError(f'{fault_step} busy')
+                    return orig_read(self)
+
+                mp.setattr(_q, '_sync_owner_facts_block', wrapped_sync)
+                mp.setattr(BizStore, '_read', faulty_read)
+
+            elif fault_step == 'lock_acquire':
+                orig_flock = _q.fcntl.flock
+
+                def fail_lock(fd, op):
+                    if op == _q.fcntl.LOCK_EX:
+                        raise OSError('flock EX failed')
+                    return orig_flock(fd, op)
+
+                mp.setattr(_q.fcntl, 'flock', fail_lock)
+
+            elif fault_step == 'file_write_replace':
+                mp.setattr(_q.os, 'replace', lambda *a, **k: (_ for _ in ()).throw(OSError('ENOSPC')))
+
+            elif fault_step == 'mark_published':
+                mp.setattr(_q, '_mark_block_published',
+                           lambda *a, **k: (_ for _ in ()).throw(sqlite3.OperationalError('db locked')))
+
+            elif fault_step == 'unlock':
+                orig_flock = _q.fcntl.flock
+
+                def fail_unlock(fd, op):
+                    if op == _q.fcntl.LOCK_UN:
+                        raise OSError('flock UN failed')
+                    return orig_flock(fd, op)
+
+                mp.setattr(_q.fcntl, 'flock', fail_unlock)
+
+            resp = c['call']('POST', '/questions/answer', {'delivery_id': yes_id}, headers={'If-Match': 'none'})
+
+    assert resp.status_code == 201
+    body = resp.get_json()
+    assert body['fact']['status'] == 'answered' and body['fact']['value'] == 'Acme Co'
+    if fault_step == 'unlock':
+        # Publish and mark already succeeded before unlock failed; warning logged and no crash
+        assert body['block_pending'] is False
+        assert any('failed to unlock owner-facts-block lock' in rec.getMessage() for rec in caplog.records)
+    else:
+        assert body['block_pending'] is True
+        assert fault_step in body['block_pending_reason']
+        assert any('failed to publish owner-facts-block' in rec.getMessage() for rec in caplog.records)
+        # Next clean retry recovers without 409
+        retry_resp = c['call']('POST', '/questions/answer', {'delivery_id': yes_id}, headers={'If-Match': 'none'})
+        assert retry_resp.status_code == 201
+        assert retry_resp.get_json()['fact']['id'] == body['fact']['id']
+        assert retry_resp.get_json()['block_pending'] is False
+        assert len(set(_q._read_block_versions(st))) == 1

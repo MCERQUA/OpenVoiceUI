@@ -155,6 +155,7 @@ _LINE_BREAK_RE = re.compile(r'[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]+')
 _CTRL_RE = re.compile(r'[\x00-\x1f\x7f]+')
 
 _catalog_cache: dict[str, tuple[float, dict]] = {}
+_LAST_PUBLISH_FAIL_VER: dict[str, int] = {}
 
 
 class QuestionError(Exception):
@@ -843,6 +844,120 @@ def _attach_block_status(out: dict, pending: bool, reason: str) -> dict:
     return out
 
 
+def _ensure_last_commit_table(conn) -> None:
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS owner_facts_last_commit ("
+        "tenant TEXT PRIMARY KEY, "
+        "qid TEXT NOT NULL, "
+        "op TEXT NOT NULL, "
+        "ref TEXT NOT NULL, "
+        "if_match TEXT NOT NULL, "
+        "record_id TEXT NOT NULL, "
+        "db_version INTEGER NOT NULL, "
+        "publish_failed INTEGER NOT NULL DEFAULT 0)"
+    )
+
+
+def _record_last_commit(conn, tenant: str, *, qid: str, op: str, ref: str,
+                        if_match: str, record_id: str, db_version: int) -> None:
+    _ensure_last_commit_table(conn)
+    conn.execute(
+        "INSERT INTO owner_facts_last_commit "
+        "(tenant, qid, op, ref, if_match, record_id, db_version, publish_failed) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, 0) "
+        "ON CONFLICT(tenant) DO UPDATE SET "
+        "qid=excluded.qid, op=excluded.op, ref=excluded.ref, if_match=excluded.if_match, "
+        "record_id=excluded.record_id, db_version=excluded.db_version, publish_failed=0",
+        (tenant, qid, op, ref, if_match, record_id, int(db_version)),
+    )
+
+
+def _read_last_commit(conn, tenant: str) -> dict | None:
+    try:
+        row = conn.execute(
+            "SELECT qid, op, ref, if_match, record_id, db_version, publish_failed "
+            "FROM owner_facts_last_commit WHERE tenant = ?",
+            (tenant,),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    if not row:
+        return None
+    return {
+        'qid': row[0],
+        'op': row[1],
+        'ref': row[2],
+        'if_match': row[3],
+        'record_id': row[4],
+        'db_version': int(row[5] or 0),
+        'publish_failed': bool(row[6]),
+    }
+
+
+def _mark_last_commit_publish_failed(store) -> None:
+    """Record that the latest committed block version failed to publish (distinguishes a real
+    post-commit failure retry from a concurrent racing process that has not finished publishing yet)."""
+    db_ver = 0
+    try:
+        db_ver, _ = _read_block_versions(store)
+    except Exception:  # noqa: BLE001
+        pass
+    if db_ver > 0:
+        _LAST_PUBLISH_FAIL_VER[str(store.path)] = db_ver
+    else:
+        _LAST_PUBLISH_FAIL_VER[str(store.path)] = -1
+    # Best-effort persist in SQLite (survives restart when filesystem failed)
+    try:
+        with store._tx() as conn:
+            _ensure_last_commit_table(conn)
+            conn.execute(
+                "UPDATE owner_facts_last_commit SET publish_failed = 1 WHERE tenant = ?",
+                (store.tenant,),
+            )
+    except Exception:  # noqa: BLE001
+        pass
+    # Best-effort persist marker file (survives restart when SQLite publish-mark failed)
+    try:
+        if db_ver > 0:
+            p = Path(store.path).parent / '.owner-facts-block.pending'
+            fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix='.owner-facts-pending.', suffix='.tmp')
+            try:
+                with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                    f.write(f'{db_ver}\n')
+                os.chmod(tmp, 0o644)
+                os.replace(tmp, p)
+            except Exception:  # noqa: BLE001
+                if os.path.exists(tmp):
+                    try:
+                        os.rename(tmp, tmp + '.aborted')
+                    except OSError:
+                        pass
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _is_commit_publish_failed(store, lc: dict) -> bool:
+    if lc.get('publish_failed'):
+        return True
+    mem_v = _LAST_PUBLISH_FAIL_VER.get(str(store.path))
+    if mem_v is not None and (mem_v == -1 or mem_v == lc['db_version']):
+        return True
+    try:
+        p = Path(store.path).parent / '.owner-facts-block.pending'
+        if p.is_file():
+            raw = p.read_text(encoding='utf-8').strip()
+            if raw.isdigit() and int(raw) == lc['db_version']:
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def _public_fact(row: dict) -> dict:
+    """Strip internal tracking fields (underscore-prefixed) before returning a fact/retract row to callers."""
+    return {k: v for k, v in row.items() if not k.startswith('_')}
+
+
 def _sync_owner_facts_block(store, cat: QuestionCatalog | None = None,
                             booking_enabled: bool | None = None) -> tuple[Path | None, bool, str]:
     """Publish `<db_dir>/owner-facts-block.md` whenever feed is ON and either `db_version > published_version`,
@@ -850,36 +965,42 @@ def _sync_owner_facts_block(store, cat: QuestionCatalog | None = None,
     missing / differs by content hash from what the DB says should stand there.
 
     Serialized under cross-process `flock` so an older version can never overwrite a newer one (lock order is
-    always `flock -> sqlite`). Never raises on filesystem `OSError`: logs the failure, leaves the publish mark
-    open, and returns `(None, True, plain_reason)` so callers still return their committed result. With the
-    feed OFF nothing is written and the mark stays open.
+    always `flock -> sqlite`). Never raises ANY error after a DB commit (filesystem, DB read, or publish-mark
+    DB write): logs a warning, leaves the publish mark open, and returns `(None, True, plain_reason)` so
+    callers always return their committed result. With the feed OFF nothing is written and the mark stays open.
     """
-    if off_reason(store) is not None:
-        return None, False, ''
-    cat = cat or load_catalog()
-    out_dir = Path(store.path).parent
-    out_path = out_dir / 'owner-facts-block.md'
-
-    # Fast read-only pre-check (no flock, no write) when version is current AND disk content hash matches DB.
-    with store._read() as conn:
-        db_ver, pub_ver = _read_block_versions(store, conn=conn)
-        if db_ver > 0 and db_ver <= pub_ver:
-            facts = _all_facts(store, conn=conn, reconcile=False)
-            events = _all_events(store, conn=conn)
-            expected_hash = hashlib.sha256(
-                _build_owner_facts_block_bytes(cat, facts, events, booking_enabled=booking_enabled)
-            ).hexdigest()
-            if _disk_file_sha256(out_path) == expected_hash:
-                return out_path, False, ''
-
+    stage = 'off_check'
     try:
+        if off_reason(store) is not None:
+            return None, False, ''
+        stage = 'catalog_load'
+        cat = cat or load_catalog()
+        out_dir = Path(store.path).parent
+        out_path = out_dir / 'owner-facts-block.md'
+
+        # Fast read-only pre-check (no flock, no write) when version is current AND disk content hash matches DB.
+        stage = 'fast_precheck_read'
+        with store._read() as conn:
+            db_ver, pub_ver = _read_block_versions(store, conn=conn)
+            if db_ver > 0 and db_ver <= pub_ver:
+                facts = _all_facts(store, conn=conn, reconcile=False)
+                events = _all_events(store, conn=conn)
+                expected_hash = hashlib.sha256(
+                    _build_owner_facts_block_bytes(cat, facts, events, booking_enabled=booking_enabled)
+                ).hexdigest()
+                if _disk_file_sha256(out_path) == expected_hash:
+                    return out_path, False, ''
+
+        stage = 'lock_acquire'
         out_dir.mkdir(parents=True, exist_ok=True)
         lock_path = out_dir / '.owner-facts-block.lock'
         with open(lock_path, 'a+', encoding='utf-8') as lf:
             fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
             try:
+                stage = 'off_recheck'
                 if off_reason(store) is not None:
                     return None, False, ''
+                stage = 'snapshot_read'
                 with store._read() as conn:
                     snap_db, snap_pub = _read_block_versions(store, conn=conn)
                     facts = _all_facts(store, conn=conn, reconcile=False)
@@ -893,10 +1014,12 @@ def _sync_owner_facts_block(store, cat: QuestionCatalog | None = None,
 
                 target_db = snap_db if snap_db > 0 else _legacy_block_version(facts)
 
+                stage = 'off_recheck_before_write'
                 if off_reason(store) is not None:
                     return None, False, ''
 
                 if disk_hash != expected_hash or snap_db > snap_pub or snap_db == 0:
+                    stage = 'file_write_replace'
                     fd, tmp = tempfile.mkstemp(dir=str(out_dir), prefix='.owner-facts-block.', suffix='.tmp')
                     try:
                         with os.fdopen(fd, 'wb') as f:
@@ -910,12 +1033,31 @@ def _sync_owner_facts_block(store, cat: QuestionCatalog | None = None,
                             except OSError:
                                 pass
                         raise
+                stage = 'mark_published'
                 _mark_block_published(store, target_db)
             finally:
-                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
-    except OSError as exc:
-        logger.warning('onboarding_feed: failed to publish owner-facts-block for tenant=%s: %s', store.tenant, exc)
-        return None, True, f'owner-facts-block could not be written ({type(exc).__name__}); will retry on next read or write'
+                try:
+                    fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+                except OSError as unlock_exc:
+                    logger.warning(
+                        'onboarding_feed: failed to unlock owner-facts-block lock for tenant=%s: %s',
+                        store.tenant,
+                        unlock_exc,
+                    )
+    except Exception as exc:  # noqa: BLE001 — post-commit publish must never turn a committed write into an error
+        _mark_last_commit_publish_failed(store)
+        logger.warning(
+            'onboarding_feed: failed to publish owner-facts-block for tenant=%s (%s): %s',
+            store.tenant,
+            stage,
+            exc,
+        )
+        return (
+            None,
+            True,
+            f'owner-facts-block publish pending ({stage}: {type(exc).__name__}); will retry on next read or write',
+        )
+    _LAST_PUBLISH_FAIL_VER.pop(str(store.path), None)
     return out_path, False, ''
 
 
@@ -1089,7 +1231,7 @@ def ask_question(store, qid: str, body: dict | None, *, by: str, now: datetime |
     if status != 'yes':
         raise QuestionError(403, 'owner_not_verified', f'Recipient is not a verified owner phone: {reason}')
     norm_to = _vo.normalise_phone(to)
-    req_msg_id = body.get('message_id')
+    req_msg_id = str(body.get('message_id') or '').strip() or None
     with _feed_write_tx(store) as conn:
         _ensure_unique_ref_index(conn)
         facts = _all_facts(store, conn=conn, reconcile=False)
@@ -1103,26 +1245,49 @@ def ask_question(store, qid: str, body: dict | None, *, by: str, now: datetime |
         events = _all_events(store, conn=conn)
         fact_tip = facts[-1]['id'] if facts else ''
         fact_count = len(facts)
-        is_pending, _cur_db, cur_pub = _is_block_pending(store, conn, cat, facts, events)
-        q_events = [e for e in events if e.get('qid') == qid]
-        last_ev = q_events[-1] if q_events else None
-        reused = (
-            is_pending
-            and last_ev is not None
-            and last_ev.get('_type') == 'question_asked'
-            and (int(last_ev.get('_db_ver') or 0) > cur_pub or bool(last_ev.get('_pending_sync')))
-            and last_ev.get('channel') == channel
-            and last_ev.get('to') == norm_to
-            and last_ev.get('text') == text
-            and last_ev.get('_fact_tip') == fact_tip
-            and last_ev.get('_fact_count') == fact_count
-            and (req_msg_id is None or str(req_msg_id) == str(last_ev.get('message_id') or ''))
-        )
-        if reused:
-            msg_id = str(last_ev['message_id'])
-            at = str(last_ev['at'])
+        reused = False
+        if req_msg_id is not None:
+            # Caller-supplied message_id is ALWAYS the identity of that ask (regardless of block state,
+            # reads, recovery, or restart). Same content -> replay once; other content -> 409.
+            prev_ev = next((e for e in events if str(e.get('message_id') or '') == req_msg_id), None)
+            if prev_ev is not None:
+                same_ask = (
+                    prev_ev.get('_type') == 'question_asked'
+                    and prev_ev.get('qid') == qid
+                    and prev_ev.get('channel') == channel
+                    and prev_ev.get('to') == norm_to
+                    and prev_ev.get('text') == text
+                )
+                if not same_ask:
+                    raise QuestionError(
+                        409,
+                        'message_id_conflict',
+                        f'message_id {req_msg_id!r} was already used with different request content',
+                    )
+                msg_id = str(prev_ev['message_id'])
+                at = str(prev_ev['at'])
+                reused = True
         else:
-            msg_id = str(req_msg_id or f'ask-{uuid.uuid4().hex[:12]}')
+            is_pending, _cur_db, cur_pub = _is_block_pending(store, conn, cat, facts, events)
+            q_events = [e for e in events if e.get('qid') == qid]
+            last_ev = q_events[-1] if q_events else None
+            if (
+                is_pending
+                and last_ev is not None
+                and last_ev.get('_type') == 'question_asked'
+                and (int(last_ev.get('_db_ver') or 0) > cur_pub or bool(last_ev.get('_pending_sync')))
+                and last_ev.get('channel') == channel
+                and last_ev.get('to') == norm_to
+                and last_ev.get('text') == text
+                and last_ev.get('_fact_tip') == fact_tip
+                and last_ev.get('_fact_count') == fact_count
+            ):
+                msg_id = str(last_ev['message_id'])
+                at = str(last_ev['at'])
+                reused = True
+        if not reused:
+            is_pending_now, _cur_db, _cur_pub = _is_block_pending(store, conn, cat, facts, events)
+            msg_id = req_msg_id or f'ask-{uuid.uuid4().hex[:12]}'
             at = _iso(now)
             new_db_ver = _bump_block_version(conn, store.tenant)
             store.note_activity(
@@ -1140,7 +1305,7 @@ def ask_question(store, qid: str, body: dict | None, *, by: str, now: datetime |
                     '_db_ver': new_db_ver,
                     '_fact_tip': fact_tip,
                     '_fact_count': fact_count,
-                    '_pending_sync': bool(is_pending),
+                    '_pending_sync': bool(is_pending_now),
                 },
                 conn=conn,
             )
@@ -1166,7 +1331,7 @@ def send_readback(store, qid: str, body: dict | None, *, by: str, now: datetime 
     if status != 'yes':
         raise QuestionError(403, 'owner_not_verified', f'Recipient is not a verified owner phone: {reason}')
     norm_to = _vo.normalise_phone(to)
-    req_msg_id = body.get('message_id')
+    req_msg_id = str(body.get('message_id') or '').strip() or None
 
     choice = body.get('choice')
     with _feed_write_tx(store) as conn:
@@ -1177,7 +1342,16 @@ def send_readback(store, qid: str, body: dict | None, *, by: str, now: datetime 
             if _reconcile_late_failures_in_tx(store, conn, cat, facts, tx_transport['failed_delivery_ids'], now=now):
                 facts = _all_facts(store, conn=conn, reconcile=False)
         require_enabled(store)
+        events = _all_events(store, conn=conn)
+        prev_ev = (
+            next((e for e in events if str(e.get('message_id') or '') == req_msg_id), None)
+            if req_msg_id is not None
+            else None
+        )
+
         cand = None
+        no_cand = False
+        value, cand_id = '', None
         if choice is not None:
             c = cat.as_choice(qid, choice)
             if c is None:
@@ -1197,42 +1371,84 @@ def send_readback(store, qid: str, body: dict | None, *, by: str, now: datetime 
                     inv = next((f for f in facts if f.get('id') == inv_id), None)
                 if (inv is None or inv.get('status') != 'answered' or not inv.get('by_owner')
                         or not inv.get('value') or not cat.one_value(qid, str(inv['value']))):
-                    raise QuestionError(422, 'no_candidate', f'No stored owner value to read back for {qid}')
-                value = str(inv['value'])
-                cand_id = inv.get('built_from') or inv['id']
-                cand = inv
-        exact = bool(
-            (choice is None and cand is not None and cand.get('agreed'))
-            or (cand_id and any(f.get('built_from') == cand_id and f.get('agreed') for f in facts))
-        )
-        text = cat.readback_text(qid, value, exact=exact)
-        if not text:
-            raise QuestionError(422, 'cannot_readback', 'Value cannot be read back safely as a single fact')
-        events = _all_events(store, conn=conn)
+                    if prev_ev is None:
+                        raise QuestionError(422, 'no_candidate', f'No stored owner value to read back for {qid}')
+                    no_cand = True
+                else:
+                    value = str(inv['value'])
+                    cand_id = inv.get('built_from') or inv['id']
+                    cand = inv
+
+        if not no_cand:
+            exact = bool(
+                (choice is None and cand is not None and cand.get('agreed'))
+                or (cand_id and any(f.get('built_from') == cand_id and f.get('agreed') for f in facts))
+            )
+            text = cat.readback_text(qid, value, exact=exact)
+            if not text:
+                raise QuestionError(422, 'cannot_readback', 'Value cannot be read back safely as a single fact')
+        else:
+            exact = False
+            text = ''
+
         fact_tip = facts[-1]['id'] if facts else ''
         fact_count = len(facts)
-        is_pending, cur_db, cur_pub = _is_block_pending(store, conn, cat, facts, events)
-        q_events = [e for e in events if e.get('qid') == qid]
-        last_ev = q_events[-1] if q_events else None
-        reused = (
-            is_pending
-            and last_ev is not None
-            and last_ev.get('_type') == 'question_readback'
-            and (int(last_ev.get('_db_ver') or 0) > cur_pub or bool(last_ev.get('_pending_sync')))
-            and last_ev.get('channel') == channel
-            and last_ev.get('to') == norm_to
-            and last_ev.get('value') == value
-            and bool(last_ev.get('exact', False)) == exact
-            and last_ev.get('text') == text
-            and last_ev.get('_fact_tip') == fact_tip
-            and last_ev.get('_fact_count') == fact_count
-            and (req_msg_id is None or str(req_msg_id) == str(last_ev.get('message_id') or ''))
-        )
-        if reused:
-            msg_id = str(last_ev['message_id'])
-            at = str(last_ev['at'])
-        else:
-            msg_id = str(req_msg_id or f'rb-{uuid.uuid4().hex[:12]}')
+        reused = False
+        if prev_ev is not None:
+            # Caller-supplied message_id is ALWAYS the identity of that read-back. Same content -> replay; other -> 409.
+            if no_cand:
+                same_rb = (
+                    prev_ev.get('_type') == 'question_readback'
+                    and prev_ev.get('qid') == qid
+                    and prev_ev.get('channel') == channel
+                    and prev_ev.get('to') == norm_to
+                    and prev_ev.get('_req_choice') is None
+                )
+            else:
+                same_rb = (
+                    prev_ev.get('_type') == 'question_readback'
+                    and prev_ev.get('qid') == qid
+                    and prev_ev.get('channel') == channel
+                    and prev_ev.get('to') == norm_to
+                    and prev_ev.get('value') == value
+                    and bool(prev_ev.get('exact', False)) == exact
+                    and prev_ev.get('text') == text
+                )
+            if not same_rb:
+                raise QuestionError(
+                    409,
+                    'message_id_conflict',
+                    f'message_id {req_msg_id!r} was already used with different request content',
+                )
+            msg_id = str(prev_ev['message_id'])
+            at = str(prev_ev['at'])
+            value = str(prev_ev['value'])
+            exact = bool(prev_ev.get('exact', False))
+            text = str(prev_ev['text'])
+            reused = True
+        elif req_msg_id is None:
+            is_pending, cur_db, cur_pub = _is_block_pending(store, conn, cat, facts, events)
+            q_events = [e for e in events if e.get('qid') == qid]
+            last_ev = q_events[-1] if q_events else None
+            if (
+                is_pending
+                and last_ev is not None
+                and last_ev.get('_type') == 'question_readback'
+                and (int(last_ev.get('_db_ver') or 0) > cur_pub or bool(last_ev.get('_pending_sync')))
+                and last_ev.get('channel') == channel
+                and last_ev.get('to') == norm_to
+                and last_ev.get('value') == value
+                and bool(last_ev.get('exact', False)) == exact
+                and last_ev.get('text') == text
+                and last_ev.get('_fact_tip') == fact_tip
+                and last_ev.get('_fact_count') == fact_count
+            ):
+                msg_id = str(last_ev['message_id'])
+                at = str(last_ev['at'])
+                reused = True
+        if not reused:
+            is_pending_now, cur_db, _cur_pub = _is_block_pending(store, conn, cat, facts, events)
+            msg_id = req_msg_id or f'rb-{uuid.uuid4().hex[:12]}'
             at = _iso(now)
             store.note_activity(
                 collection='owner_fact',
@@ -1249,10 +1465,11 @@ def send_readback(store, qid: str, body: dict | None, *, by: str, now: datetime 
                     'exact': exact,
                     'text': text,
                     'at': at,
+                    '_req_choice': None if choice is None else value,
                     '_db_ver': cur_db,
                     '_fact_tip': fact_tip,
                     '_fact_count': fact_count,
-                    '_pending_sync': bool(is_pending),
+                    '_pending_sync': bool(is_pending_now),
                 },
                 conn=conn,
             )
@@ -1386,153 +1603,190 @@ def answer_from_message(store, body: dict | None, *, if_match: str | None, by: s
         if not qid or qid not in cat.q:
             raise QuestionError(404, 'no_prior_question', 'Last outbound transport message is not a known catalog question')
 
-        # If-Match concurrency check
-        cur = _settled_answer(facts, qid)
-        expected_match = cur['id'] if cur else 'none'
-        if not if_match or if_match.strip() != expected_match:
-            raise QuestionError(409, 'if_match_conflict',
-                                f'If-Match must be {expected_match!r} (got {if_match!r})',
-                                expected=expected_match)
-
-        # Replay / chronological ordering guard: message or a newer message already filed for this qid
-        if any(f.get('qid') == qid and (f.get('ref') == delivery_id or int(f.get('event_seq') or 0) >= msg_seq) for f in facts):
-            raise QuestionError(409, 'message_already_used', 'This message or a newer one was already filed for this question')
-
-        # Thanks directly after a yes on the same line -> 200 idle, store nothing
-        if is_thanks(text) and cur is not None and cur.get('proof') == 'readback':
-            cur_ref = cur.get('ref')
-            cur_idx = next(
-                (i for i, m in enumerate(messages[:idx])
-                 if m['dir'] == 'in' and m['delivery_id'] == cur_ref and m['from'] == sender and m['to'] == biz_line),
-                None,
-            )
-            if cur_idx is not None:
-                between = [m for m in messages[cur_idx + 1:idx] if _same_thread(m, sender, biz_line)]
-                if not between:
-                    return {'status': 'idle', 'reason': 'only a thanks after the yes: nothing to store', 'fact': None}
-
-        # Verify owner phone proof from the router's carrier sender (365-day expiry + verified_at pre-date)
-        proof_status, proof_reason, _vdt = _vo.verify_phone_proof(sender, event_at=msg_dt, now=now)
-        if proof_status == 'proof_expired':
-            raise QuestionError(409, 'proof_expired', proof_reason)
-        if proof_status == 'predates_verification':
-            raise QuestionError(409, 'predates_verification', proof_reason)
-        is_owner = (proof_status == 'yes')
-
-        # 6-hour rule: strictly measured from read-back sent timestamp (`last_out['_dt']`)
-        # to the owner's reply timestamp (`msg_dt`), NOT when an agent later files the answer (`now`).
-        intervening = [m for m in messages[out_idx + 1:idx] if _same_thread(m, sender, biz_line)]
-        out_dt = last_out['_dt']
-        within_window = 0 <= (msg_dt - out_dt).total_seconds() <= READBACK_WINDOW_S
-        direct_yes = (
-            is_owner
-            and is_valid_readback
-            and not intervening
-            and within_window
-            and is_clear_yes(text)
+        # Pending-publish retry replay: if a previous identical call already committed this delivery_id
+        # against the same If-Match, and its post-commit publish/mark is still pending (db_ver > pub_ver),
+        # replay that committed result cleanly instead of returning 409.
+        replayed_fact = None
+        is_pending_now, _cur_db, cur_pub = _is_block_pending(
+            store, conn, cat, facts, events, booking_enabled=booking_enabled
         )
+        if is_pending_now and if_match:
+            lc = _read_last_commit(conn, store.tenant)
+            if (
+                lc is not None
+                and lc['op'] == 'answer'
+                and lc['qid'] == qid
+                and lc['ref'] == delivery_id
+                and lc['if_match'] == if_match.strip()
+                and lc['db_version'] > cur_pub
+                and _is_commit_publish_failed(store, lc)
+            ):
+                q_facts = [f for f in facts if f.get('qid') == qid]
+                if q_facts and q_facts[-1].get('id') == lc['record_id']:
+                    replayed_fact = q_facts[-1]
 
-        # Overtaken check: any later inbound transport message from the owner on this line after this yes blocks it
-        if direct_yes:
-            later_in = [
-                m for m in messages[idx + 1:]
-                if m['dir'] == 'in' and m['from'] == sender and m['to'] == biz_line
-            ]
-            if later_in:
-                raise QuestionError(409, 'overtaken_by_later_message',
-                                    'A later owner message arrived after this yes: read the value back again')
+        if replayed_fact is None:
+            # If-Match concurrency check
+            cur = _settled_answer(facts, qid)
+            expected_match = cur['id'] if cur else 'none'
+            if not if_match or if_match.strip() != expected_match:
+                raise QuestionError(409, 'if_match_conflict',
+                                    f'If-Match must be {expected_match!r} (got {if_match!r})',
+                                    expected=expected_match)
 
-        src = {
-            'channel': 'sms',
-            'ref': delivery_id,
-            'confidence': cat.ladder.get('owner_verbatim_own_channel', 0.95) if direct_yes else cat.ladder.get('owner_free_text', 0.75),
-            'words': text[:500],
-        }
+            # Replay / chronological ordering guard: message or a newer message already filed for this qid
+            if any(f.get('qid') == qid and (f.get('ref') == delivery_id or int(f.get('event_seq') or 0) >= msg_seq) for f in facts):
+                raise QuestionError(409, 'message_already_used', 'This message or a newer one was already filed for this question')
 
-        if direct_yes:
-            rb_val_s = str(rb_val)
-            cand_id = (matched_rb_act or {}).get('candidate_id') or ''
-            needs_second = cat.needs_exact(qid, rb_val_s) and not rb_exact
-            if needs_second:
+            # Thanks directly after a yes on the same line -> 200 idle, store nothing
+            if is_thanks(text) and cur is not None and cur.get('proof') == 'readback':
+                cur_ref = cur.get('ref')
+                cur_idx = next(
+                    (i for i, m in enumerate(messages[:idx])
+                     if m['dir'] == 'in' and m['delivery_id'] == cur_ref and m['from'] == sender and m['to'] == biz_line),
+                    None,
+                )
+                if cur_idx is not None:
+                    between = [m for m in messages[cur_idx + 1:idx] if _same_thread(m, sender, biz_line)]
+                    if not between:
+                        return {'status': 'idle', 'reason': 'only a thanks after the yes: nothing to store', 'fact': None}
+
+            # Verify owner phone proof from the router's carrier sender (365-day expiry + verified_at pre-date)
+            proof_status, proof_reason, _vdt = _vo.verify_phone_proof(sender, event_at=msg_dt, now=now)
+            if proof_status == 'proof_expired':
+                raise QuestionError(409, 'proof_expired', proof_reason)
+            if proof_status == 'predates_verification':
+                raise QuestionError(409, 'predates_verification', proof_reason)
+            is_owner = (proof_status == 'yes')
+
+            # 6-hour rule: strictly measured from read-back sent timestamp (`last_out['_dt']`)
+            # to the owner's reply timestamp (`msg_dt`), NOT when an agent later files the answer (`now`).
+            intervening = [m for m in messages[out_idx + 1:idx] if _same_thread(m, sender, biz_line)]
+            out_dt = last_out['_dt']
+            within_window = 0 <= (msg_dt - out_dt).total_seconds() <= READBACK_WINDOW_S
+            direct_yes = (
+                is_owner
+                and is_valid_readback
+                and not intervening
+                and within_window
+                and is_clear_yes(text)
+            )
+
+            # Overtaken check: any later inbound transport message from the owner on this line after this yes blocks it
+            if direct_yes:
+                later_in = [
+                    m for m in messages[idx + 1:]
+                    if m['dir'] == 'in' and m['from'] == sender and m['to'] == biz_line
+                ]
+                if later_in:
+                    raise QuestionError(409, 'overtaken_by_later_message',
+                                        'A later owner message arrived after this yes: read the value back again')
+
+            src = {
+                'channel': 'sms',
+                'ref': delivery_id,
+                'confidence': cat.ladder.get('owner_verbatim_own_channel', 0.95) if direct_yes else cat.ladder.get('owner_free_text', 0.75),
+                'words': text[:500],
+            }
+
+            if direct_yes:
+                rb_val_s = str(rb_val)
+                cand_id = (matched_rb_act or {}).get('candidate_id') or ''
+                needs_second = cat.needs_exact(qid, rb_val_s) and not rb_exact
+                if needs_second:
+                    row_data = {
+                        'qid': qid,
+                        'field': cat.q[qid].get('field', qid),
+                        'value': rb_val_s,
+                        'value_norm': _norm(rb_val_s),
+                        'status': 'confirm',
+                        'proof': '',
+                        'confidence': float(cat.ladder.get('owner_free_text', 0.75)),
+                        'words': text,
+                        'channel': 'sms',
+                        'ref': delivery_id,
+                        'by_owner': True,
+                        'built_from': cand_id,
+                        'readback_ref': last_out['delivery_id'],
+                        'agreed': True,
+                        'event_seq': msg_seq,
+                        'event_at': msg['at'],
+                        'catalog_version': cat.version,
+                    }
+                else:
+                    row_data = {
+                        'qid': qid,
+                        'field': cat.q[qid].get('field', qid),
+                        'value': rb_val_s,
+                        'value_norm': _norm(rb_val_s),
+                        'status': 'answered',
+                        'proof': 'readback',
+                        'confidence': float(cat.ladder.get('owner_verbatim_own_channel', 0.95)),
+                        'words': text,
+                        'channel': 'sms',
+                        'ref': delivery_id,
+                        'by_owner': True,
+                        'supersedes': cur['id'] if cur else '',
+                        'built_from': cand_id,
+                        'readback_ref': last_out['delivery_id'],
+                        'agreed': False,
+                        'event_seq': msg_seq,
+                        'event_at': msg['at'],
+                        'catalog_version': cat.version,
+                    }
+            else:
+                val = cat.stated_value(qid, text)
                 row_data = {
                     'qid': qid,
                     'field': cat.q[qid].get('field', qid),
-                    'value': rb_val_s,
-                    'value_norm': _norm(rb_val_s),
+                    'value': val or '',
+                    'value_norm': _norm(val) if val else '',
                     'status': 'confirm',
                     'proof': '',
-                    'confidence': float(cat.ladder.get('owner_free_text', 0.75)),
+                    'confidence': float(cat.ladder.get('owner_free_text', 0.75)) if is_owner else 0.5,
                     'words': text,
                     'channel': 'sms',
                     'ref': delivery_id,
-                    'by_owner': True,
-                    'built_from': cand_id,
-                    'readback_ref': last_out['delivery_id'],
-                    'agreed': True,
-                    'event_seq': msg_seq,
-                    'event_at': msg['at'],
-                    'catalog_version': cat.version,
-                }
-            else:
-                row_data = {
-                    'qid': qid,
-                    'field': cat.q[qid].get('field', qid),
-                    'value': rb_val_s,
-                    'value_norm': _norm(rb_val_s),
-                    'status': 'answered',
-                    'proof': 'readback',
-                    'confidence': float(cat.ladder.get('owner_verbatim_own_channel', 0.95)),
-                    'words': text,
-                    'channel': 'sms',
-                    'ref': delivery_id,
-                    'by_owner': True,
-                    'supersedes': cur['id'] if cur else '',
-                    'built_from': cand_id,
-                    'readback_ref': last_out['delivery_id'],
+                    'by_owner': is_owner,
                     'agreed': False,
                     'event_seq': msg_seq,
                     'event_at': msg['at'],
                     'catalog_version': cat.version,
                 }
-        else:
-            val = cat.stated_value(qid, text)
-            row_data = {
-                'qid': qid,
-                'field': cat.q[qid].get('field', qid),
-                'value': val or '',
-                'value_norm': _norm(val) if val else '',
-                'status': 'confirm',
-                'proof': '',
-                'confidence': float(cat.ladder.get('owner_free_text', 0.75)) if is_owner else 0.5,
-                'words': text,
-                'channel': 'sms',
-                'ref': delivery_id,
-                'by_owner': is_owner,
-                'agreed': False,
-                'event_seq': msg_seq,
-                'event_at': msg['at'],
-                'catalog_version': cat.version,
-            }
 
-        try:
-            rec = store.create('owner_fact', row_data, by=by, source=src, agent=agent, route=True, conn=conn)
-        except sqlite3.IntegrityError:
-            raise QuestionError(409, 'message_already_used', 'This message was already filed for this question') from None
-        _bump_block_version(conn, store.tenant)
+            try:
+                rec = store.create('owner_fact', row_data, by=by, source=src, agent=agent, route=True, conn=conn)
+            except sqlite3.IntegrityError:
+                raise QuestionError(409, 'message_already_used', 'This message was already filed for this question') from None
+            new_db_ver = _bump_block_version(conn, store.tenant)
+            _record_last_commit(
+                conn,
+                store.tenant,
+                qid=qid,
+                op='answer',
+                ref=delivery_id,
+                if_match=if_match.strip(),
+                record_id=rec['id'],
+                db_version=new_db_ver,
+            )
 
     block_path, pending, pending_reason = _unpack_sync(
         _sync_owner_facts_block(store, cat, booking_enabled=booking_enabled)
     )
     out_block = str(block_path or (Path(store.path).parent / 'owner-facts-block.md'))
 
+    if replayed_fact is not None:
+        fact_out = _public_fact(replayed_fact)
+    else:
+        fact_out = {'id': rec['id'], **_public_fact(rec['data'])}
     mem_line = (
-        f"Owner confirmed {qid} = {_one_line_plain(row_data['value'])} (via readback {delivery_id})"
-        if row_data['status'] == 'answered'
-        else f"Owner replied for {qid}: {_one_line_plain(row_data['value'] or text[:80])} (needs read-back confirmation)"
+        f"Owner confirmed {qid} = {_one_line_plain(fact_out['value'])} (via readback {delivery_id})"
+        if fact_out['status'] == 'answered'
+        else f"Owner replied for {qid}: {_one_line_plain(fact_out.get('value') or fact_out.get('words', '')[:80])} (needs read-back confirmation)"
     )
     return _attach_block_status({
         'status': 'stored',
-        'fact': {'id': rec['id'], **rec['data']},
+        'fact': fact_out,
         'memory_line': mem_line,
         'owner_facts_block': out_block,
     }, pending, pending_reason)
@@ -1556,76 +1810,111 @@ def retract_fact(store, qid: str, body: dict | None, *, if_match: str | None, by
     reason = _one_line_plain((body or {}).get('reason') or 'retracted')[:300] or 'retracted'
     now_dt = now or datetime.now(timezone.utc)
 
+    replayed_row = None
     with store._tx() as conn:
         _ensure_unique_ref_index(conn)
         facts = _all_facts(store, conn=conn, reconcile=False)
-        cur = _settled_answer(facts, qid)
-        if cur is None or not if_match or if_match.strip() != cur['id']:
-            raise QuestionError(409, 'if_match_conflict',
-                                f'If-Match must match current answer {cur["id"] if cur else "none"!r}')
-        seq = _next_retract_seq(facts, now_dt)
-        at = _iso(now_dt)
-        row_data = {
-            'qid': qid,
-            'field': cat.q[qid].get('field', qid),
-            'value': '',
-            'value_norm': '',
-            'status': 'retracted',
-            'proof': '',
-            'confidence': 0.0,
-            'words': reason,
-            'channel': 'retract',
-            'ref': cur['id'],
-            'by_owner': not agent,
-            'retracts': cur['id'],
-            'event_seq': seq,
-            'event_at': at,
-            'catalog_version': cat.version,
-        }
-        src = {'channel': 'web', 'ref': cur['id'], 'confidence': 1.0, 'words': reason}
-        rec = store.create('owner_fact', row_data, by=by, source=src, agent=agent, route=True, conn=conn)
-        facts_after = _all_facts(store, conn=conn, reconcile=False)
-        tx_transport, _ = _transport.load(store.tenant)
-        failed_ids = tx_transport['failed_delivery_ids'] if tx_transport else frozenset()
-        while failed_ids:
-            cand_prev = _settled_answer(facts_after, qid)
-            if not cand_prev or cand_prev.get('proof') != 'readback':
-                break
-            prev_rb = str(cand_prev.get('readback_ref') or '').strip()
-            if not prev_rb or prev_rb not in failed_ids:
-                break
-            inv_seq = min(int(cand_prev.get('event_seq') or 0) + 1, seq - 1)
-            inv_data = {
+        if off_reason(store) is None and if_match:
+            events = _all_events(store, conn=conn)
+            is_pending_now, _cur_db, cur_pub = _is_block_pending(store, conn, cat, facts, events)
+            if is_pending_now:
+                lc = _read_last_commit(conn, store.tenant)
+                if (
+                    lc is not None
+                    and lc['op'] == 'retract'
+                    and lc['qid'] == qid
+                    and lc['if_match'] == if_match.strip()
+                    and lc['db_version'] > cur_pub
+                    and _is_commit_publish_failed(store, lc)
+                ):
+                    q_facts = [f for f in facts if f.get('qid') == qid]
+                    matched_ret = next((f for f in q_facts if f.get('id') == lc['record_id']), None)
+                    if matched_ret is not None:
+                        ret_seq = int(matched_ret.get('event_seq') or 0)
+                        if not any(int(f.get('event_seq') or 0) > ret_seq for f in q_facts):
+                            replayed_row = matched_ret
+
+        if replayed_row is not None:
+            prev = _settled_answer(facts, qid)
+        else:
+            cur = _settled_answer(facts, qid)
+            if cur is None or not if_match or if_match.strip() != cur['id']:
+                raise QuestionError(409, 'if_match_conflict',
+                                    f'If-Match must match current answer {cur["id"] if cur else "none"!r}')
+            seq = _next_retract_seq(facts, now_dt)
+            at = _iso(now_dt)
+            row_data = {
                 'qid': qid,
-                'field': cand_prev.get('field') or cat.q.get(qid, {}).get('field', qid),
+                'field': cat.q[qid].get('field', qid),
                 'value': '',
                 'value_norm': '',
-                'status': 'needs-read-back',
+                'status': 'retracted',
                 'proof': '',
                 'confidence': 0.0,
-                'words': f'read-back {prev_rb} failed at carrier',
-                'channel': 'reconciler',
-                'ref': f"delivery_failed:{prev_rb}:{cand_prev['id']}",
-                'by_owner': False,
-                'invalidates': cand_prev['id'],
-                'readback_ref': prev_rb,
-                'event_seq': inv_seq,
+                'words': reason,
+                'channel': 'retract',
+                'ref': cur['id'],
+                'by_owner': not agent,
+                'retracts': cur['id'],
+                'event_seq': seq,
                 'event_at': at,
                 'catalog_version': cat.version,
             }
-            inv_src = {'channel': 'sms', 'ref': prev_rb, 'confidence': 1.0, 'words': 'read-back delivery failed'}
-            try:
-                store.create('owner_fact', inv_data, by='system', source=inv_src, agent=False, route=True, conn=conn)
-            except sqlite3.IntegrityError:
-                break
+            src = {'channel': 'web', 'ref': cur['id'], 'confidence': 1.0, 'words': reason}
+            rec = store.create('owner_fact', row_data, by=by, source=src, agent=agent, route=True, conn=conn)
             facts_after = _all_facts(store, conn=conn, reconcile=False)
-        _bump_block_version(conn, store.tenant)
-        prev = _settled_answer(facts_after, qid)
+            tx_transport, _ = _transport.load(store.tenant)
+            failed_ids = tx_transport['failed_delivery_ids'] if tx_transport else frozenset()
+            while failed_ids:
+                cand_prev = _settled_answer(facts_after, qid)
+                if not cand_prev or cand_prev.get('proof') != 'readback':
+                    break
+                prev_rb = str(cand_prev.get('readback_ref') or '').strip()
+                if not prev_rb or prev_rb not in failed_ids:
+                    break
+                inv_seq = min(int(cand_prev.get('event_seq') or 0) + 1, seq - 1)
+                inv_data = {
+                    'qid': qid,
+                    'field': cand_prev.get('field') or cat.q.get(qid, {}).get('field', qid),
+                    'value': '',
+                    'value_norm': '',
+                    'status': 'needs-read-back',
+                    'proof': '',
+                    'confidence': 0.0,
+                    'words': f'read-back {prev_rb} failed at carrier',
+                    'channel': 'reconciler',
+                    'ref': f"delivery_failed:{prev_rb}:{cand_prev['id']}",
+                    'by_owner': False,
+                    'invalidates': cand_prev['id'],
+                    'readback_ref': prev_rb,
+                    'event_seq': inv_seq,
+                    'event_at': at,
+                    'catalog_version': cat.version,
+                }
+                inv_src = {'channel': 'sms', 'ref': prev_rb, 'confidence': 1.0, 'words': 'read-back delivery failed'}
+                try:
+                    store.create('owner_fact', inv_data, by='system', source=inv_src, agent=False, route=True, conn=conn)
+                except sqlite3.IntegrityError:
+                    break
+                facts_after = _all_facts(store, conn=conn, reconcile=False)
+            new_db_ver = _bump_block_version(conn, store.tenant)
+            _record_last_commit(
+                conn,
+                store.tenant,
+                qid=qid,
+                op='retract',
+                ref=cur['id'],
+                if_match=if_match.strip(),
+                record_id=rec['id'],
+                db_version=new_db_ver,
+            )
+            prev = _settled_answer(facts_after, qid)
 
     _bp, pending, pending_reason = _unpack_sync(_sync_owner_facts_block(store, cat))
+    row_out = _public_fact(replayed_row) if replayed_row is not None else {'id': rec['id'], **_public_fact(rec['data'])}
 
     return _attach_block_status({
-        'row': {'id': rec['id'], **rec['data']},
+        'row': row_out,
         'restore': prev['value'] if prev else None,
         'current_fact_id': prev['id'] if prev else 'none',
     }, pending, pending_reason)
