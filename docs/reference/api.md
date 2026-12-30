@@ -62,7 +62,8 @@ Main voice conversation endpoint. Sends a transcribed user message through the O
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `message` | string | yes | Transcribed user speech |
+| `message` | string | yes | Typed text or transcribed speech |
+| `lane` | string | no | Input source (`text` or `voice`). Stored as transcript metadata independent of reply audio. Missing or invalid values become `null`. Older records may omit the field. |
 | `tts_provider` | string | no | `supertonic` or `groq` (default from env) |
 | `voice` | string | no | Voice ID, e.g. `M1` (default: `M1`) |
 | `session_id` | string | no | Session identifier (default: `default`) |
