@@ -102,8 +102,8 @@
             .map((p) => p[1].app);
     }
 
-    /** The row of the connectors list that is this app, if there is one. */
-    function rowFor(app, connectors) {
+    /** The row of the connectors list, or of the logins the owner types in, that is this app, if there is one. */
+    function rowFor(app, connectors, logins) {
         const list = connectors || [];
         const builtin = list.find((c) => !c.custom && (app.rows || []).indexOf(c.id) !== -1 && (c.connected || c.live || c.platform_configured));
         if (builtin) return builtin;
@@ -112,7 +112,8 @@
             if (!host) return false;
             if (app.connect) return host === app.connect.host;
             return norm(c.name) === norm(app.name) && (app.sites || []).some((s) => host === s || host.endsWith('.' + s));
-        }) || null;
+        }) || (app.state === 'ready' ? null       // that way tests the key and gives the agent its tools
+            : (logins || []).find((l) => l.id === app.id || norm(l.name) === norm(app.name))) || null;
     }
 
     const linkHost = (url) => {
@@ -277,13 +278,13 @@
                 const f = this._cf;
                 if (f.failed) return '<div class="cm-notice warn" role="alert">' + LOAD_FAILED + '</div><button type="button" class="cm-btn cc-btn cc-wide" data-cf-retry="1">Try again</button>';
                 if (!f.directory) return '<div class="cm-notice">Loading...</div>';
-                const connectors = this.model.connectors;
+                const { connectors, logins } = this.model;
                 const app = f.app && this._cfApp(f.app);
                 if (app) {
-                    return detailHtml(app, { row: rowFor(app, connectors), canCreate: this.canCreate, busy: f.busy, error: f.error,
+                    return detailHtml(app, { row: rowFor(app, connectors, logins), canCreate: this.canCreate, busy: f.busy, error: f.error,
                         wished: (f.directory.wished || []).indexOf(app.id) !== -1 });
                 }
-                const rows = (apps) => '<ul class="cm-find-list">' + apps.map((a) => rowHtml(a, rowFor(a, connectors) ? 'mine' : a.state)).join('') + '</ul>';
+                const rows = (apps) => '<ul class="cm-find-list">' + apps.map((a) => rowHtml(a, rowFor(a, connectors, logins) ? 'mine' : a.state)).join('') + '</ul>';
                 if (!norm(f.query)) {
                     return '<div class="cm-section-label">Often used</div>' + rows((f.directory.often || []).map((id) => this._cfApp(id)).filter(Boolean)) +
                         '<p class="cc-small">Type a name, or what you need: invoices, texting, calendar.</p>';
@@ -320,6 +321,13 @@
             },
 
             _cfShow(id) {
+                const app = this._cfApp(id);
+                const row = app && rowFor(app, this.model.connectors, this.model.logins);
+                if (row && row.kind === 'login') {      // its fields are here already: straight to them, no page in between
+                    this.closeFinder();
+                    this.openExplorer(null, 'login:' + row.id);
+                    return;
+                }
                 Object.assign(this._cf, { app: id, error: '', listAt: (doc.getElementById('cm-finder-body') || {}).scrollTop || 0 });
                 this._cfDraw();
                 const body = doc.getElementById('cm-finder-body');

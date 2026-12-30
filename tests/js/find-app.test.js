@@ -54,7 +54,7 @@ function setup(connectors, options) {
   const fetch = async (url, opts) => {
     calls.push({ url, method: (opts && opts.method) || 'GET', headers: opts && opts.headers, body: opts && opts.body });
     if (o.answer) { const special = o.answer(url, opts); if (special) return special; }
-    if (url === '/api/vault/connectors') return ok({ connectors: connectors || [], removed: [], can_create: o.canCreate !== false, test_view: o.testView === true });
+    if (url === '/api/vault/connectors') return ok({ connectors: connectors || [], removed: [], logins: o.logins || [], can_create: o.canCreate !== false, test_view: o.testView === true });
     if (url.startsWith('/api/plugins')) return ok({ plugins: [] });
     if (url === '/api/vault/apps') return ok(Object.assign({ wished: [] }, o.directory || directory));
     return ok({ ok: true, id: 'cx_stripe' });
@@ -155,6 +155,19 @@ async function run() {
   const own = { id: 'cx_stripe', name: 'Stripe', custom: { card: { host: 'api.stripe.com' } } };
   check('a connector the owner made is found by its address', finder.rowFor(app('Stripe'), [own]) === own &&
     finder.rowFor(app('Stripe'), [{ id: 'cx_x', name: 'Stripe', custom: { card: { host: 'api.stripe.com.evil.example' } } }]) === null);
+
+  // ---- a login the owner types in: the search leads to its fields ----
+  const login = (id, name) => ({ id, name, type: 'multi_field', fields: [{ id: 'client_id', name: 'Client ID', secret: false }, { id: 'jwt', name: 'JWT' }] });
+  t = await open([], { logins: [login('ringcentral', 'RingCentral')] });
+  t.ctrl.findType('ringcentral');
+  check('a login of this account says so on its row', /data-cf-app="ringcentral".*?cm-find-state mine">In your list/s.test(body(t)), body(t));
+  t.ctrl._cfClick(click({ 'data-cf-app': 'ringcentral' }));
+  check('... and pressing it opens its fields at once', !t.ctrl.finderOpen && t.ctrl.modalOpen && t.ctrl.drawerKey === 'login:ringcentral');
+  check('... with the fields on the screen', /Client ID/.test(t.els['cm-explorer-modal'].innerHTML) && /JWT/.test(t.els['cm-explorer-modal'].innerHTML), t.els['cm-explorer-modal'].innerHTML.slice(0, 300));
+  t = await open([], { logins: [login('stripe', 'Stripe')] });
+  t.ctrl.findType('stripe');
+  t.ctrl._cfClick(click({ 'data-cf-app': 'stripe' }));
+  check('an app with a tested way in keeps that way', t.ctrl.finderOpen && /data-cf-start="stripe"/.test(body(t)));
 
   // ---- pressing ----
   t = await open([]);
