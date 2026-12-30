@@ -5785,6 +5785,8 @@ connectAiradio();
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
                             message: messageToSend,
+                            // Input source is independent of whether the reply plays audio.
+                            lane: opts.spoken ? 'voice' : (opts.inputLane ?? null),
                             tts_provider: provider,
                             voice: voice,
                             session_id: this.sessionId,
@@ -8173,6 +8175,7 @@ connectAiradio();
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
                             message: transcript,
+                            lane: 'voice',
                             tts_provider: this.ttsProvider,
                             voice: this.ttsVoice,
                             session_id: this.sessionId,
@@ -9260,7 +9263,7 @@ connectAiradio();
                     const input = document.getElementById('clawdbot-text-input');
                     const text = input?.value.trim();
                     if (text && ModeManager.clawdbotMode && ModeManager.clawdbotMode.isConnected) {
-                        ModeManager.clawdbotMode.sendMessage(text);
+                        ModeManager.clawdbotMode.sendMessage(text, { inputLane: 'text' });
                         if (input) input.value = '';
                     }
                 });
@@ -11572,7 +11575,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
 
                 // Send through the existing voice conversation path
                 if (window.ModeManager?.clawdbotMode) {
-                    window.ModeManager.clawdbotMode.sendMessage(messageToSend, { image_path: imagePath, imageUrl: imageThumbUrl });
+                    window.ModeManager.clawdbotMode.sendMessage(messageToSend, { inputLane: 'text', image_path: imagePath, imageUrl: imageThumbUrl });
                 } else {
                     // Fallback: ModeManager not ready — send directly via API
                     console.warn('[TranscriptPanel] ModeManager not ready — sending directly');
@@ -11581,7 +11584,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                         const resp = await fetch(`${CONFIG.serverUrl}/api/conversation`, {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ message: messageToSend, tts_provider: 'groq', voice: 'autumn', ...(this.textMode ? { skip_tts: true } : {}) })
+                            body: JSON.stringify({ message: messageToSend, lane: 'text', tts_provider: 'groq', voice: 'autumn', ...(this.textMode ? { skip_tts: true } : {}) })
                         });
                         if (!resp.ok) throw new Error(`API error: ${resp.status}`);
                         const data = await resp.json();
@@ -12416,7 +12419,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
 
                 const msg = 'Here\'s some transcribed context I wanted to share with you:\n\n' + this._buffer.trim();
                 try {
-                    ModeManager?.clawdbotMode?.sendMessage(msg);
+                    ModeManager?.clawdbotMode?.sendMessage(msg, { inputLane: 'voice' });
                     window.ModeSelector?.select('normal');
                     console.log('ListenPanel: sent to agent');
                     this.clear();

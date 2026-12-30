@@ -2149,6 +2149,7 @@ def _conversation_inner():
     except Exception as _vt_err:  # noqa: BLE001 — never break a turn over this
         logger.warning(f"voice-tool sticky read failed: {_vt_err}")
     ui_context = data.get('ui_context', {})
+    input_lane = data.get('lane')
     identified_person = data.get('identified_person') or None
     # Capture Clerk user id from request middleware (set by app.py auth check)
     # so it can be persisted in the transcript JSON for The Office to attribute
@@ -4614,6 +4615,7 @@ def _conversation_inner():
                                         actions=captured_actions,
                                         identified_person=identified_person,
                                         clerk_user_id=_clerk_user_id,
+                                        lane=input_lane,
                                         gateway=gateway_id or 'openclaw',
                                     )
                                 break
@@ -4746,6 +4748,7 @@ def _conversation_inner():
                                     actions=captured_actions,
                                     identified_person=identified_person,
                                     clerk_user_id=_clerk_user_id,
+                                    lane=input_lane,
                                     gateway=gateway_id or 'openclaw',
                                 )
                             break
@@ -4991,6 +4994,7 @@ def _conversation_inner():
             actions=captured_actions,
             identified_person=identified_person,
             clerk_user_id=_clerk_user_id,
+            lane=input_lane,
             gateway=gateway_id or 'openclaw',
         )
 

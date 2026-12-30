@@ -341,6 +341,7 @@ def save_conversation_turn(
     identified_person: dict = None,
     clerk_user_id: str = None,
     gateway: str = None,
+    lane: str = None,
 ) -> 'str | None':
     """Save one conversation turn as a JSON transcript file.
 
@@ -391,6 +392,7 @@ def save_conversation_turn(
 
         payload = {
             'schema': 'v1',
+            'lane': lane if lane in ('text', 'voice') else None,
             'session_id': session_id,
             'session_key': key,
             'timestamp': ts_iso,
