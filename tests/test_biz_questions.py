@@ -772,7 +772,9 @@ def test_direct_retry_readback_from_needs_read_back_with_old_failure_present(mak
 
 
 # ── 9. DB-versioned owner-facts-block publishing, full undo lineage, and ask_question late-failure settle
-def test_block_publish_recovers_after_failed_file_write(make_client, monkeypatch):
+def test_block_publish_recovers_after_failed_file_write(make_client, monkeypatch, caplog):
+    import logging
+
     c = make_client('test-dev', enable=True)
     _, _ = _ask_and_reply(c, 'company.name', 'Acme Co')
     _, out1, _, a1 = _readback_and_yes(c, 'company.name')
@@ -782,14 +784,22 @@ def test_block_publish_recovers_after_failed_file_write(make_client, monkeypatch
 
     c['tlog'].delivery_failed(out1)
     st = BizStore(c['db_dir'], c['tenant'])
-    with monkeypatch.context() as mp:
-        mp.setattr(_q.os, 'replace', lambda *a, **k: (_ for _ in ()).throw(OSError('disk full')))
-        with pytest.raises(OSError):
-            _q.list_facts(st)
+    with caplog.at_level(logging.WARNING, logger='services.biz.questions'):
+        with monkeypatch.context() as mp:
+            mp.setattr(_q.os, 'replace', lambda *a, **k: (_ for _ in ()).throw(OSError('disk full')))
+            res = _q.list_facts(st)
+    # Publish failure does not crash, returns real committed state + block_pending=True + plain reason, and logs
+    assert res['statuses']['company.name'] == 'needs-read-back'
+    assert res['block_pending'] is True
+    assert 'owner-facts-block' in res.get('block_pending_reason', '')
+    assert any('failed to publish owner-facts-block' in rec.getMessage() for rec in caplog.records)
     # Publish mark stayed open after failed os.replace -> next read with feed ON repairs the block
     db_v, pub_v = _q._read_block_versions(st)
     assert db_v > pub_v
-    assert _q.list_facts(st)['statuses']['company.name'] == 'needs-read-back'
+    res2 = _q.list_facts(st)
+    assert res2['statuses']['company.name'] == 'needs-read-back'
+    assert res2['block_pending'] is False
+    assert 'block_pending_reason' not in res2
     assert 'Acme Co' not in block.read_text(encoding='utf-8')
     db_v2, pub_v2 = _q._read_block_versions(st)
     assert db_v2 == pub_v2
@@ -969,3 +979,191 @@ def test_duplicate_delivery_failed_rows_idempotent_set(make_client):
     facts = _q._all_facts(st)
     assert _q.settle_qid(facts, 'company.name')['status'] == 'needs-read-back'
     assert sum(1 for f in facts if f['status'] == 'needs-read-back') == 1
+
+
+# ── 10. Undo settling uncovered failed older answers, block content-hash healing, and non-crashing publish retries
+def test_undo_settles_uncovered_failed_older_answer_to_open(make_client):
+    """Confirm A, separately confirm B, late failure for A arrives; undo B settles A in-tx -> restore=None, open."""
+    c = make_client('test-dev', enable=True)
+    _, _ = _ask_and_reply(c, 'company.name', 'Example')
+    _, out_a, _, a1 = _readback_and_yes(c, 'company.name')
+    assert a1.status_code == 201
+    aid = a1.get_json()['fact']['id']
+    _, _ = _ask_and_reply(c, 'company.name', 'Beta', if_match=aid)
+    _, _, _, b1 = _readback_and_yes(c, 'company.name')
+    assert b1.status_code == 201
+    bid = b1.get_json()['fact']['id']
+
+    c['tlog'].delivery_failed(out_a)
+    st = BizStore(c['db_dir'], c['tenant'])
+    assert _q.list_facts(st)['statuses']['company.name'] == 'answered'
+
+    u = c['call']('POST', '/questions/company.name/retract', {}, headers={'If-Match': bid})
+    assert u.status_code == 201
+    assert u.get_json()['restore'] is None
+    assert u.get_json()['current_fact_id'] == 'none'
+    block = (c['db_dir'] / 'owner-facts-block.md').read_text(encoding='utf-8')
+    assert 'Example' not in block and 'Beta' not in block
+    assert _q.list_facts(st)['statuses']['company.name'] == 'open'
+    assert any(it['qid'] == 'company.name' and it['status'] == 'open' for it in _q.next_questions(st, n=10)['questions'])
+
+
+def test_undo_cascades_past_failed_older_answer_to_earlier_valid_answer(make_client):
+    """Confirm Z (valid), confirm A (later fails), confirm B (valid); undo B skips failed A and restores Z."""
+    c = make_client('test-dev', enable=True)
+    _, _ = _ask_and_reply(c, 'company.name', 'Zero Co')
+    _, _out_z, _, z1 = _readback_and_yes(c, 'company.name')
+    assert z1.status_code == 201
+    zid = z1.get_json()['fact']['id']
+    _, _ = _ask_and_reply(c, 'company.name', 'Acme Co', if_match=zid)
+    _, out_a, _, a1 = _readback_and_yes(c, 'company.name')
+    assert a1.status_code == 201
+    aid = a1.get_json()['fact']['id']
+    _, _ = _ask_and_reply(c, 'company.name', 'Beta Co', if_match=aid)
+    _, _, _, b1 = _readback_and_yes(c, 'company.name')
+    assert b1.status_code == 201
+    bid = b1.get_json()['fact']['id']
+
+    c['tlog'].delivery_failed(out_a)
+    u = c['call']('POST', '/questions/company.name/retract', {}, headers={'If-Match': bid})
+    assert u.status_code == 201
+    assert u.get_json()['restore'] == 'Zero Co'
+    assert u.get_json()['current_fact_id'] == zid
+    block = (c['db_dir'] / 'owner-facts-block.md').read_text(encoding='utf-8')
+    assert 'Zero Co' in block and 'Acme Co' not in block and 'Beta Co' not in block
+    st = BizStore(c['db_dir'], c['tenant'])
+    assert _q.list_facts(st)['settled']['company.name']['value'] == 'Zero Co'
+
+
+def test_block_content_hash_heals_older_missing_and_legacy_db(make_client, monkeypatch):
+    c = make_client('test-dev', enable=True)
+    st = BizStore(c['db_dir'], c['tenant'])
+    block = c['db_dir'] / 'owner-facts-block.md'
+
+    _, _ = _ask_and_reply(c, 'company.name', 'Example')
+    _, _, _, a1 = _readback_and_yes(c, 'company.name')
+    assert a1.status_code == 201
+    old_bytes = block.read_bytes()
+    assert b'Example' in old_bytes
+
+    _, _ = _ask_and_reply(c, 'company.name', 'Beta', if_match=a1.get_json()['fact']['id'])
+    _, _, _, b1 = _readback_and_yes(c, 'company.name')
+    assert b1.status_code == 201
+    assert b'Beta' in block.read_bytes()
+
+    # 1. Older copy put back on disk -> next read heals by content hash
+    block.write_bytes(old_bytes)
+    lf = _q.list_facts(st)
+    assert b'Beta' in block.read_bytes() and block.read_bytes() != old_bytes
+    assert lf['block_pending'] is False
+
+    # 2. Missing file on disk -> next read recreates it
+    block.rename(block.with_suffix('.old'))
+    assert not block.exists()
+    nq = _q.next_questions(st)
+    assert block.exists() and b'Beta' in block.read_bytes()
+    assert nq['block_pending'] is False
+
+    # 3. Legacy DB (no owner_facts_block_state table) with old block on disk -> version >= 1, published ONCE
+    block.write_bytes(old_bytes)
+    with st._tx() as conn:
+        conn.execute('ALTER TABLE owner_facts_block_state RENAME TO fixture_old_state')
+    assert _q._read_block_versions(st) == (0, 0)
+
+    replaces = []
+    orig_replace = _q.os.replace
+
+    def counting_replace(src, dst):
+        replaces.append(dst)
+        return orig_replace(src, dst)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(_q.os, 'replace', counting_replace)
+        assert _q.list_facts(st)['block_pending'] is False
+        assert _q.next_questions(st)['block_pending'] is False
+        assert _q.list_facts(st)['block_pending'] is False
+    db_v, pub_v = _q._read_block_versions(st)
+    assert db_v >= 1 and db_v == pub_v
+    assert len(replaces) == 1
+    assert b'Beta' in block.read_bytes() and block.read_bytes() != old_bytes
+
+    # 4. Feed OFF still writes nothing even when disk differs
+    block.write_bytes(old_bytes)
+    (c['db_dir'] / 'onboarding-feed.off').touch()
+    u = c['call']('POST', '/questions/company.name/retract', {}, headers={'If-Match': b1.get_json()['fact']['id']})
+    assert u.status_code == 201
+    assert block.read_bytes() == old_bytes
+
+
+def test_publish_failure_never_crashes_and_dedupes_identical_retries(make_client, monkeypatch, caplog):
+    import logging
+
+    c = make_client('test-dev', enable=True)
+    st = BizStore(c['db_dir'], c['tenant'])
+    block = c['db_dir'] / 'owner-facts-block.md'
+    _, _ = _ask_and_reply(c, 'company.name', 'Example')
+    rb0 = c['call']('POST', '/questions/company.name/readback', {'to': OWNER_PHONE})
+    assert rb0.status_code == 201
+    out0 = c['tlog'].out(rb0.get_json()['text'], to=OWNER_PHONE)
+    yes0 = c['tlog'].inbound('Yes', sender=OWNER_PHONE)
+    assert out0
+
+    with caplog.at_level(logging.WARNING, logger='services.biz.questions'):
+        with monkeypatch.context() as mp:
+            mp.setattr(_q.os, 'replace', lambda *a, **k: (_ for _ in ()).throw(OSError('disk full')))
+
+            # answer commits and returns 201 with block_pending=True (no OSError)
+            r_ans = c['call']('POST', '/questions/answer', {'delivery_id': yes0}, headers={'If-Match': 'none'})
+            assert r_ans.status_code == 201
+            assert r_ans.get_json()['fact']['status'] == 'answered'
+            assert r_ans.get_json()['block_pending'] is True
+            assert r_ans.get_json()['block_pending_reason']
+
+            # facts, next, and feed.view all succeed cleanly with block_pending=True
+            r_facts = _q.list_facts(st)
+            assert r_facts['statuses']['company.name'] == 'answered'
+            assert r_facts['block_pending'] is True and r_facts['block_pending_reason']
+            r_next = _q.next_questions(st)
+            assert r_next['block_pending'] is True and r_next['block_pending_reason']
+            fv = _feed.view(st)
+            assert 'cards' in fv
+
+            # undo commits and returns 201 with block_pending=True (no OSError)
+            fid = r_ans.get_json()['fact']['id']
+            r_undo = c['call']('POST', '/questions/company.name/retract', {}, headers={'If-Match': fid})
+            assert r_undo.status_code == 201
+            assert r_undo.get_json()['restore'] is None
+            assert r_undo.get_json()['block_pending'] is True
+
+            # Two identical ask calls while pending leave ONE preparation event (not two)
+            before_asks = len(_q._all_events(st))
+            r_ask1 = c['call']('POST', '/questions/company.name/ask', {'to': OWNER_PHONE})
+            r_ask2 = c['call']('POST', '/questions/company.name/ask', {'to': OWNER_PHONE})
+            assert r_ask1.status_code == 201 and r_ask2.status_code == 201
+            assert r_ask1.get_json()['block_pending'] is True and r_ask2.get_json()['block_pending'] is True
+            assert r_ask2.get_json()['message_id'] == r_ask1.get_json()['message_id']
+            assert len(_q._all_events(st)) == before_asks + 1
+
+            # Store a fresh candidate (after undo timestamp), then two identical readbacks leave ONE event
+            c['tlog']._clock = datetime.now(timezone.utc)
+            c['tlog'].out(r_ask1.get_json()['text'], to=OWNER_PHONE)
+            cand_in = c['tlog'].inbound('Beta', sender=OWNER_PHONE)
+            r_cand = c['call']('POST', '/questions/answer', {'delivery_id': cand_in}, headers={'If-Match': 'none'})
+            assert r_cand.status_code == 201 and r_cand.get_json()['block_pending'] is True
+            before_rbs = len(_q._all_events(st))
+            r_rb1 = c['call']('POST', '/questions/company.name/readback', {'to': OWNER_PHONE})
+            r_rb2 = c['call']('POST', '/questions/company.name/readback', {'to': OWNER_PHONE})
+            assert r_rb1.status_code == 201 and r_rb2.status_code == 201
+            assert r_rb1.get_json()['block_pending'] is True and r_rb2.get_json()['block_pending'] is True
+            assert r_rb2.get_json()['message_id'] == r_rb1.get_json()['message_id']
+            assert len(_q._all_events(st)) == before_rbs + 1
+
+    assert any('failed to publish owner-facts-block' in rec.getMessage() for rec in caplog.records)
+
+    # Once filesystem recovers, next read heals the block and clears block_pending
+    r_healed = _q.list_facts(st)
+    assert r_healed['block_pending'] is False
+    assert 'block_pending_reason' not in r_healed
+    assert block.exists()
+    db_v, pub_v = _q._read_block_versions(st)
+    assert db_v == pub_v
