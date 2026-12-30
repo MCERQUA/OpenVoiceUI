@@ -9,6 +9,7 @@ from __future__ import annotations
 from flask import g, jsonify, request
 
 from services.biz import questions as _q
+from services.biz import verified_owner as _vo
 
 
 def register(bp, api, ctx):
@@ -33,11 +34,14 @@ def register(bp, api, ctx):
             return True
         return None
 
-    def _block_sandbox_or_admin():
+    def _block_sandbox_or_admin(*, allow_verified_owner_login: bool = False):
         if getattr(g, 'biz_sandbox', None):
             return jsonify({'error': 'Onboarding questions are not served in a dev sandbox',
                             'code': 'sandbox_refused'}), 403
         if getattr(g, 'biz_admin', False):
+            if allow_verified_owner_login and not ctx.is_agent():
+                if _vo.is_verified_owner(ctx.by(), kind='login', session=getattr(g, 'biz_session', '')) is _vo.Answer.YES:
+                    return None
             return jsonify({'error': 'An admin session may not mutate onboarding question facts',
                             'code': 'admin_read_only'}), 403
         return None
@@ -113,17 +117,26 @@ def register(bp, api, ctx):
 
     @bp.post(f'{api}/questions/<qid>/tap')
     def questions_tap(qid):
-        refused = _block_sandbox_or_admin()
+        refused = _block_sandbox_or_admin(allow_verified_owner_login=True)
         if refused:
             return refused
         try:
-            _q.tap_answer(ctx.store(), qid, request.get_json(silent=True))
+            out = _q.tap_answer(
+                ctx.store(),
+                qid,
+                request.get_json(silent=True),
+                if_match=_if_match_raw(),
+                by=ctx.by(),
+                session=getattr(g, 'biz_session', ''),
+                agent=ctx.is_agent(),
+            )
+            return jsonify(out), 201
         except _q.QuestionError as exc:
             return _err(exc)
 
     @bp.post(f'{api}/questions/<qid>/retract')
     def questions_retract(qid):
-        refused = _block_sandbox_or_admin()
+        refused = _block_sandbox_or_admin(allow_verified_owner_login=True)
         if refused:
             return refused
         try:

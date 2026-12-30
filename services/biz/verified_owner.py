@@ -256,3 +256,47 @@ def verify_phone_proof(sender, *, max_age_days: int = PROOF_MAX_DAYS, event_at: 
         if ev_dt < latest_v:
             return 'predates_verification', 'message predates owner verification: read it back again', latest_v
     return 'yes', 'ok', latest_v
+
+
+def verify_login_proof(sender, *, session: str = '', max_age_days: int = PROOF_MAX_DAYS,
+                       now: datetime | None = None) -> tuple[str, str, datetime | None]:
+    """Detailed Clerk login verification for in-app owner taps (same 365-day expiry rule as phone proof).
+
+    Returns (status, reason, verified_at_dt) where status is one of:
+      'yes'            signed-in Clerk login matches verified owner record and proof is fresh (< max_age_days)
+      'proof_expired'  matched owner login, but proof is >= max_age_days old (ask for proof again; never silent no)
+      'not_configured' no valid owner record / no logins configured
+      'no'             caller is not a verified owner Clerk session (agent, staff, local, or other user)
+    """
+    owners, why = load()
+    if owners is None:
+        return 'not_configured', why, None
+    if not any(o['logins'] for o in owners):
+        return 'not_configured', 'the owner record names no logins', None
+    if session != 'clerk' or not isinstance(sender, str):
+        return 'no', 'an owner Clerk sign-in is required', None
+    prefix, _, uid = sender.partition(':')
+    if prefix != 'clerk' or not uid:
+        return 'no', 'an owner Clerk sign-in is required', None
+    matching = [o for o in owners if uid in o['logins']]
+    if not matching:
+        return 'no', 'signed-in user is not a verified owner', None
+
+    now_dt = now or datetime.now(timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+
+    parsed: list[datetime] = []
+    for o in matching:
+        dt = datetime.fromisoformat(o['verified_at'].replace('Z', '+00:00'))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        parsed.append(dt)
+    latest_v = max(parsed)
+    if latest_v > now_dt:
+        return 'not_configured', 'owner verified_at is in the future', None
+    if (now_dt - latest_v).days >= max_age_days:
+        return 'proof_expired', f'owner proof is older than {max_age_days} days: ask for owner proof again', latest_v
+    if is_verified_owner(sender, kind='login', session=session) is not Answer.YES:
+        return 'no', 'signed-in user is not a verified owner', None
+    return 'yes', 'ok', latest_v

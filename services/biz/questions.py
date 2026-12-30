@@ -55,10 +55,61 @@ logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG_PATH = ROOT / 'default-schemas/questions/catalog.json'
 DEFAULT_PILOT_TENANTS = frozenset({'test-dev'})
+DEFAULT_IN_APP_TENANTS = frozenset({'test-dev'})
+TEXT_NOT_USED_STATUS = 'text is not used here'
 # 6-hour read-back window: strictly measured from read-back sent timestamp to the owner's reply timestamp
-# (not when an agent later files the answer). Host ruling 2026-12-30-098.
+# (not when an agent later files the answer).
 READBACK_WINDOW_S = 6 * 3600
 PARK_AFTER_ASKS = 3
+
+# In-app tap answers prove whose Clerk sign-in sent the request, not a separate out-of-band confirmation.
+# They are structurally refused for money, logins/access, legal names, and anything that sends a message.
+_TAP_FORBIDDEN_QIDS = frozenset({
+    'company.legal_name',
+    'alerts.lead_notify_targets',
+    'alerts.lead_notify_email',
+    'company.public_email',
+    'offer.financing',
+    'pricing.ranges',
+    'reviews.ask_workflow',
+    'analytics.access',
+    'contact.owner_identity',
+})
+_TAP_FORBIDDEN_PREFIXES = (
+    'alerts.',
+    'comms.',
+    'pricing.',
+    'payment.',
+    'billing.',
+    'money.',
+    'domain.',
+    'email.',
+    'analytics.',
+    'login.',
+    'auth.',
+    'credentials.',
+)
+_TAP_FORBIDDEN_TOKENS = (
+    'legal_name',
+    'price',
+    'pricing',
+    'financing',
+    'payment',
+    'billing',
+    'deposit',
+    'cost',
+    'login',
+    'password',
+    'access',
+    'credential',
+    'auth',
+)
+_TAP_FORBIDDEN_SATISFIES_PREFIXES = (
+    'comms:',
+    'booking:webhook_',
+    'booking:confirmation_',
+    'booking:organizer_email',
+)
 
 READBACK = 'I have your {label} as {value}, right?'
 READBACK_RX = re.compile(r'I have your (.+?) as (.+), right\?')
@@ -271,6 +322,51 @@ def allowed_tenants() -> frozenset[str]:
     if not raw:
         return DEFAULT_PILOT_TENANTS
     return frozenset(t.strip() for t in raw.split(',') if t.strip())
+
+
+def in_app_tenants() -> frozenset[str]:
+    raw = os.getenv('ONBOARDING_FEED_IN_APP_TENANTS')
+    if raw is None:
+        return DEFAULT_IN_APP_TENANTS
+    return frozenset(t.strip() for t in raw.split(',') if t.strip())
+
+
+def _is_in_app_tenant(tenant: str | None) -> bool:
+    return bool(tenant and tenant in in_app_tenants())
+
+
+def _text_mode_fields(tenant: str | None) -> dict:
+    if _is_in_app_tenant(tenant):
+        return {
+            'text_only_pilot': False,
+            'in_app_only': True,
+            'text_status': TEXT_NOT_USED_STATUS,
+        }
+    return {
+        'text_only_pilot': True,
+        'in_app_only': False,
+        'text_status': 'text',
+    }
+
+
+def _tap_refusal_reason(cat: QuestionCatalog, qid: str) -> str | None:
+    """Return a plain refusal reason when `qid` must never be answered by an in-app tap
+    (money, logins/access, legal names, or anything that sends a message)."""
+    q = cat.q.get(qid)
+    if q is None:
+        return 'unknown question'
+    ql = qid.lower()
+    if ql in _TAP_FORBIDDEN_QIDS or any(ql.startswith(p) for p in _TAP_FORBIDDEN_PREFIXES):
+        return f'{qid} cannot be answered by in-app tap (restricted: money, logins, legal names, or outbound messaging)'
+    if q.get('kind') == 'task':
+        return f'{qid} is an owner account/access task and cannot be answered by in-app tap'
+    if any(tok in ql for tok in _TAP_FORBIDDEN_TOKENS):
+        return f'{qid} cannot be answered by in-app tap (restricted category)'
+    for sat in (q.get('satisfies') or ()):
+        sl = str(sat).lower()
+        if 'legalname' in sl or any(sl.startswith(p) for p in _TAP_FORBIDDEN_SATISFIES_PREFIXES):
+            return f'{qid} affects outbound messaging or legal identity and cannot be answered by in-app tap'
+    return None
 
 
 def off_reason(store) -> str | None:
@@ -769,7 +865,8 @@ def _candidate_for(cat: QuestionCatalog, facts: list[dict], qid: str) -> dict | 
 
 
 def _build_owner_facts_block_bytes(cat: QuestionCatalog, facts: list[dict], events: list[dict],
-                                   *, booking_enabled: bool | None = None) -> bytes:
+                                   *, booking_enabled: bool | None = None,
+                                   in_app_only: bool = False) -> bytes:
     """Render deterministic UTF-8 bytes for `owner-facts-block.md` from one consistent DB snapshot."""
     lines = [
         '## OWNER FACTS',
@@ -796,7 +893,7 @@ def _build_owner_facts_block_bytes(cat: QuestionCatalog, facts: list[dict], even
     if not answered_any:
         lines.append('- _(no owner-confirmed facts recorded yet)_')
 
-    nxt = _compute_next(cat, facts, events, n=2, booking_enabled=booking_enabled)
+    nxt = _compute_next(cat, facts, events, n=2, booking_enabled=booking_enabled, in_app_only=in_app_only)
     if nxt:
         lines.append('')
         lines.append('### Next questions (ask at most 1 folded into a reply you are already sending)')
@@ -826,7 +923,9 @@ def _is_block_pending(store, conn, cat: QuestionCatalog, facts: list[dict], even
         return True, db_ver, pub_ver
     out_path = Path(store.path).parent / 'owner-facts-block.md'
     expected_hash = hashlib.sha256(
-        _build_owner_facts_block_bytes(cat, facts, events, booking_enabled=booking_enabled)
+        _build_owner_facts_block_bytes(
+            cat, facts, events, booking_enabled=booking_enabled, in_app_only=_is_in_app_tenant(store.tenant)
+        )
     ).hexdigest()
     return (_disk_file_sha256(out_path) != expected_hash), db_ver, pub_ver
 
@@ -896,12 +995,9 @@ def _read_last_commit(conn, tenant: str) -> dict | None:
 
 def _mark_last_commit_publish_failed(store, db_ver: int = 0) -> None:
     """Record that the exact committed block version `db_ver` failed to publish (distinguishes a real
-    post-commit failure retry from a concurrent racing process that has not finished publishing yet)."""
-    if db_ver <= 0:
-        try:
-            db_ver, _ = _read_block_versions(store)
-        except Exception:  # noqa: BLE001
-            db_ver = 0
+    post-commit failure retry from a concurrent racing process that has not finished publishing yet).
+    When no version is known (`db_ver <= 0`), skip the mark so an unversioned sync error never marks an
+    unrelated commit as failed."""
     if db_ver <= 0:
         return
     _LAST_PUBLISH_FAIL_VER[str(store.path)] = db_ver
@@ -980,13 +1076,16 @@ def _sync_owner_facts_block(store, cat: QuestionCatalog | None = None,
 
         # Fast read-only pre-check (no flock, no write) when version is current AND disk content hash matches DB.
         stage = 'fast_precheck_read'
+        in_app_only = _is_in_app_tenant(store.tenant)
         with store._read() as conn:
             db_ver, pub_ver = _read_block_versions(store, conn=conn)
             if db_ver > 0 and db_ver <= pub_ver:
                 facts = _all_facts(store, conn=conn, reconcile=False)
                 events = _all_events(store, conn=conn)
                 expected_hash = hashlib.sha256(
-                    _build_owner_facts_block_bytes(cat, facts, events, booking_enabled=booking_enabled)
+                    _build_owner_facts_block_bytes(
+                        cat, facts, events, booking_enabled=booking_enabled, in_app_only=in_app_only
+                    )
                 ).hexdigest()
                 if _disk_file_sha256(out_path) == expected_hash:
                     return out_path, False, ''
@@ -1005,7 +1104,9 @@ def _sync_owner_facts_block(store, cat: QuestionCatalog | None = None,
                     snap_db, snap_pub = _read_block_versions(store, conn=conn)
                     facts = _all_facts(store, conn=conn, reconcile=False)
                     events = _all_events(store, conn=conn)
-                expected_bytes = _build_owner_facts_block_bytes(cat, facts, events, booking_enabled=booking_enabled)
+                expected_bytes = _build_owner_facts_block_bytes(
+                    cat, facts, events, booking_enabled=booking_enabled, in_app_only=in_app_only
+                )
                 expected_hash = hashlib.sha256(expected_bytes).hexdigest()
                 disk_hash = _disk_file_sha256(out_path)
 
@@ -1045,7 +1146,9 @@ def _sync_owner_facts_block(store, cat: QuestionCatalog | None = None,
                         unlock_exc,
                     )
     except Exception as exc:  # noqa: BLE001 — post-commit publish must never turn a committed write into an error
-        _mark_last_commit_publish_failed(store, commit_ver or snap_db)
+        target_fail_ver = commit_ver or snap_db
+        if target_fail_ver > 0:
+            _mark_last_commit_publish_failed(store, target_fail_ver)
         logger.warning(
             'onboarding_feed: failed to publish owner-facts-block for tenant=%s (%s): %s',
             store.tenant,
@@ -1070,14 +1173,15 @@ def _render_owner_facts_block(store, cat: QuestionCatalog, booking_enabled: bool
 
 
 def _compute_next(cat: QuestionCatalog, facts: list[dict], events: list[dict], *, n: int = 2,
-                  booking_enabled: bool | None = None, now: datetime | None = None) -> list[dict]:
+                  booking_enabled: bool | None = None, now: datetime | None = None,
+                  in_app_only: bool = False) -> list[dict]:
     now_dt = now or datetime.now(timezone.utc)
     ask_counts: dict[str, int] = {}
     for e in events:
         if e.get('_type') == 'question_asked' and e.get('qid'):
             ask_counts[e['qid']] = ask_counts.get(e['qid'], 0) + 1
 
-    # Always include the 10 pilot questions plus unlocked follow-ups whose parent is answered
+    # Always include the pilot questions plus unlocked follow-ups whose parent is answered
     ordered_qids: list[str] = []
     for pqid in cat.pilot_qids():
         ordered_qids.append(pqid)
@@ -1087,6 +1191,8 @@ def _compute_next(cat: QuestionCatalog, facts: list[dict], events: list[dict], *
 
     items: list[dict] = []
     for qid in ordered_qids:
+        if in_app_only and _tap_refusal_reason(cat, qid) is not None:
+            continue  # money, logins, legal names, and outbound-messaging questions stay out of the in-app list
         q = cat.q[qid]
         if booking_enabled is False and q.get('gate') == 'booking':
             continue  # Rule 3: booking.* is not-applicable without a message
@@ -1145,21 +1251,26 @@ def next_questions(store, *, n: int = 2, channel: str = 'sms', booking_enabled: 
                    now: datetime | None = None) -> dict:
     require_enabled(store)
     cat = load_catalog()
+    in_app = _is_in_app_tenant(store.tenant)
     _reconcile_late_failures(store, sync_block=False)
     _bp, pending, pending_reason = _unpack_sync(_sync_owner_facts_block(store, cat, booking_enabled=booking_enabled))
     facts = _all_facts(store, reconcile=False)
     events = _all_events(store)
+    eff_channel = 'app' if in_app and channel in ('sms', 'app') else channel
     return _attach_block_status({
         'tenant': store.tenant,
-        'channel': channel,
-        'text_only_pilot': True,
-        'questions': _compute_next(cat, facts, events, n=n, booking_enabled=booking_enabled, now=now),
+        'channel': eff_channel,
+        **_text_mode_fields(store.tenant),
+        'questions': _compute_next(
+            cat, facts, events, n=n, booking_enabled=booking_enabled, now=now, in_app_only=in_app
+        ),
     }, pending, pending_reason)
 
 
 def list_facts(store, *, booking_enabled: bool | None = None) -> dict:
     require_enabled(store)
     cat = load_catalog()
+    in_app = _is_in_app_tenant(store.tenant)
     _reconcile_late_failures(store, sync_block=False)
     _bp, pending, pending_reason = _unpack_sync(_sync_owner_facts_block(store, cat, booking_enabled=booking_enabled))
     facts = _all_facts(store, reconcile=False)
@@ -1172,6 +1283,8 @@ def list_facts(store, *, booking_enabled: bool | None = None) -> dict:
     settled = {}
     statuses = {}
     for qid in cat.pilot_qids():
+        if in_app and _tap_refusal_reason(cat, qid) is not None:
+            continue
         q = cat.q[qid]
         if booking_enabled is False and q.get('gate') == 'booking':
             statuses[qid] = 'not-applicable'
@@ -1190,6 +1303,8 @@ def list_facts(store, *, booking_enabled: bool | None = None) -> dict:
             statuses[qid] = 'open'
         for fu in cat.followups_for(qid):
             fqid = fu['id']
+            if in_app and _tap_refusal_reason(cat, fqid) is not None:
+                continue
             if booking_enabled is False and fu.get('gate') == 'booking':
                 statuses[fqid] = 'not-applicable'
                 continue
@@ -1202,6 +1317,7 @@ def list_facts(store, *, booking_enabled: bool | None = None) -> dict:
     return _attach_block_status({
         'tenant': store.tenant,
         'catalog_version': cat.version,
+        **_text_mode_fields(store.tenant),
         'settled': settled,
         'statuses': statuses,
         'total_rows': len(facts),
@@ -1795,10 +1911,172 @@ def answer_from_message(store, body: dict | None, *, if_match: str | None, by: s
     return _attach_block_status(out, pending, pending_reason)
 
 
-def tap_answer(*_args, **_kwargs):
-    """JamDash tap-to-answer is disabled in the text-only pilot (host mail 002 & 096)."""
-    raise QuestionError(403, 'text_only_pilot',
-                        'JamDash tap-to-answer is disabled in the text-only pilot until tap proof exists')
+def tap_answer(store, qid: str, body: dict | None, *, if_match: str | None = None, by: str = '',
+               session: str = '', agent: bool = False, now: datetime | None = None) -> dict:
+    """In-app owner tap answer for in-app-only tenants (default: `test-dev`), behind the same default-OFF switch.
+
+    Rules:
+      - Non-in-app tenants are refused (`403 text_only_pilot`).
+      - Caller must be a signed-in Clerk verified owner (`verified_owner.verify_login_proof`), never an agent/staff/local session.
+      - Questions touching money, logins/access, legal names, or outbound messaging are refused (`403 tap_not_allowed`).
+      - Requires `If-Match` concurrency header; saved as `proof='tap'`, `channel='app'`, `by_owner=True`.
+      - Returns `shown_back` and an immediate `undo` descriptor (`POST /api/biz/v1/questions/<qid>/retract`).
+    """
+    require_enabled(store)
+    if not _is_in_app_tenant(store.tenant):
+        raise QuestionError(403, 'text_only_pilot',
+                            'In-app tap-to-answer is disabled in the text-only pilot until tap proof exists')
+    if agent or session != 'clerk':
+        raise QuestionError(403, 'owner_login_required',
+                            'In-app answers require a signed-in verified owner Clerk session (never an agent session)')
+    login_status, login_reason, _vdt = _vo.verify_login_proof(by, session=session, now=now)
+    if login_status == 'proof_expired':
+        raise QuestionError(409, 'proof_expired', login_reason)
+    if login_status != 'yes':
+        raise QuestionError(403, 'owner_not_verified', f'Signed-in user is not a verified owner: {login_reason}')
+
+    cat = load_catalog()
+    if qid not in cat.q:
+        raise QuestionError(404, 'unknown_question', f'Unknown catalog question: {qid}')
+    refused = _tap_refusal_reason(cat, qid)
+    if refused is not None:
+        raise QuestionError(403, 'tap_not_allowed', refused)
+
+    body = body if isinstance(body, dict) else {}
+    booking_enabled = body.get('booking_enabled')
+    q = cat.q[qid]
+    choices = cat.choices(qid)
+    if choices:
+        raw_choice = body.get('choice') if body.get('choice') is not None else body.get('value')
+        chosen = cat.as_choice(qid, raw_choice)
+        if chosen is None:
+            raise QuestionError(422, 'invalid_choice', f'Choice {raw_choice!r} is not in catalog for {qid}')
+        val = str(chosen['id'])
+        words = str(chosen.get('label') or val)
+    else:
+        raw_val = body.get('value')
+        if not isinstance(raw_val, str) or not raw_val.strip():
+            raise QuestionError(422, 'value_required', 'Send {"value": "<answer>"} for this question')
+        if has_secret(raw_val):
+            raise QuestionError(422, 'secret_refused', 'Refused: password, key, or bank detail')
+        if _LINE_BREAK_RE.search(raw_val) or _CTRL_RE.search(raw_val):
+            raise QuestionError(422, 'invalid_value', 'Answer must be a single plain line without line breaks')
+        val = _one_line_plain(raw_val)
+        if not val or len(val) > 300:
+            raise QuestionError(422, 'invalid_value', 'Answer must be 1..300 plain characters')
+        vtype = q.get('value_type')
+        allow_vals = {str(x).strip().lower() for x in (q.get('allow_values') or ())}
+        if vtype and val.lower() not in allow_vals:
+            rx = VALUE_RX.get(vtype)
+            if rx and not re.fullmatch(rx, val.strip()):
+                raise QuestionError(422, 'invalid_value', f'Answer must be a valid {vtype}')
+        words = val
+
+    now_dt = now or datetime.now(timezone.utc)
+    req_tap_id = str(body.get('tap_id') or body.get('message_id') or '').strip()
+    if req_tap_id and (len(req_tap_id) > 128 or _LINE_BREAK_RE.search(req_tap_id) or _CTRL_RE.search(req_tap_id)):
+        raise QuestionError(422, 'invalid_tap_id', 'tap_id must be a short plain identifier')
+
+    replayed_fact = None
+    commit_ver = 0
+    with _feed_write_tx(store) as conn:
+        _ensure_unique_ref_index(conn)
+        require_enabled(store)
+        facts = _all_facts(store, conn=conn, reconcile=False)
+        events = _all_events(store, conn=conn)
+
+        is_pending_now, _cur_db, cur_pub = _is_block_pending(
+            store, conn, cat, facts, events, booking_enabled=booking_enabled
+        )
+        if is_pending_now and if_match:
+            lc = _read_last_commit(conn, store.tenant)
+            if (
+                lc is not None
+                and lc['op'] == 'tap'
+                and lc['qid'] == qid
+                and (not req_tap_id or lc['ref'] == req_tap_id)
+                and lc['if_match'] == if_match.strip()
+                and lc['db_version'] > cur_pub
+                and _is_commit_publish_failed(store, lc)
+            ):
+                q_facts = [f for f in facts if f.get('qid') == qid]
+                if q_facts and q_facts[-1].get('id') == lc['record_id'] and q_facts[-1].get('value') == val:
+                    replayed_fact = q_facts[-1]
+
+        if replayed_fact is None:
+            cur = _settled_answer(facts, qid)
+            expected_match = cur['id'] if cur else 'none'
+            if not if_match or if_match.strip() != expected_match:
+                raise QuestionError(409, 'if_match_conflict',
+                                    f'If-Match must be {expected_match!r} (got {if_match!r})',
+                                    expected=expected_match)
+            tap_ref = req_tap_id or f'tap-{uuid.uuid4().hex[:12]}'
+            if any(f.get('qid') == qid and f.get('ref') == tap_ref for f in facts):
+                raise QuestionError(409, 'message_already_used', 'This tap id was already filed for this question')
+            seq = _next_retract_seq(facts, now_dt)
+            at = _iso(now_dt)
+            row_data = {
+                'qid': qid,
+                'field': q.get('field', qid),
+                'value': val,
+                'value_norm': _norm(val),
+                'status': 'answered',
+                'proof': 'tap',
+                'confidence': float(cat.ladder.get('owner_verbatim_own_channel', 0.95)),
+                'words': words,
+                'channel': 'web',
+                'ref': tap_ref,
+                'by_owner': True,
+                'supersedes': cur['id'] if cur else '',
+                'event_seq': seq,
+                'event_at': at,
+                'catalog_version': cat.version,
+            }
+            src = {
+                'channel': 'web',
+                'ref': tap_ref,
+                'confidence': float(cat.ladder.get('owner_verbatim_own_channel', 0.95)),
+                'words': words[:500],
+            }
+            try:
+                rec = store.create('owner_fact', row_data, by=by, source=src, agent=False, route=True, conn=conn)
+            except sqlite3.IntegrityError:
+                raise QuestionError(409, 'message_already_used', 'This tap id was already filed for this question') from None
+            new_db_ver = _bump_block_version(conn, store.tenant)
+            commit_ver = new_db_ver
+            _record_last_commit(
+                conn,
+                store.tenant,
+                qid=qid,
+                op='tap',
+                ref=tap_ref,
+                if_match=if_match.strip(),
+                record_id=rec['id'],
+                db_version=new_db_ver,
+            )
+
+    block_path, pending, pending_reason = _unpack_sync(
+        _sync_owner_facts_block(store, cat, booking_enabled=booking_enabled, commit_ver=commit_ver)
+    )
+    out_block = str(block_path or (Path(store.path).parent / 'owner-facts-block.md'))
+    fact_out = _public_fact(replayed_fact) if replayed_fact is not None else {'id': rec['id'], **_public_fact(rec['data'])}
+    label = _one_line_plain(q.get('label') or q.get('field') or qid)
+    out = {
+        'status': 'stored',
+        'fact': fact_out,
+        'shown_back': f"Saved {label}: {_one_line_plain(fact_out['value'])} (in-app tap — you can undo this right away)",
+        'undo': {
+            'method': 'POST',
+            'path': f'/api/biz/v1/questions/{qid}/retract',
+            'if_match': fact_out['id'],
+        },
+        'current_fact_id': fact_out['id'],
+        'owner_facts_block': out_block,
+        **_text_mode_fields(store.tenant),
+    }
+    if replayed_fact is not None:
+        out['replayed'] = True
+    return _attach_block_status(out, pending, pending_reason)
 
 
 def retract_fact(store, qid: str, body: dict | None, *, if_match: str | None, by: str, agent: bool = False,
