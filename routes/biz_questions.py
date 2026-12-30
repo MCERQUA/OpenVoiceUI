@@ -40,8 +40,11 @@ def register(bp, api, ctx):
                             'code': 'sandbox_refused'}), 403
         if getattr(g, 'biz_admin', False):
             if allow_verified_owner_login and not ctx.is_agent():
-                if _vo.is_verified_owner(ctx.by(), kind='login', session=getattr(g, 'biz_session', '')) is _vo.Answer.YES:
+                proof_st, proof_why, _ = _vo.verify_login_proof(ctx.by(), session=getattr(g, 'biz_session', ''))
+                if proof_st == 'yes':
                     return None
+                if proof_st == 'proof_expired':
+                    return jsonify({'error': proof_why, 'code': 'proof_expired'}), 409
             return jsonify({'error': 'An admin session may not mutate onboarding question facts',
                             'code': 'admin_read_only'}), 403
         return None

@@ -69,6 +69,7 @@ _TAP_FORBIDDEN_QIDS = frozenset({
     'alerts.lead_notify_targets',
     'alerts.lead_notify_email',
     'company.public_email',
+    'booking.calendar_link',
     'offer.financing',
     'pricing.ranges',
     'reviews.ask_workflow',
@@ -103,6 +104,7 @@ _TAP_FORBIDDEN_TOKENS = (
     'access',
     'credential',
     'auth',
+    'calendar_link',
 )
 _TAP_FORBIDDEN_SATISFIES_PREFIXES = (
     'comms:',
