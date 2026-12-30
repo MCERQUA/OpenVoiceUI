@@ -4828,7 +4828,7 @@ async function initAdminAuth() {
 }
 
 // Init
-addEventListener('DOMContentLoaded', async function(){
+async function startAdmin(){
   // The screens do not wait for the sign-in service; the server checks every request itself.
   initAdminAuth().catch(()=>{}).finally(window._adminSignInDone);
   System.health();
@@ -4845,7 +4845,10 @@ addEventListener('DOMContentLoaded', async function(){
   const hash=location.hash.slice(1);
   const valid=['agents','builder','tests','providers','system','canvas','plugins','workspace','music','clients','faces','connectors','connections','platform-setup','framework','tts','stt','health','sessions','updates','tools'];
   show(valid.includes(hash)?hash:'agents');
-});
+}
+// Started here and not by DOMContentLoaded: this is the last script of the page, so everything it needs is there. Cloudflare's
+// Rocket Loader delays scripts until that event has passed, and then every link to one screen stopped at an empty Agent Profiles.
+startAdmin();
 </script>
 </body>
 </html>
