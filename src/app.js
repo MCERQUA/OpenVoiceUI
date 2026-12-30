@@ -4949,7 +4949,7 @@ connectAiradio();
                         const voiceComes = this._textDoneReceived && this._hushed !== this._fetchAbortController && this._hearsWhileThinking();
                         if ((this._holdSpeechEnabled() || voiceComes) && this._fetchAbortController && !this._greetingInFlight) {
                             this._heldSpeech.push(transcript.trim());
-                            if (!this._holdSpeechEnabled()) this._heldAtMost(20000);
+                            if (!this._holdSpeechEnabled()) this._heldAtMost(45000);   // a slow voice takes 25 s for a piece
                             console.log(`🕒 Held while the agent is thinking: "${transcript.trim().substring(0, 60)}"`);
                             ActionConsole.addEntry('stt', 'Heard you — sending as soon as this reply finishes');
                             if (this.stt.resetProcessing) this.stt.resetProcessing();  // keep listening

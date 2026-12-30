@@ -12,6 +12,8 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
   still make it shorter.
 - Voice: words said while the assistant thinks are heard. They go into the reply that is running, or after it. Words from
   just before the voice begins, and the first word after it, are no longer lost.
+- Voice: a reply whose sound takes up to 45 seconds to arrive is no longer broken off by words said meanwhile, and words that
+  the speech service delivers late are kept.
 - Connections: a saved login or key can be removed (plus menu and admin page), not only overwritten. It leaves the
   vault and the settings files it was written to, and what stood there before comes back. Where something cannot be
   cleaned, the answer says so.
