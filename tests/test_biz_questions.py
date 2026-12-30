@@ -387,16 +387,29 @@ def test_retract_while_off_walks_back_chain_and_stays_silent(make_client):
         cur_match = a.get_json()['fact']['id']
         ids.append(cur_match)
 
-    # Turn feed OFF: next -> 503; retract still works AND never writes '### Next questions' (Repair 4)
-    (c['db_dir'] / 'onboarding-feed.off').write_text('stopped\n', encoding='utf-8')
+    # Turn feed OFF: next -> 503; retract still works in DB, writes NOTHING to owner-facts-block.md while off,
+    # and the next read once the feed is back ON publishes the retracted state automatically.
+    block_p = c['db_dir'] / 'owner-facts-block.md'
+    block_before_off = block_p.read_text(encoding='utf-8')
+    off_p = c['db_dir'] / 'onboarding-feed.off'
+    off_p.write_text('stopped\n', encoding='utf-8')
     assert c['call']('GET', '/questions/next').status_code == 503
     r1 = c['call']('POST', '/questions/company.public_email/retract', {'reason': 'undo 3'}, headers={'If-Match': ids[2]})
     assert r1.status_code == 201 and r1.get_json()['restore'] == 'two@example.com'
-    assert '### Next questions' not in (c['db_dir'] / 'owner-facts-block.md').read_text(encoding='utf-8')
+    assert block_p.read_text(encoding='utf-8') == block_before_off  # nothing written to block while off
     r2 = c['call']('POST', '/questions/company.public_email/retract', {'reason': 'undo 2'}, headers={'If-Match': ids[1]})
     assert r2.status_code == 201 and r2.get_json()['restore'] == 'one@example.com'
     r3 = c['call']('POST', '/questions/company.public_email/retract', {'reason': 'undo 1'}, headers={'If-Match': ids[0]})
     assert r3.status_code == 201 and r3.get_json()['restore'] is None
+    assert block_p.read_text(encoding='utf-8') == block_before_off  # still untouched while off
+
+    # Lift .off -> next read with feed ON repairs owner-facts-block.md to match the retracted DB state
+    off_p.rename(c['db_dir'] / 'onboarding-feed.off.lifted')
+    lf = c['call']('GET', '/questions/facts')
+    assert lf.status_code == 200 and 'company.public_email' not in lf.get_json()['settled']
+    repaired_block = block_p.read_text(encoding='utf-8')
+    for old_val in ('one@example.com', 'two@example.com', 'three@example.com'):
+        assert old_val not in repaired_block
 
 
 def test_multiprocess_atomicity_unique_delivery_id(make_client):
@@ -756,3 +769,203 @@ def test_direct_retry_readback_from_needs_read_back_with_old_failure_present(mak
     assert fact2['status'] == 'answered' and fact2['value'] == 'Acme Co' and fact2['readback_ref'] == out2
     assert _q.settle_qid(_q._all_facts(st), 'company.name')['status'] == 'answered'
     assert 'Acme Co' in (c['db_dir'] / 'owner-facts-block.md').read_text(encoding='utf-8')
+
+
+# ── 9. DB-versioned owner-facts-block publishing, full undo lineage, and ask_question late-failure settle
+def test_block_publish_recovers_after_failed_file_write(make_client, monkeypatch):
+    c = make_client('test-dev', enable=True)
+    _, _ = _ask_and_reply(c, 'company.name', 'Acme Co')
+    _, out1, _, a1 = _readback_and_yes(c, 'company.name')
+    assert a1.status_code == 201
+    block = c['db_dir'] / 'owner-facts-block.md'
+    assert 'Acme Co' in block.read_text(encoding='utf-8')
+
+    c['tlog'].delivery_failed(out1)
+    st = BizStore(c['db_dir'], c['tenant'])
+    with monkeypatch.context() as mp:
+        mp.setattr(_q.os, 'replace', lambda *a, **k: (_ for _ in ()).throw(OSError('disk full')))
+        with pytest.raises(OSError):
+            _q.list_facts(st)
+    # Publish mark stayed open after failed os.replace -> next read with feed ON repairs the block
+    db_v, pub_v = _q._read_block_versions(st)
+    assert db_v > pub_v
+    assert _q.list_facts(st)['statuses']['company.name'] == 'needs-read-back'
+    assert 'Acme Co' not in block.read_text(encoding='utf-8')
+    db_v2, pub_v2 = _q._read_block_versions(st)
+    assert db_v2 == pub_v2
+
+
+def test_block_publish_recovers_after_switch_off_right_after_commit(make_client, monkeypatch):
+    import contextlib
+
+    c = make_client('test-dev', enable=True)
+    _, _ = _ask_and_reply(c, 'company.name', 'Acme Co')
+    _, out1, _, a1 = _readback_and_yes(c, 'company.name')
+    assert a1.status_code == 201
+    block = c['db_dir'] / 'owner-facts-block.md'
+    off = c['db_dir'] / 'onboarding-feed.off'
+
+    c['tlog'].delivery_failed(out1)
+    st = BizStore(c['db_dir'], c['tenant'])
+    orig_tx = st._tx
+
+    @contextlib.contextmanager
+    def tx_then_off_after_commit():
+        with orig_tx() as conn:
+            yield conn
+        off.touch()
+
+    with monkeypatch.context() as mp:
+        mp.setattr(st, '_tx', tx_then_off_after_commit)
+        _q.list_facts(st)
+    # While off, nothing was written to owner-facts-block.md and publish mark stays open
+    assert 'Acme Co' in block.read_text(encoding='utf-8')
+    db_v, pub_v = _q._read_block_versions(st)
+    assert db_v > pub_v
+
+    # Switch back ON -> next read repairs owner-facts-block.md
+    off.rename(c['db_dir'] / 'onboarding-feed.off.lifted')
+    assert _q.list_facts(st)['statuses']['company.name'] == 'needs-read-back'
+    assert 'Acme Co' not in block.read_text(encoding='utf-8')
+
+
+def test_block_publish_recovers_after_stop_between_commit_and_write(make_client, monkeypatch):
+    c = make_client('test-dev', enable=True)
+    _, _ = _ask_and_reply(c, 'company.name', 'Acme Co')
+    _, out1, _, a1 = _readback_and_yes(c, 'company.name')
+    assert a1.status_code == 201
+    block = c['db_dir'] / 'owner-facts-block.md'
+
+    # Simulate a process stopping right after DB commit before _sync_owner_facts_block runs
+    c['tlog'].delivery_failed(out1)
+    st = BizStore(c['db_dir'], c['tenant'])
+    with monkeypatch.context() as mp:
+        mp.setattr(_q, '_sync_owner_facts_block', lambda *a, **k: None)
+        assert _q._reconcile_late_failures(st) is True
+    assert 'Acme Co' in block.read_text(encoding='utf-8')
+    assert _q._read_block_versions(st)[0] > _q._read_block_versions(st)[1]
+
+    # Next read with feed ON repairs owner-facts-block.md
+    assert _q.next_questions(st)['questions']
+    assert 'Acme Co' not in block.read_text(encoding='utf-8')
+    assert _q._read_block_versions(st)[0] == _q._read_block_versions(st)[1]
+
+
+def test_block_publish_two_writers_older_never_overwrites_newer(make_client, monkeypatch):
+    """Writer 1 commits v1 and pauses before publishing; Writer 2 commits and publishes v2;
+    Writer 1 then resumes publishing -> v2 stays intact and is never overwritten by v1."""
+    c = make_client('test-dev', enable=True)
+    st = BizStore(c['db_dir'], c['tenant'])
+    block = c['db_dir'] / 'owner-facts-block.md'
+
+    # Writer 1 commits "First Co" (v1), stops before publishing
+    _, _ = _ask_and_reply(c, 'company.name', 'First Co')
+    with monkeypatch.context() as mp:
+        mp.setattr(_q, '_sync_owner_facts_block', lambda *a, **k: None)
+        _, _, _, a1 = _readback_and_yes(c, 'company.name')
+        assert a1.status_code == 201
+    v1_db, v1_pub = _q._read_block_versions(st)
+    assert v1_db > v1_pub
+
+    # Writer 2 commits and publishes "Second Co" (v2)
+    _, _ = _ask_and_reply(c, 'company.name', 'Second Co', if_match=a1.get_json()['fact']['id'])
+    _, _, _, a2 = _readback_and_yes(c, 'company.name')
+    assert a2.status_code == 201
+    assert 'Second Co' in block.read_text(encoding='utf-8')
+    assert 'First Co' not in block.read_text(encoding='utf-8')
+
+    # Writer 1 resumes its delayed publish call -> must NOT overwrite v2 with v1
+    _q._sync_owner_facts_block(st)
+    text_after = block.read_text(encoding='utf-8')
+    assert 'Second Co' in text_after and 'First Co' not in text_after
+
+
+def test_undo_before_and_after_late_failure_leaves_question_open(make_client):
+    # Undo BEFORE late failure arrives -> question stays open and readback returns 422
+    c = make_client('test-dev', enable=True)
+    _, _ = _ask_and_reply(c, 'company.name', 'Acme Co')
+    _, out1, _, a1 = _readback_and_yes(c, 'company.name')
+    assert a1.status_code == 201
+    u1 = c['call']('POST', '/questions/company.name/retract', {}, headers={'If-Match': a1.get_json()['fact']['id']})
+    assert u1.status_code == 201
+    c['tlog'].delivery_failed(out1)
+    assert c['call']('GET', '/questions/facts').get_json()['statuses']['company.name'] == 'open'
+    assert c['call']('POST', '/questions/company.name/readback', {'channel': 'sms', 'to': OWNER_PHONE}).status_code == 422
+
+
+def test_undo_after_late_failure_and_new_answer_leaves_question_open(make_client):
+    c = make_client('test-dev', enable=True)
+    _, _ = _ask_and_reply(c, 'company.name', 'Acme Co')
+    _, out1, _, a1 = _readback_and_yes(c, 'company.name')
+    assert a1.status_code == 201
+    c['tlog'].delivery_failed(out1)
+    assert c['call']('GET', '/questions/facts').get_json()['statuses']['company.name'] == 'needs-read-back'
+
+    _, _ = _ask_and_reply(c, 'company.name', 'Beta Co')
+    _, _, _, a2 = _readback_and_yes(c, 'company.name')
+    assert a2.status_code == 201
+    u = c['call']('POST', '/questions/company.name/retract', {}, headers={'If-Match': a2.get_json()['fact']['id']})
+    assert u.status_code == 201
+    assert c['call']('GET', '/questions/facts').get_json()['statuses']['company.name'] == 'open'
+    assert c['call']('POST', '/questions/company.name/readback', {'channel': 'sms', 'to': OWNER_PHONE}).status_code == 422
+
+
+def test_undo_after_two_failure_and_yes_cycles_leaves_question_open(make_client):
+    c = make_client('test-dev', enable=True)
+    _, _ = _ask_and_reply(c, 'company.name', 'Acme Co')
+    _, out1, _, a1 = _readback_and_yes(c, 'company.name')
+    assert a1.status_code == 201
+    c['tlog'].delivery_failed(out1)
+    assert c['call']('GET', '/questions/facts').get_json()['statuses']['company.name'] == 'needs-read-back'
+
+    # Cycle 1 retry -> fail again -> Cycle 2 retry -> answered
+    for cycle in range(2):
+        rb = c['call']('POST', '/questions/company.name/readback', {'channel': 'sms', 'to': OWNER_PHONE})
+        assert rb.status_code == 201
+        out_n = c['tlog'].out(rb.get_json()['text'], to=OWNER_PHONE)
+        yes_n = c['tlog'].inbound('Yes', sender=OWNER_PHONE)
+        ans = c['call']('POST', '/questions/answer', {'delivery_id': yes_n}, headers={'If-Match': 'none'})
+        assert ans.status_code == 201 and ans.get_json()['fact']['status'] == 'answered'
+        if cycle == 0:
+            c['tlog'].delivery_failed(out_n)
+            assert c['call']('GET', '/questions/facts').get_json()['statuses']['company.name'] == 'needs-read-back'
+
+    # Undo after two failure+yes cycles -> question is simply OPEN, never back to needs-read-back, readback -> 422
+    u = c['call']('POST', '/questions/company.name/retract', {}, headers={'If-Match': ans.get_json()['fact']['id']})
+    assert u.status_code == 201
+    assert c['call']('GET', '/questions/facts').get_json()['statuses']['company.name'] == 'open'
+    assert c['call']('POST', '/questions/company.name/readback', {'channel': 'sms', 'to': OWNER_PHONE}).status_code == 422
+
+
+def test_ask_question_settles_fresh_late_failure_with_no_read_in_between(make_client):
+    c = make_client('test-dev', enable=True)
+    _, _ = _ask_and_reply(c, 'company.name', 'Acme Co')
+    _, out1, _, a1 = _readback_and_yes(c, 'company.name')
+    assert a1.status_code == 201
+    block = c['db_dir'] / 'owner-facts-block.md'
+    assert 'Acme Co' in block.read_text(encoding='utf-8')
+
+    # Fresh late failure arrives; call ask immediately with NO read in between
+    c['tlog'].delivery_failed(out1)
+    r_ask = c['call']('POST', '/questions/company.name/ask', {'channel': 'sms', 'to': OWNER_PHONE})
+    assert r_ask.status_code == 201
+    assert r_ask.get_json()['text'] == 'What is your business name, exactly as customers should see it?'
+    st = BizStore(c['db_dir'], c['tenant'])
+    assert _q.settle_qid(_q._all_facts(st, reconcile=False), 'company.name')['status'] == 'needs-read-back'
+    assert 'Acme Co' not in block.read_text(encoding='utf-8')
+
+
+def test_duplicate_delivery_failed_rows_idempotent_set(make_client):
+    """Same delivery_failed row written twice in sms.jsonl produces the exact same result (set of failed IDs)."""
+    c = make_client('test-dev', enable=True)
+    _, _ = _ask_and_reply(c, 'company.name', 'Acme Co')
+    _, out1, _, a1 = _readback_and_yes(c, 'company.name')
+    assert a1.status_code == 201
+    c['tlog'].delivery_failed(out1)
+    c['tlog'].delivery_failed(out1)
+    t_data, why = _transport.load('test-dev')
+    assert why == 'ok' and t_data['failed_delivery_ids'] == frozenset({out1}) and out1 not in t_data['conflicted_ids']
+    st = BizStore(c['db_dir'], c['tenant'])
+    facts = _q._all_facts(st)
+    assert _q.settle_qid(facts, 'company.name')['status'] == 'needs-read-back'
+    assert sum(1 for f in facts if f['status'] == 'needs-read-back') == 1

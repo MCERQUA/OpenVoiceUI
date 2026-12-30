@@ -456,6 +456,7 @@ def covered_course_items(store) -> set[str]:
 def _all_facts(store, conn=None, *, reconcile: bool = True) -> list[dict]:
     if conn is None and reconcile:
         _reconcile_late_failures(store)
+        _sync_owner_facts_block(store)
     sql = (
         "SELECT id, data, created_at FROM records WHERE tenant = ? AND collection = 'owner_fact' "
         "AND archived_at IS NULL ORDER BY rowid ASC"
@@ -508,6 +509,58 @@ def _next_retract_seq(facts: list[dict], now_dt: datetime) -> int:
     return max(m1 + 1, now_seq)
 
 
+def _ensure_block_state_table(conn) -> None:
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS owner_facts_block_state ("
+        "tenant TEXT PRIMARY KEY, "
+        "db_version INTEGER NOT NULL DEFAULT 0, "
+        "published_version INTEGER NOT NULL DEFAULT 0)"
+    )
+
+
+def _bump_block_version(conn, tenant: str) -> int:
+    """Record in the SAME DB transaction as a fact change that `owner-facts-block.md` needs publishing."""
+    _ensure_block_state_table(conn)
+    conn.execute(
+        "INSERT INTO owner_facts_block_state (tenant, db_version, published_version) "
+        "VALUES (?, 1, 0) "
+        "ON CONFLICT(tenant) DO UPDATE SET db_version = db_version + 1",
+        (tenant,),
+    )
+    row = conn.execute(
+        "SELECT db_version FROM owner_facts_block_state WHERE tenant = ?",
+        (tenant,),
+    ).fetchone()
+    return int(row[0])
+
+
+def _read_block_versions(store, conn=None) -> tuple[int, int]:
+    """Return `(db_version, published_version)` for this tenant, or `(0, 0)` if table/row absent."""
+    sql = "SELECT db_version, published_version FROM owner_facts_block_state WHERE tenant = ?"
+    try:
+        if conn is not None:
+            row = conn.execute(sql, (store.tenant,)).fetchone()
+        else:
+            with store._read() as c:
+                row = c.execute(sql, (store.tenant,)).fetchone()
+    except sqlite3.OperationalError:
+        return 0, 0
+    if not row:
+        return 0, 0
+    return int(row[0] or 0), int(row[1] or 0)
+
+
+def _mark_block_published(store, version: int) -> None:
+    with store._tx() as conn:
+        _ensure_block_state_table(conn)
+        conn.execute(
+            "INSERT INTO owner_facts_block_state (tenant, db_version, published_version) "
+            "VALUES (?, ?, ?) "
+            "ON CONFLICT(tenant) DO UPDATE SET published_version = MAX(published_version, excluded.published_version)",
+            (store.tenant, version, version),
+        )
+
+
 def _same_thread(m: dict, owner: str, biz_line: str) -> bool:
     """True iff transport row `m` belongs to the exact (owner <-> biz_line) pair."""
     return (
@@ -516,20 +569,43 @@ def _same_thread(m: dict, owner: str, biz_line: str) -> bool:
     )
 
 
+def _retracted_lineage(qrows: list[dict]) -> set[str]:
+    """Return all row IDs withdrawn by an undo, closed over every candidate/answer/needs-read-back
+    it was built from or that was built from / invalidated it."""
+    gone = {f.get('retracts') for f in qrows if f.get('status') == 'retracted' and f.get('retracts')}
+    if not gone:
+        return gone
+    changed = True
+    while changed:
+        changed = False
+        for f in qrows:
+            fid = f.get('id')
+            bf = f.get('built_from')
+            inv = f.get('invalidates')
+            if fid in gone:
+                if bf and bf not in gone:
+                    gone.add(bf)
+                    changed = True
+                if inv and inv not in gone:
+                    gone.add(inv)
+                    changed = True
+            else:
+                if (bf and bf in gone) or (inv and inv in gone):
+                    if fid:
+                        gone.add(fid)
+                        changed = True
+    return gone
+
+
 def settle_qid(facts: list[dict], qid: str) -> dict | None:
     """Return the current settled `owner_fact` row for `qid` (`answered` or `needs-read-back`), or None.
-    Respects retractions (including cascading built_from), late carrier failures (`needs-read-back`),
-    later owner rejections/confirms, and chronological event_seq."""
+    Respects retractions (withdrawing the full built_from / invalidates lineage and clearing needs-read-back),
+    late carrier failures (`needs-read-back`), later owner rejections/confirms, and chronological event_seq."""
     raw_qrows = [f for f in facts if f.get('qid') == qid]
     if not raw_qrows:
         return None
     qrows = [f for _, f in sorted(enumerate(raw_qrows), key=lambda p: (int(p[1].get('event_seq') or 0), p[0]))]
-    retracted = {f.get('retracts') for f in qrows if f.get('status') == 'retracted' and f.get('retracts')}
-    # Walk backwards to mark any built_from rows of retracted answers as gone too
-    gone = set(retracted)
-    for f in reversed(qrows):
-        if f.get('id') in gone and f.get('built_from'):
-            gone.add(f['built_from'])
+    gone = _retracted_lineage(qrows)
 
     live_answers: list[dict] = []
     last_ans_idx = -1
@@ -537,7 +613,10 @@ def settle_qid(facts: list[dict], qid: str) -> dict | None:
     needs_rb_row: dict | None = None
     for idx, f in enumerate(qrows):
         st = f.get('status')
-        if st == 'retracted' or f.get('id') in gone:
+        if st == 'retracted':
+            needs_rb_row = None
+            continue
+        if f.get('id') in gone:
             continue
         if st == 'answered' and f.get('proof') in ('readback', 'tap'):
             live_answers.append(f)
@@ -567,7 +646,8 @@ def _reconcile_late_failures_in_tx(store, conn, cat: QuestionCatalog, facts: lis
                                    failed_ids: frozenset[str], now: datetime | None = None) -> bool:
     """Invalidate any currently-answered fact whose `readback_ref` later failed at the carrier.
 
-    Appends one `status='needs-read-back'` row (preserving full history) and is idempotent across retries.
+    Appends one `status='needs-read-back'` row (preserving full history), bumps the block publish version
+    in the same transaction, and is idempotent across retries.
     """
     if not failed_ids or not facts:
         return False
@@ -604,6 +684,8 @@ def _reconcile_late_failures_in_tx(store, conn, cat: QuestionCatalog, facts: lis
             changed = True
         except sqlite3.IntegrityError:
             pass
+    if changed:
+        _bump_block_version(conn, store.tenant)
     return changed
 
 
@@ -630,45 +712,69 @@ def _reconcile_late_failures(store) -> bool:
         if conn is None:
             return False
         _ensure_unique_ref_index(conn)
+        tx_transport, _ = _transport.load(store.tenant)
+        tx_failed = tx_transport['failed_delivery_ids'] if tx_transport else failed_ids
         facts_tx = _all_facts(store, conn=conn, reconcile=False)
-        changed = _reconcile_late_failures_in_tx(store, conn, cat, facts_tx, failed_ids)
-    if changed and off_reason(store) is None:
-        _render_owner_facts_block(store, cat, reconcile=False)
+        changed = _reconcile_late_failures_in_tx(store, conn, cat, facts_tx, tx_failed)
+    if changed:
+        _sync_owner_facts_block(store, cat)
     return changed
 
 
 def _candidate_for(cat: QuestionCatalog, facts: list[dict], qid: str) -> dict | None:
-    """Newest owner-stated confirm value not yet answered, invalidated, rejected, or consumed by an answer."""
-    qrows = [f for f in facts if f.get('qid') == qid]
-    retracted = {f.get('retracts') for f in qrows if f.get('status') == 'retracted' and f.get('retracts')}
-    used = {f.get('built_from') for f in qrows if f.get('built_from') and f.get('id') not in retracted}
+    """Newest owner-stated confirm value not yet answered, invalidated, withdrawn, rejected, or consumed."""
+    raw_qrows = [f for f in facts if f.get('qid') == qid]
+    if not raw_qrows:
+        return None
+    qrows = [f for _, f in sorted(enumerate(raw_qrows), key=lambda p: (int(p[1].get('event_seq') or 0), p[0]))]
+    gone = _retracted_lineage(qrows)
+    used = {f.get('built_from') for f in qrows if f.get('built_from')}
     for f in reversed(qrows):
-        if f.get('status') == 'needs-read-back':
+        fid = f.get('id')
+        st = f.get('status')
+        if st == 'retracted':
             return None
-        if f.get('status') == 'answered' and f.get('id') not in retracted:
+        if fid in gone:
+            continue
+        if st in ('needs-read-back', 'answered'):
             return None
-        if f.get('status') == 'confirm' and f.get('value') and f.get('by_owner') and f.get('id') not in used:
+        if st == 'confirm' and f.get('value') and f.get('by_owner') and fid not in used:
             if cat.one_value(qid, str(f['value'])):
                 return f
     return None
 
 
-def _render_owner_facts_block(store, cat: QuestionCatalog, booking_enabled: bool | None = None,
-                              *, reconcile: bool = True) -> Path:
-    """Atomically write `<db_dir>/owner-facts-block.md` from the newest committed DB state under cross-process flock.
-    All owner values are flattened to one plain line. When the feed is off, no `### Next questions` prompts are written."""
-    if reconcile:
-        _reconcile_late_failures(store)
+def _sync_owner_facts_block(store, cat: QuestionCatalog | None = None,
+                            booking_enabled: bool | None = None) -> Path | None:
+    """Publish `<db_dir>/owner-facts-block.md` iff feed is ON and `db_version > published_version`.
+
+    Serialized under cross-process `flock` so an older version can never overwrite a newer one:
+    reads `(db_version, published_version, facts, events)` from one consistent DB snapshot inside the
+    lock, writes atomically via temp file + `os.replace`, and marks `published_version` ONLY after
+    `os.replace` succeeds. With the feed OFF nothing is written and the mark stays open.
+    """
+    if off_reason(store) is not None:
+        return None
+    db_ver, pub_ver = _read_block_versions(store)
     out_dir = Path(store.path).parent
+    out_path = out_dir / 'owner-facts-block.md'
+    if db_ver <= pub_ver:
+        return out_path if out_path.is_file() else None
+    cat = cat or load_catalog()
     out_dir.mkdir(parents=True, exist_ok=True)
     lock_path = out_dir / '.owner-facts-block.lock'
-    out_path = out_dir / 'owner-facts-block.md'
     with open(lock_path, 'a+', encoding='utf-8') as lf:
         fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
         try:
-            facts = _all_facts(store, reconcile=False)
-            events = _all_events(store)
-            is_off = off_reason(store) is not None
+            if off_reason(store) is not None:
+                return None
+            with store._read() as conn:
+                snap_db, snap_pub = _read_block_versions(store, conn=conn)
+                if snap_db <= snap_pub:
+                    return out_path if out_path.is_file() else None
+                facts = _all_facts(store, conn=conn, reconcile=False)
+                events = _all_events(store, conn=conn)
+
             lines = [
                 '## OWNER FACTS',
                 '_Authoritative owner-confirmed answers from business.db (`owner_fact`). Do not re-ask answered items._',
@@ -694,13 +800,15 @@ def _render_owner_facts_block(store, cat: QuestionCatalog, booking_enabled: bool
             if not answered_any:
                 lines.append('- _(no owner-confirmed facts recorded yet)_')
 
-            if not is_off:
-                nxt = _compute_next(cat, facts, events, n=2, booking_enabled=booking_enabled)
-                if nxt:
-                    lines.append('')
-                    lines.append('### Next questions (ask at most 1 folded into a reply you are already sending)')
-                    for item in nxt:
-                        lines.append(f"- `{item['qid']}` [{item['status']}]: {_one_line_plain(item['ask'])}")
+            nxt = _compute_next(cat, facts, events, n=2, booking_enabled=booking_enabled)
+            if nxt:
+                lines.append('')
+                lines.append('### Next questions (ask at most 1 folded into a reply you are already sending)')
+                for item in nxt:
+                    lines.append(f"- `{item['qid']}` [{item['status']}]: {_one_line_plain(item['ask'])}")
+
+            if off_reason(store) is not None:
+                return None
 
             fd, tmp = tempfile.mkstemp(dir=str(out_dir), prefix='.owner-facts-block.', suffix='.tmp')
             try:
@@ -715,9 +823,17 @@ def _render_owner_facts_block(store, cat: QuestionCatalog, booking_enabled: bool
                     except OSError:
                         pass
                 raise
+            _mark_block_published(store, snap_db)
         finally:
             fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
     return out_path
+
+
+def _render_owner_facts_block(store, cat: QuestionCatalog, booking_enabled: bool | None = None,
+                              *, reconcile: bool = True) -> Path | None:
+    if reconcile:
+        _reconcile_late_failures(store)
+    return _sync_owner_facts_block(store, cat, booking_enabled=booking_enabled)
 
 
 def _compute_next(cat: QuestionCatalog, facts: list[dict], events: list[dict], *, n: int = 2,
@@ -879,7 +995,13 @@ def ask_question(store, qid: str, body: dict | None, *, by: str, now: datetime |
         raise QuestionError(403, 'owner_not_verified', f'Recipient is not a verified owner phone: {reason}')
     norm_to = _vo.normalise_phone(to)
     with _feed_write_tx(store) as conn:
+        _ensure_unique_ref_index(conn)
         facts = _all_facts(store, conn=conn, reconcile=False)
+        tx_transport, _ = _transport.load(store.tenant)
+        if tx_transport and tx_transport['failed_delivery_ids']:
+            if _reconcile_late_failures_in_tx(store, conn, cat, facts, tx_transport['failed_delivery_ids'], now=now):
+                facts = _all_facts(store, conn=conn, reconcile=False)
+        require_enabled(store)
         cand = _candidate_for(cat, facts, qid)
         text = cat.confirm_template.format(value=_one_line_plain(cand['value'])) if cand else cat.q[qid]['ask']
         msg_id = str(body.get('message_id') or f'ask-{uuid.uuid4().hex[:12]}')
@@ -892,6 +1014,8 @@ def ask_question(store, qid: str, body: dict | None, *, by: str, now: datetime |
             diff={'message_id': msg_id, 'qid': qid, 'channel': channel, 'to': norm_to, 'text': text, 'at': at},
             conn=conn,
         )
+        _bump_block_version(conn, store.tenant)
+    _sync_owner_facts_block(store, cat)
     return {'message_id': msg_id, 'qid': qid, 'channel': channel, 'to': norm_to, 'text': text, 'at': at}
 
 
@@ -911,9 +1035,14 @@ def send_readback(store, qid: str, body: dict | None, *, by: str, now: datetime 
     norm_to = _vo.normalise_phone(to)
 
     choice = body.get('choice')
-    _reconcile_late_failures(store)
     with _feed_write_tx(store) as conn:
+        _ensure_unique_ref_index(conn)
         facts = _all_facts(store, conn=conn, reconcile=False)
+        tx_transport, _ = _transport.load(store.tenant)
+        if tx_transport and tx_transport['failed_delivery_ids']:
+            if _reconcile_late_failures_in_tx(store, conn, cat, facts, tx_transport['failed_delivery_ids'], now=now):
+                facts = _all_facts(store, conn=conn, reconcile=False)
+        require_enabled(store)
         cand = None
         if choice is not None:
             c = cat.as_choice(qid, choice)
@@ -965,6 +1094,7 @@ def send_readback(store, qid: str, body: dict | None, *, by: str, now: datetime 
             },
             conn=conn,
         )
+    _sync_owner_facts_block(store, cat)
     return {'message_id': msg_id, 'qid': qid, 'channel': channel, 'to': norm_to, 'value': value,
             'exact': exact, 'text': text, 'at': at}
 
@@ -1222,8 +1352,10 @@ def answer_from_message(store, body: dict | None, *, if_match: str | None, by: s
             rec = store.create('owner_fact', row_data, by=by, source=src, agent=agent, route=True, conn=conn)
         except sqlite3.IntegrityError:
             raise QuestionError(409, 'message_already_used', 'This message was already filed for this question') from None
+        _bump_block_version(conn, store.tenant)
 
-    block_path = _render_owner_facts_block(store, cat, booking_enabled=booking_enabled, reconcile=False)
+    block_path = _sync_owner_facts_block(store, cat, booking_enabled=booking_enabled)
+    out_block = str(block_path or (Path(store.path).parent / 'owner-facts-block.md'))
 
     mem_line = (
         f"Owner confirmed {qid} = {_one_line_plain(row_data['value'])} (via readback {delivery_id})"
@@ -1234,7 +1366,7 @@ def answer_from_message(store, body: dict | None, *, if_match: str | None, by: s
         'status': 'stored',
         'fact': {'id': rec['id'], **rec['data']},
         'memory_line': mem_line,
-        'owner_facts_block': str(block_path),
+        'owner_facts_block': out_block,
     }
 
 
@@ -1282,10 +1414,11 @@ def retract_fact(store, qid: str, body: dict | None, *, if_match: str | None, by
         }
         src = {'channel': 'web', 'ref': cur['id'], 'confidence': 1.0, 'words': reason}
         rec = store.create('owner_fact', row_data, by=by, source=src, agent=agent, route=True, conn=conn)
+        _bump_block_version(conn, store.tenant)
         facts_after = _all_facts(store, conn=conn, reconcile=False)
         prev = _settled_answer(facts_after, qid)
 
-    _render_owner_facts_block(store, cat, reconcile=False)
+    _sync_owner_facts_block(store, cat)
 
     return {
         'row': {'id': rec['id'], **rec['data']},
