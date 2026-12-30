@@ -343,3 +343,41 @@ def test_unversioned_sync_failure_does_not_mark_newest_commit_failed(make_inapp_
     row = con.execute("SELECT db_version, publish_failed FROM owner_facts_last_commit WHERE tenant='test-dev'").fetchone()
     con.close()
     assert row is not None and row[0] >= 1 and row[1] == 0
+
+
+def test_calendar_link_refused_for_tap_and_admin_retract_checks_proof_age(make_inapp_env):
+    """Access link `booking.calendar_link` must require read-back (refused for in-app tap),
+    and admin `/retract` bypass must enforce the 365-day owner login proof age limit."""
+    env = make_inapp_env('test-dev', enable=True, admin_uids=(OWNER_UID,))
+
+    # 1. booking.calendar_link must be structurally refused for in-app tap (403 tap_not_allowed)
+    #    and omitted from channel=app next_questions.
+    r_next = env['clerk'](OWNER_UID, 'GET', '/questions/next?n=20&channel=app')
+    assert r_next.status_code == 200
+    assert 'booking.calendar_link' not in [q['qid'] for q in r_next.get_json()['questions']]
+
+    r_cal = env['clerk'](
+        OWNER_UID, 'POST', '/questions/booking.calendar_link/tap',
+        {'value': 'https://calendar.example.com/owner'}, headers={'If-Match': 'none'},
+    )
+    assert r_cal.status_code == 403 and r_cal.get_json()['code'] == 'tap_not_allowed'
+
+    # 2. Admin session carrying a verified-owner login with EXPIRED (>365d) proof must NOT be allowed to retract!
+    r_ok = env['clerk'](
+        OWNER_UID, 'POST', '/questions/booking.calendar/tap',
+        {'choice': 'google'}, headers={'If-Match': 'none'},
+    )
+    assert r_ok.status_code == 201
+    fid = r_ok.get_json()['fact']['id']
+
+    # Age the owner proof past 365 days
+    owner_file = env['owner_file']
+    doc = json.loads(owner_file.read_text(encoding='utf-8'))
+    doc['owners'][0]['verified_at'] = '2024-01-01T00:00:00Z'
+    owner_file.write_text(json.dumps(doc), encoding='utf-8')
+
+    r_exp = env['clerk'](
+        OWNER_UID, 'POST', '/questions/booking.calendar/retract',
+        {'reason': 'expired admin retract'}, headers={'If-Match': fid},
+    )
+    assert r_exp.status_code == 409 and r_exp.get_json()['code'] == 'proof_expired'
