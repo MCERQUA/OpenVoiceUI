@@ -153,7 +153,6 @@ ROUTES = {
     # default-OFF and restricted to test-dev pilot; never touches records the CRT verdict reads
     'biz.questions_ask': (('questions_ask',), None),
     'biz.questions_readback': (('questions_readback',), None),
-    'biz.questions_inbound': (('questions_inbound',), None),
     'biz.questions_answer': (('questions_answer',), None),
     'biz.questions_tap': (('questions_tap',), None),
     'biz.questions_retract': (('questions_retract',), None),
@@ -166,7 +165,7 @@ INERT_OK = {'draft', 'upload', 'counter', 'pack_enable', 'page_register', 'page_
             'feed_post', 'feed_withdraw', 'lead_convert', 'lead_not_spam', 'hub_ask',
             'tools_visibility', 'tools_star', 'tools_archive',
             'ads_propose', 'ads_decide', 'ads_withdraw',
-            'questions_ask', 'questions_readback', 'questions_inbound',
+            'questions_ask', 'questions_readback',
             'questions_answer', 'questions_tap', 'questions_retract'} | SOC_VERBS
 
 
@@ -543,13 +542,12 @@ def _act(h, w, verb, t, actor, n):
                 return r.status_code, (r.get_json() or {}).get('code') if r.is_json else None
             r = a.c.post(B + f'/feed/posts/{pid}/withdraw', json=a.body({'reason': 'matrix'}),
                          headers=a.hdr({'If-Match': '1'}))
-    elif verb in ('questions_ask', 'questions_readback', 'questions_inbound',
+    elif verb in ('questions_ask', 'questions_readback',
                   'questions_answer', 'questions_tap', 'questions_retract'):
         paths = {
             'questions_ask': ('/questions/company.name/ask', {'channel': 'sms', 'to': '+15550107777'}),
             'questions_readback': ('/questions/company.name/readback', {'channel': 'sms', 'to': '+15550107777'}),
-            'questions_inbound': ('/questions/inbound', {'channel': 'sms', 'sender': '+15550107777', 'text': 'Matrix Co'}),
-            'questions_answer': ('/questions/answer', {'message_id': f'matrix-q-{n}'}),
+            'questions_answer': ('/questions/answer', {'delivery_id': f'matrix-q-{n}'}),
             'questions_tap': ('/questions/company.name/tap', {'choice': 'yes'}),
             'questions_retract': ('/questions/company.name/retract', {'reason': 'matrix'}),
         }

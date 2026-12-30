@@ -94,17 +94,6 @@ def register(bp, api, ctx):
         except _q.QuestionError as exc:
             return _err(exc)
 
-    @bp.post(f'{api}/questions/inbound')
-    def questions_inbound():
-        refused = _block_sandbox_or_admin()
-        if refused:
-            return refused
-        try:
-            out = _q.record_inbound(ctx.store(), request.get_json(silent=True), by=ctx.by())
-            return jsonify(out), 201
-        except _q.QuestionError as exc:
-            return _err(exc)
-
     @bp.post(f'{api}/questions/answer')
     def questions_answer():
         refused = _block_sandbox_or_admin()
@@ -155,7 +144,6 @@ def register(bp, api, ctx):
         f'{api}/questions/facts',
         f'{api}/questions/<qid>/ask',
         f'{api}/questions/<qid>/readback',
-        f'{api}/questions/inbound',
         f'{api}/questions/answer',
         f'{api}/questions/<qid>/tap',
         f'{api}/questions/<qid>/retract',

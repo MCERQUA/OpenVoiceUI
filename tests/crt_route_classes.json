@@ -139,7 +139,6 @@
  "biz.questions_answer": "biz-state",
  "biz.questions_ask": "biz-state",
  "biz.questions_facts": "biz-read",
- "biz.questions_inbound": "biz-state",
  "biz.questions_next": "biz-read",
  "biz.questions_readback": "biz-state",
  "biz.questions_retract": "biz-state",

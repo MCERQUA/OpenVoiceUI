@@ -1,4 +1,4 @@
-"""services/biz/questions.py — Onboarding Questions Feed server logic (pledge b8e86763, host 2026-12-30-096).
+"""services/biz/questions.py — Onboarding Questions Feed server logic (pledge b8e86763, host 2026-12-30-096/098/099).
 
 Design: docs/jambot/onboarding-questions-feed-design.md
 Pilot:  docs/jambot/onboarding-questions-feed-pilot-20261224.md (test-dev only, text-only, default-OFF)
@@ -9,43 +9,56 @@ Invariants enforced here (never delegated to callers):
        `<db_dir>/onboarding-feed.on`) AND NOT turned off (`ONBOARDING_FEED_OFF=1` or `<db_dir>/onboarding-feed.off`)
        AND `store.tenant` is in the pilot allowlist (default: `test-dev`).
      - `.off` always wins over `.on`.
-     - Undo / retract (`retract_fact`) STILL works while the feed is off (design §7).
+     - Undo / retract (`retract_fact`) STILL works while the feed is off (design §7), without writing next prompts.
   2. Text-only pilot (host mail 002 & 096):
      - JamDash tap-to-answer is structurally refused (`403 text_only_pilot`) until tap proof exists.
-  3. Verified owner proof (host mail 002 + pilot §2 item 4):
+  3. Unforgeable router-written transport proof (host 098/099 + sms-host 100):
+     - There is NO agent-writable inbound endpoint. Both outbound read-backs and inbound owner texts are read from
+       the router-written read-only per-tenant transport record (`services/biz/sms_transport.py`).
+     - Admin-line traffic (`inkbox:admin`), local fallback IDs, masked/altered owner texts (`masked: true`), and
+       read-backs that later failed at the carrier (`dir: delivery_failed` from the */10 delivery reconciler) are
+       refused. Note: carrier failures arrive on the reconciler's */10 cadence (and feed-watch.py audits them too).
+  4. Verified owner proof (host mail 002 + pilot §2 item 4):
      - Reads the operator's read-only verified-owner record per call through `services/biz/verified_owner.verify_phone_proof()`.
      - Proof older than 365 days returns `409 proof_expired` ("ask for owner proof again", never a silent no).
      - Inbound yes timestamped before `verified_at` returns `409 predates_verification`.
-  4. One store (`business.db`), append-only:
-     - `owner_fact` rows are written via `store.create('owner_fact', ..., route=True)`.
-     - Ask history, read-backs, and stored inbound messages live in `activity` (design §7: no `question_ask` table).
-  5. Secret refusal BEFORE storage (`422 secret_refused`):
-     - API keys/tokens and prose passwords/PINs/bank/card/SSN details are refused before writing anything.
-  6. One timeline (`settle`) + single-fact read-back + two-step exact confirmation + thanks-after-yes idle + If-Match.
-  7. Renders `<db_dir>/owner-facts-block.md` (`## OWNER FACTS`) atomically after every answer or retraction.
+  5. Multi-process DB atomicity:
+     - Reads, order checks, and `owner_fact` inserts execute in one SQLite `BEGIN IMMEDIATE` transaction (`store._tx()`)
+       with DB unique index `idx_owner_fact_unique_ref`, chronological `settle_qid`, and `flock`-ordered block renders.
+  6. Plain single-line owner data & secret refusal (`422 secret_refused`):
+     - Owner values are flattened to one plain line (`_one_line_plain`) and `\r`/`\n`/Unicode separators are rejected.
+  7. 6-hour read-back window:
+     - Counted strictly from the read-back sent timestamp (`rb.at`) to the owner's reply timestamp (`msg.at`), NOT
+       when an agent later calls `/questions/answer`.
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
+import sqlite3
 import tempfile
-import threading
 import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from services.biz import sms_transport as _transport
 from services.biz import verified_owner as _vo
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG_PATH = ROOT / 'default-schemas/questions/catalog.json'
 DEFAULT_PILOT_TENANTS = frozenset({'test-dev'})
+# 6-hour read-back window: strictly measured from read-back sent timestamp to the owner's reply timestamp
+# (not when an agent later files the answer). Host ruling 2026-12-30-098.
 READBACK_WINDOW_S = 6 * 3600
 PARK_AFTER_ASKS = 3
 
 READBACK = 'I have your {label} as {value}, right?'
+READBACK_RX = re.compile(r'I have your (.+?) as (.+), right\?')
 EXACT = 'Word for word, is "{value}" your whole {label} and nothing else?'
+EXACT_RX = re.compile(r'Word for word, is "(.+)" your whole (.+?) and nothing else\?')
 CONFIRM_ASK_DEFAULT = 'We have {value}. Is that right?'
 
 EMAIL_RX = r'[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
@@ -133,8 +146,9 @@ NOT_AT_AN_END = frozenset({'and', '&', '+', 'plus', 'of', 'for', 'in', 'by'})
 FAMILY = frozenset({'sons', 'bros', 'brothers', 'sisters', 'daughters'})
 NUMBERS = frozenset('one two three four five six seven eight nine ten eleven twelve twenty thirty hundred'.split())
 
-_locks_guard = threading.Lock()
-_locks: dict[str, threading.Lock] = {}
+_LINE_BREAK_RE = re.compile(r'[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]+')
+_CTRL_RE = re.compile(r'[\x00-\x1f\x7f]+')
+
 _catalog_cache: dict[str, tuple[float, dict]] = {}
 
 
@@ -147,10 +161,22 @@ class QuestionError(Exception):
         return {'error': self.message, 'code': self.code, **self.extra}
 
 
-def _lock_for(store) -> threading.Lock:
-    key = str(store.path)
-    with _locks_guard:
-        return _locks.setdefault(key, threading.Lock())
+def _one_line_plain(v) -> str:
+    """Flatten any line breaks (\\r, \\n, Unicode separators) and control chars so owner data can never inject headings."""
+    s = _LINE_BREAK_RE.sub(' ', str(v or ''))
+    s = _CTRL_RE.sub(' ', s)
+    return re.sub(r'\s+', ' ', s).strip()
+
+
+def _ensure_unique_ref_index(conn) -> None:
+    """DB-enforced guard: one inbound message ref may be filed at most once per (tenant, qid) across all processes."""
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_owner_fact_unique_ref "
+        "ON records(tenant, json_extract(data, '$.qid'), json_extract(data, '$.ref')) "
+        "WHERE collection = 'owner_fact' AND archived_at IS NULL "
+        "AND json_extract(data, '$.status') != 'retracted' "
+        "AND COALESCE(json_extract(data, '$.ref'), '') != ''"
+    )
 
 
 def _iso(dt: datetime | None = None) -> str:
@@ -273,6 +299,13 @@ class QuestionCatalog:
         self.version = int(raw.get('version') or 1)
         self.confirm_template = str(raw.get('confirm_ask_template') or CONFIRM_ASK_DEFAULT)
         self.q = {r['id']: dict(r) for r in raw.get('questions', [])}
+        self.by_label = {r['label'].lower(): r['id'] for r in raw.get('questions', []) if r.get('label')}
+        self.by_ask = {
+            r[k].strip(): r['id']
+            for r in raw.get('questions', [])
+            for k in ('ask', 'choice_ask')
+            if r.get(k)
+        }
         self.choice_sets = raw.get('choice_sets') or {}
         lad = raw.get('confidence') or {}
         self.t_answer = float(lad.get('answered_at_or_above', 0.85))
@@ -312,7 +345,7 @@ class QuestionCatalog:
         vt = self.q.get(qid, {}).get('value_type')
         if vt:
             return bool(re.fullmatch(VALUE_RX[vt], value.strip()))
-        return not re.search(r'[?\n]|\byour\b.*\bas\b', value, re.I)
+        return not re.search(r'[?\r\n\v\f\x1c-\x1e\x85\u2028\u2029]|\byour\b.*\bas\b', value, re.I)
 
     def needs_exact(self, qid: str, value: str) -> bool:
         if self.q.get(qid, {}).get('value_type') or self.as_choice(qid, value) or self.as_allowed(qid, value) is not None:
@@ -331,6 +364,36 @@ class QuestionCatalog:
             return None
         text = (EXACT if exact else READBACK).format(label=label, value=value)
         return None if has_secret(text) else text
+
+    def parse_said_readback(self, text: str) -> tuple[str, str, bool] | None:
+        """Parse an outbound server read-back sentence into (qid, value, is_exact), or None."""
+        t = str(text or '').strip()
+        m = READBACK_RX.fullmatch(t)
+        if m:
+            qid = self.by_label.get(m.group(1).lower())
+            return (qid, m.group(2), False) if qid else None
+        x = EXACT_RX.fullmatch(t)
+        if x:
+            qid = self.by_label.get(x.group(2).lower())
+            return (qid, x.group(1), True) if qid else None
+        return None
+
+    def is_checkable_value(self, qid: str, value: str) -> bool:
+        """True when the catalog can validate `value` itself (choice, allowed sentinel, or phone/email)."""
+        if self.as_choice(qid, value) is not None or self.as_allowed(qid, value) is not None:
+            return True
+        vt = self.q.get(qid, {}).get('value_type')
+        return bool(vt and re.fullmatch(VALUE_RX[vt], str(value).strip()))
+
+    def asked_qid_from_text(self, text: str) -> str | None:
+        """Match an outbound question sentence from the transport log to a single catalog qid."""
+        t = str(text or '').strip()
+        if t in self.by_ask:
+            return self.by_ask[t]
+        rb = self.parse_said_readback(t)
+        if rb:
+            return rb[0]
+        return None
 
     def pilot_qids(self) -> list[str]:
         rows = [q for q in self.q.values() if q.get('pilot')]
@@ -376,13 +439,16 @@ def covered_course_items(store) -> set[str]:
 
 
 # ── reading facts & activity from business.db ──────────────────────────────────────────────────
-def _all_facts(store) -> list[dict]:
-    with store._read() as conn:
-        rows = conn.execute(
-            "SELECT id, data, created_at FROM records WHERE tenant = ? AND collection = 'owner_fact' "
-            "AND archived_at IS NULL ORDER BY rowid ASC",
-            (store.tenant,),
-        ).fetchall()
+def _all_facts(store, conn=None) -> list[dict]:
+    sql = (
+        "SELECT id, data, created_at FROM records WHERE tenant = ? AND collection = 'owner_fact' "
+        "AND archived_at IS NULL ORDER BY rowid ASC"
+    )
+    if conn is not None:
+        rows = conn.execute(sql, (store.tenant,)).fetchall()
+    else:
+        with store._read() as c:
+            rows = c.execute(sql, (store.tenant,)).fetchall()
     out = []
     for r in rows:
         d = json.loads(r['data'] or '{}')
@@ -392,15 +458,18 @@ def _all_facts(store) -> list[dict]:
     return out
 
 
-def _all_events(store) -> list[dict]:
-    """Read question_asked, question_readback, question_inbound rows from activity in monotonic id order."""
-    with store._read() as conn:
-        rows = conn.execute(
-            "SELECT id, type, by, at, diff FROM activity WHERE tenant = ? "
-            "AND type IN ('question_asked', 'question_readback', 'question_inbound') "
-            "ORDER BY id ASC",
-            (store.tenant,),
-        ).fetchall()
+def _all_events(store, conn=None) -> list[dict]:
+    """Read question_asked and question_readback rows from activity in monotonic id order."""
+    sql = (
+        "SELECT id, type, by, at, diff FROM activity WHERE tenant = ? "
+        "AND type IN ('question_asked', 'question_readback') "
+        "ORDER BY id ASC"
+    )
+    if conn is not None:
+        rows = conn.execute(sql, (store.tenant,)).fetchall()
+    else:
+        with store._read() as c:
+            rows = c.execute(sql, (store.tenant,)).fetchall()
     out = []
     for r in rows:
         diff = json.loads(r['diff'] or '{}') if r['diff'] else {}
@@ -412,18 +481,24 @@ def _all_events(store) -> list[dict]:
     return out
 
 
-def _next_seq(facts: list[dict], events: list[dict]) -> int:
+def _transport_seq(msg: dict, idx: int) -> int:
+    """Deterministic monotonic sequence number (epoch ms + tie-breaker) from transport message timestamp."""
+    return int(msg['_dt'].timestamp() * 1000) * 1000 + (idx % 1000)
+
+
+def _next_retract_seq(facts: list[dict], now_dt: datetime) -> int:
     m1 = max((int(f.get('event_seq') or 0) for f in facts), default=0)
-    m2 = max((int(e.get('_act_id') or 0) for e in events), default=0)
-    return max(m1, m2) + 1
+    now_seq = int(now_dt.timestamp() * 1000) * 1000
+    return max(m1 + 1, now_seq)
 
 
 def settle_qid(facts: list[dict], qid: str) -> dict | None:
     """Return the current settled answered `owner_fact` row for `qid`, or None.
-    Respects retractions (including cascading built_from), later owner rejections/confirms, and append order."""
-    qrows = [f for f in facts if f.get('qid') == qid]
-    if not qrows:
+    Respects retractions (including cascading built_from), later owner rejections/confirms, and chronological event_seq."""
+    raw_qrows = [f for f in facts if f.get('qid') == qid]
+    if not raw_qrows:
         return None
+    qrows = [f for _, f in sorted(enumerate(raw_qrows), key=lambda p: (int(p[1].get('event_seq') or 0), p[0]))]
     retracted = {f.get('retracts') for f in qrows if f.get('status') == 'retracted' and f.get('retracts')}
     # Walk backwards to mark any built_from rows of retracted answers as gone too
     gone = set(retracted)
@@ -463,46 +538,67 @@ def _candidate_for(cat: QuestionCatalog, facts: list[dict], qid: str) -> dict | 
     return None
 
 
-def _render_owner_facts_block(store, cat: QuestionCatalog, facts: list[dict], events: list[dict],
-                              booking_enabled: bool | None = None) -> Path:
-    """Atomically write `<db_dir>/owner-facts-block.md` (`## OWNER FACTS`) for account-sync."""
-    lines = ['## OWNER FACTS', '_Authoritative owner-confirmed answers from business.db (`owner_fact`). Do not re-ask answered items._', '']
-    answered_any = False
-    for qid in cat.pilot_qids():
-        cur = settle_qid(facts, qid)
-        if cur:
-            answered_any = True
-            lines.append(f"- `{qid}`: {cur.get('value')} _(confirmed {cur.get('at')}, proof={cur.get('proof')})_")
-        for fu in cat.followups_for(qid):
-            fcur = settle_qid(facts, fu['id'])
-            if fcur:
-                answered_any = True
-                lines.append(f"- `{fu['id']}`: {fcur.get('value')} _(confirmed {fcur.get('at')}, proof={fcur.get('proof')})_")
-    if not answered_any:
-        lines.append('- _(no owner-confirmed facts recorded yet)_')
+def _render_owner_facts_block(store, cat: QuestionCatalog, booking_enabled: bool | None = None) -> Path:
+    """Atomically write `<db_dir>/owner-facts-block.md` from the newest committed DB state under cross-process flock.
+    All owner values are flattened to one plain line. When the feed is off, no `### Next questions` prompts are written."""
+    out_dir = Path(store.path).parent
+    out_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = out_dir / '.owner-facts-block.lock'
+    out_path = out_dir / 'owner-facts-block.md'
+    with open(lock_path, 'a+', encoding='utf-8') as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        try:
+            facts = _all_facts(store)
+            events = _all_events(store)
+            is_off = off_reason(store) is not None
+            lines = [
+                '## OWNER FACTS',
+                '_Authoritative owner-confirmed answers from business.db (`owner_fact`). Do not re-ask answered items._',
+                '',
+            ]
+            answered_any = False
+            for qid in cat.pilot_qids():
+                cur = settle_qid(facts, qid)
+                if cur:
+                    answered_any = True
+                    val = _one_line_plain(cur.get('value'))
+                    at_s = _one_line_plain(cur.get('at'))
+                    pf_s = _one_line_plain(cur.get('proof'))
+                    lines.append(f"- `{qid}`: {val} _(confirmed {at_s}, proof={pf_s})_")
+                for fu in cat.followups_for(qid):
+                    fcur = settle_qid(facts, fu['id'])
+                    if fcur:
+                        answered_any = True
+                        fval = _one_line_plain(fcur.get('value'))
+                        fat_s = _one_line_plain(fcur.get('at'))
+                        fpf_s = _one_line_plain(fcur.get('proof'))
+                        lines.append(f"- `{fu['id']}`: {fval} _(confirmed {fat_s}, proof={fpf_s})_")
+            if not answered_any:
+                lines.append('- _(no owner-confirmed facts recorded yet)_')
 
-    nxt = _compute_next(cat, facts, events, n=2, booking_enabled=booking_enabled)
-    if nxt:
-        lines.append('')
-        lines.append('### Next questions (ask at most 1 folded into a reply you are already sending)')
-        for item in nxt:
-            lines.append(f"- `{item['qid']}` [{item['status']}]: {item['ask']}")
+            if not is_off:
+                nxt = _compute_next(cat, facts, events, n=2, booking_enabled=booking_enabled)
+                if nxt:
+                    lines.append('')
+                    lines.append('### Next questions (ask at most 1 folded into a reply you are already sending)')
+                    for item in nxt:
+                        lines.append(f"- `{item['qid']}` [{item['status']}]: {_one_line_plain(item['ask'])}")
 
-    out_path = Path(store.path).parent / 'owner-facts-block.md'
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(out_path.parent), prefix='.owner-facts-block.', suffix='.tmp')
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            f.write('\n'.join(lines) + '\n')
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, out_path)
-    except Exception:
-        if os.path.exists(tmp):
+            fd, tmp = tempfile.mkstemp(dir=str(out_dir), prefix='.owner-facts-block.', suffix='.tmp')
             try:
-                os.rename(tmp, tmp + '.aborted')
-            except OSError:
-                pass
-        raise
+                with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                    f.write('\n'.join(lines) + '\n')
+                os.chmod(tmp, 0o644)
+                os.replace(tmp, out_path)
+            except Exception:
+                if os.path.exists(tmp):
+                    try:
+                        os.rename(tmp, tmp + '.aborted')
+                    except OSError:
+                        pass
+                raise
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
     return out_path
 
 
@@ -547,7 +643,7 @@ def _compute_next(cat: QuestionCatalog, facts: list[dict], events: list[dict], *
         if status in ('open', 'confirm') and asked_n >= PARK_AFTER_ASKS:
             continue  # parked after 3 unanswered asks
         # Host Rule 4: if we already hold a value, ask "We have X. Is that right?" instead of open question
-        ask_text = cat.confirm_template.format(value=we_hold) if we_hold else q['ask']
+        ask_text = cat.confirm_template.format(value=_one_line_plain(we_hold)) if we_hold else q['ask']
         bonus = {'stale': -1.0, 'confirm': -0.5, 'open': 0.0}[status]
         score = float(q.get('priority', 6)) + bonus - (1.0 if q.get('gate') else 0.0)
         items.append({
@@ -656,10 +752,10 @@ def ask_question(store, qid: str, body: dict | None, *, by: str, now: datetime |
     if status != 'yes':
         raise QuestionError(403, 'owner_not_verified', f'Recipient is not a verified owner phone: {reason}')
     norm_to = _vo.normalise_phone(to)
-    with _lock_for(store):
-        facts = _all_facts(store)
+    with store._tx() as conn:
+        facts = _all_facts(store, conn=conn)
         cand = _candidate_for(cat, facts, qid)
-        text = cat.confirm_template.format(value=cand['value']) if cand else cat.q[qid]['ask']
+        text = cat.confirm_template.format(value=_one_line_plain(cand['value'])) if cand else cat.q[qid]['ask']
         msg_id = str(body.get('message_id') or f'ask-{uuid.uuid4().hex[:12]}')
         at = _iso(now)
         store.note_activity(
@@ -668,6 +764,7 @@ def ask_question(store, qid: str, body: dict | None, *, by: str, now: datetime |
             type_='question_asked',
             by=by,
             diff={'message_id': msg_id, 'qid': qid, 'channel': channel, 'to': norm_to, 'text': text, 'at': at},
+            conn=conn,
         )
     return {'message_id': msg_id, 'qid': qid, 'channel': channel, 'to': norm_to, 'text': text, 'at': at}
 
@@ -688,8 +785,8 @@ def send_readback(store, qid: str, body: dict | None, *, by: str, now: datetime 
     norm_to = _vo.normalise_phone(to)
 
     choice = body.get('choice')
-    with _lock_for(store):
-        facts = _all_facts(store)
+    with store._tx() as conn:
+        facts = _all_facts(store, conn=conn)
         if choice is not None:
             c = cat.as_choice(qid, choice)
             if c is None:
@@ -725,92 +822,103 @@ def send_readback(store, qid: str, body: dict | None, *, by: str, now: datetime 
                 'text': text,
                 'at': at,
             },
+            conn=conn,
         )
     return {'message_id': msg_id, 'qid': qid, 'channel': channel, 'to': norm_to, 'value': value,
             'exact': exact, 'text': text, 'at': at}
 
 
-def record_inbound(store, body: dict | None, *, by: str, now: datetime | None = None) -> dict:
-    """Store an inbound owner/sender message in activity. Refuses secrets (422) BEFORE storage."""
-    require_enabled(store)
-    if not isinstance(body, dict):
-        raise QuestionError(400, 'bad_json', 'Body must be a JSON object')
-    text = body.get('text')
-    if not isinstance(text, str) or not text.strip():
-        raise QuestionError(422, 'words_required', 'Inbound message text is required')
-    if has_secret(text):
-        raise QuestionError(422, 'secret_refused', 'Message contains a key, password, or bank detail and was refused before storage')
-    channel = str(body.get('channel') or 'sms').strip().lower()
-    if channel != 'sms':
-        raise QuestionError(403, 'text_only_pilot', 'Pilot is text-only (channel must be sms)')
-    sender_raw = str(body.get('sender') or '').strip()
-    norm_sender = _vo.normalise_phone(sender_raw) if sender_raw.startswith('+') else ''
-    at_raw = body.get('at')
-    at_dt = _parse_iso(at_raw) if at_raw else (now or datetime.now(timezone.utc))
-    if at_dt is None:
-        raise QuestionError(422, 'bad_timestamp', 'at must be an ISO-8601 UTC timestamp')
-    at = _iso(at_dt)
-    msg_id = str(body.get('message_id') or f'in-{uuid.uuid4().hex[:12]}')
-    with _lock_for(store):
-        existing = _all_events(store)
-        if any(e.get('message_id') == msg_id for e in existing):
-            raise QuestionError(409, 'duplicate_message_id', f'message_id {msg_id!r} already recorded')
-        store.note_activity(
-            collection='owner_fact',
-            record_id=None,
-            type_='question_inbound',
-            by=by,
-            diff={
-                'message_id': msg_id,
-                'channel': channel,
-                'sender': sender_raw,
-                'norm_sender': norm_sender,
-                'text': text.strip(),
-                'at': at,
-            },
-        )
-    return {'message_id': msg_id, 'channel': channel, 'sender': norm_sender or sender_raw, 'at': at}
-
-
 def answer_from_message(store, body: dict | None, *, if_match: str | None, by: str, agent: bool = True,
                         now: datetime | None = None) -> dict:
-    """THE one server answer function (design §2 & §4). Caller names only a stored `message_id` + `If-Match`."""
+    """THE one server answer function (design §2 & §4; host 098/099; sms-host 100).
+
+    Caller names ONLY a router-assigned `delivery_id` + `If-Match`. Both outbound read-backs and inbound owner
+    messages are read from the read-only router transport record (`/run/jambot-sms-transport/sms.jsonl`), never
+    from caller-supplied text or sender fields. All reads, order checks, and inserts run inside one SQLite
+    `BEGIN IMMEDIATE` transaction (`store._tx()`) with DB unique index enforcement.
+    """
     require_enabled(store)
-    if not isinstance(body, dict) or not isinstance(body.get('message_id'), str) or not body['message_id'].strip():
-        raise QuestionError(422, 'message_id_required', 'Send {"message_id": "<stored inbound message id>"}')
-    msg_id = body['message_id'].strip()
+    if not isinstance(body, dict):
+        raise QuestionError(422, 'delivery_id_required', 'Send {"delivery_id": "<provider delivery id>"}')
+    delivery_id = str(body.get('delivery_id') or '').strip()
+    if not delivery_id:
+        raise QuestionError(422, 'delivery_id_required', 'Send {"delivery_id": "<provider delivery id>"}')
     cat = load_catalog()
     booking_enabled = body.get('booking_enabled')
 
-    with _lock_for(store):
-        facts = _all_facts(store)
-        events = _all_events(store)
-        idx = next((i for i, e in enumerate(events)
-                    if e.get('_type') == 'question_inbound' and e.get('message_id') == msg_id), None)
-        if idx is None:
-            raise QuestionError(404, 'message_not_found', f'No stored inbound message {msg_id!r}')
-        msg = events[idx]
-        text = str(msg.get('text') or '').strip()
-        if not text:
-            raise QuestionError(422, 'words_required', 'Inbound message has no words')
-        if has_secret(text):
-            raise QuestionError(422, 'secret_refused', 'Refused: password, key, or bank detail')
+    transport, t_why = _transport.load(store.tenant)
+    if transport is None:
+        raise QuestionError(503, 'transport_unavailable', f'SMS transport record unavailable: {t_why}')
+    messages = transport['messages']
+    failed_ids = transport['failed_delivery_ids']
 
-        sender_raw = str(msg.get('sender') or '')
-        norm_sender = str(msg.get('norm_sender') or '')
-        msg_dt = _parse_iso(msg.get('at'))
-        if msg_dt is None:
-            raise QuestionError(422, 'unreadable_time', 'Stored message timestamp cannot be parsed')
+    idx = next((i for i, m in enumerate(messages)
+                if m['dir'] == 'in' and m['delivery_id'] == delivery_id), None)
+    if idx is None:
+        raise QuestionError(404, 'delivery_not_found', f'No inbound transport record for delivery_id {delivery_id!r}')
+    msg = messages[idx]
+    if msg.get('masked') is True:
+        raise QuestionError(422, 'masked_owner_words',
+                            'Owner message was altered by masking and cannot prove a value: read back again')
+    text = str(msg.get('text') or '').strip()
+    if not text:
+        raise QuestionError(422, 'words_required', 'Inbound message has no words')
+    if has_secret(text):
+        raise QuestionError(422, 'secret_refused', 'Refused: password, key, or bank detail')
 
-        # Find prior outbound ask or read-back to this person on the same channel
-        prior_out = [e for e in events[:idx]
-                     if e.get('_type') in ('question_asked', 'question_readback')
-                     and e.get('channel') == msg.get('channel')
-                     and e.get('to') == norm_sender]
-        if not prior_out:
-            raise QuestionError(404, 'no_prior_question', 'No stored question to this person before that message')
-        last_out = prior_out[-1]
-        qid = last_out['qid']
+    sender = msg['from']
+    msg_dt = msg['_dt']
+    msg_seq = _transport_seq(msg, idx)
+
+    # Prior outbound transport record sent to this exact phone strictly before this inbound message
+    prior_out = [(i, m) for i, m in enumerate(messages[:idx]) if m['dir'] == 'out' and m['to'] == sender]
+    if not prior_out:
+        raise QuestionError(404, 'no_prior_question', 'No router-logged outbound question to this person before that message')
+    out_idx, last_out = prior_out[-1]
+
+    # Host addition #4: if the outbound question / read-back later failed at the carrier, a yes after it proves nothing.
+    if last_out['delivery_id'] in failed_ids:
+        raise QuestionError(409, 'readback_delivery_failed',
+                            'The outbound read-back or question failed at the carrier: send it again')
+
+    with store._tx() as conn:
+        _ensure_unique_ref_index(conn)
+        facts = _all_facts(store, conn=conn)
+        events = _all_events(store, conn=conn)
+
+        # Resolve which catalog question and whether `last_out` is a verified server read-back
+        parsed_rb = cat.parse_said_readback(last_out['text'])
+        matched_rb_act = None
+        if parsed_rb is not None:
+            rb_qid, rb_val, rb_exact = parsed_rb
+            matched_rb_act = next(
+                (e for e in reversed(events)
+                 if e.get('_type') == 'question_readback'
+                 and e.get('qid') == rb_qid
+                 and e.get('to') == sender
+                 and str(e.get('text') or '').strip() == last_out['text'].strip()
+                 and bool(e.get('exact', False)) == rb_exact),
+                None,
+            )
+            qid = rb_qid
+            is_valid_readback = (not last_out.get('masked')) and (
+                matched_rb_act is not None or (not rb_exact and cat.is_checkable_value(rb_qid, rb_val))
+            )
+        else:
+            rb_val, rb_exact, is_valid_readback = None, False, False
+            # Match outbound text against catalog ask or a server-prepared question_asked activity row
+            qid = cat.asked_qid_from_text(last_out['text'])
+            if qid is None:
+                matched_ask = next(
+                    (e for e in reversed(events)
+                     if e.get('_type') == 'question_asked'
+                     and e.get('to') == sender
+                     and str(e.get('text') or '').strip() == last_out['text'].strip()),
+                    None,
+                )
+                qid = matched_ask['qid'] if matched_ask else None
+        if not qid or qid not in cat.q:
+            raise QuestionError(404, 'no_prior_question', 'Last outbound transport message is not a known catalog question')
 
         # If-Match concurrency check
         cur = settle_qid(facts, qid)
@@ -820,98 +928,97 @@ def answer_from_message(store, body: dict | None, *, if_match: str | None, by: s
                                 f'If-Match must be {expected_match!r} (got {if_match!r})',
                                 expected=expected_match)
 
-        # Replay / ordering guard: message or a newer inbound message already filed for this qid
-        msg_seq = int(msg['_act_id'])
-        if any(f.get('qid') == qid and int(f.get('event_seq') or 0) >= msg_seq for f in facts):
+        # Replay / chronological ordering guard: message or a newer message already filed for this qid
+        if any(f.get('qid') == qid and (f.get('ref') == delivery_id or int(f.get('event_seq') or 0) >= msg_seq) for f in facts):
             raise QuestionError(409, 'message_already_used', 'This message or a newer one was already filed for this question')
 
         # Thanks directly after a yes -> 200 idle, store nothing (host ruling 2026-12-22-037)
         if is_thanks(text) and cur is not None and cur.get('proof') == 'readback':
-            # Check no new outbound question or other inbound message intervened since the yes
-            cur_seq = int(cur.get('event_seq') or 0)
-            between = [e for e in events if cur_seq < int(e['_act_id']) < msg_seq]
-            if not between and cur.get('channel') == msg.get('channel'):
-                return {'status': 'idle', 'reason': 'only a thanks after the yes: nothing to store', 'fact': None}
+            cur_ref = cur.get('ref')
+            cur_idx = next((i for i, m in enumerate(messages[:idx]) if m['dir'] == 'in' and m['delivery_id'] == cur_ref), None)
+            if cur_idx is not None:
+                between = [m for m in messages[cur_idx + 1:idx] if m['from'] == sender or m['to'] == sender]
+                if not between:
+                    return {'status': 'idle', 'reason': 'only a thanks after the yes: nothing to store', 'fact': None}
 
-        # Verify owner phone proof (checks 365-day expiry AND verified_at pre-date!)
-        proof_status, proof_reason, _vdt = _vo.verify_phone_proof(sender_raw, event_at=msg_dt, now=now)
+        # Verify owner phone proof from the router's carrier sender (365-day expiry + verified_at pre-date)
+        proof_status, proof_reason, _vdt = _vo.verify_phone_proof(sender, event_at=msg_dt, now=now)
         if proof_status == 'proof_expired':
             raise QuestionError(409, 'proof_expired', proof_reason)
         if proof_status == 'predates_verification':
             raise QuestionError(409, 'predates_verification', proof_reason)
         is_owner = (proof_status == 'yes')
 
-        # Check whether this is a clear yes directly answering the immediately preceding read-back within 6h
-        intervening = [e for e in events[events.index(last_out) + 1:idx]
-                       if e.get('channel') == msg.get('channel')
-                       and (e.get('to') == norm_sender or e.get('norm_sender') == norm_sender)]
-        rb_dt = _parse_iso(last_out.get('at'))
-        within_window = (rb_dt is not None and 0 <= (msg_dt - rb_dt).total_seconds() <= READBACK_WINDOW_S)
+        # 6-hour rule (host 098): strictly measured from read-back sent timestamp (`last_out['_dt']`)
+        # to the owner's reply timestamp (`msg_dt`), NOT when an agent later files the answer (`now`).
+        intervening = [m for m in messages[out_idx + 1:idx] if m['from'] == sender or m['to'] == sender]
+        out_dt = last_out['_dt']
+        within_window = 0 <= (msg_dt - out_dt).total_seconds() <= READBACK_WINDOW_S
         direct_yes = (
             is_owner
-            and last_out.get('_type') == 'question_readback'
+            and is_valid_readback
             and not intervening
             and within_window
             and is_clear_yes(text)
         )
 
-        # Also verify no newer owner message arrived after this message on this thread before accepting an old yes
+        # Overtaken check: any later inbound transport message from the owner after this yes blocks it
         if direct_yes:
-            later_in = [e for e in events[idx + 1:]
-                        if e.get('_type') == 'question_inbound' and e.get('norm_sender') == norm_sender]
+            later_in = [m for m in messages[idx + 1:] if m['dir'] == 'in' and m['from'] == sender]
             if later_in:
                 raise QuestionError(409, 'overtaken_by_later_message',
                                     'A later owner message arrived after this yes: read the value back again')
 
         src = {
-            'channel': msg.get('channel', 'sms'),
-            'ref': msg_id,
+            'channel': 'sms',
+            'ref': delivery_id,
             'confidence': cat.ladder.get('owner_verbatim_own_channel', 0.95) if direct_yes else cat.ladder.get('owner_free_text', 0.75),
             'words': text[:500],
         }
 
         if direct_yes:
-            rb_val = str(last_out['value'])
-            needs_second = cat.needs_exact(qid, rb_val) and not bool(last_out.get('exact'))
+            rb_val_s = str(rb_val)
+            cand_id = (matched_rb_act or {}).get('candidate_id') or ''
+            needs_second = cat.needs_exact(qid, rb_val_s) and not rb_exact
             if needs_second:
                 row_data = {
                     'qid': qid,
                     'field': cat.q[qid].get('field', qid),
-                    'value': rb_val,
-                    'value_norm': _norm(rb_val),
+                    'value': rb_val_s,
+                    'value_norm': _norm(rb_val_s),
                     'status': 'confirm',
                     'proof': '',
                     'confidence': float(cat.ladder.get('owner_free_text', 0.75)),
                     'words': text,
-                    'channel': msg.get('channel', 'sms'),
-                    'ref': msg_id,
+                    'channel': 'sms',
+                    'ref': delivery_id,
                     'by_owner': True,
-                    'built_from': last_out.get('candidate_id') or '',
-                    'readback_ref': last_out.get('message_id') or '',
+                    'built_from': cand_id,
+                    'readback_ref': last_out['delivery_id'],
                     'agreed': True,
                     'event_seq': msg_seq,
-                    'event_at': msg.get('at'),
+                    'event_at': msg['at'],
                     'catalog_version': cat.version,
                 }
             else:
                 row_data = {
                     'qid': qid,
                     'field': cat.q[qid].get('field', qid),
-                    'value': rb_val,
-                    'value_norm': _norm(rb_val),
+                    'value': rb_val_s,
+                    'value_norm': _norm(rb_val_s),
                     'status': 'answered',
                     'proof': 'readback',
                     'confidence': float(cat.ladder.get('owner_verbatim_own_channel', 0.95)),
                     'words': text,
-                    'channel': msg.get('channel', 'sms'),
-                    'ref': msg_id,
+                    'channel': 'sms',
+                    'ref': delivery_id,
                     'by_owner': True,
                     'supersedes': cur['id'] if cur else '',
-                    'built_from': last_out.get('candidate_id') or '',
-                    'readback_ref': last_out.get('message_id') or '',
+                    'built_from': cand_id,
+                    'readback_ref': last_out['delivery_id'],
                     'agreed': False,
                     'event_seq': msg_seq,
-                    'event_at': msg.get('at'),
+                    'event_at': msg['at'],
                     'catalog_version': cat.version,
                 }
         else:
@@ -925,23 +1032,26 @@ def answer_from_message(store, body: dict | None, *, if_match: str | None, by: s
                 'proof': '',
                 'confidence': float(cat.ladder.get('owner_free_text', 0.75)) if is_owner else 0.5,
                 'words': text,
-                'channel': msg.get('channel', 'sms'),
-                'ref': msg_id,
+                'channel': 'sms',
+                'ref': delivery_id,
                 'by_owner': is_owner,
                 'agreed': False,
                 'event_seq': msg_seq,
-                'event_at': msg.get('at'),
+                'event_at': msg['at'],
                 'catalog_version': cat.version,
             }
 
-        rec = store.create('owner_fact', row_data, by=by, source=src, agent=agent, route=True)
-        facts_after = _all_facts(store)
-        block_path = _render_owner_facts_block(store, cat, facts_after, events, booking_enabled=booking_enabled)
+        try:
+            rec = store.create('owner_fact', row_data, by=by, source=src, agent=agent, route=True, conn=conn)
+        except sqlite3.IntegrityError:
+            raise QuestionError(409, 'message_already_used', 'This message was already filed for this question') from None
+
+    block_path = _render_owner_facts_block(store, cat, booking_enabled=booking_enabled)
 
     mem_line = (
-        f"Owner confirmed {qid} = {row_data['value']} (via readback {msg_id})"
+        f"Owner confirmed {qid} = {_one_line_plain(row_data['value'])} (via readback {delivery_id})"
         if row_data['status'] == 'answered'
-        else f"Owner replied for {qid}: {row_data['value'] or text[:80]} (needs read-back confirmation)"
+        else f"Owner replied for {qid}: {_one_line_plain(row_data['value'] or text[:80])} (needs read-back confirmation)"
     )
     return {
         'status': 'stored',
@@ -959,22 +1069,23 @@ def tap_answer(*_args, **_kwargs):
 
 def retract_fact(store, qid: str, body: dict | None, *, if_match: str | None, by: str, agent: bool = False,
                  now: datetime | None = None) -> dict:
-    """Undo the current answered fact for `qid` by appending a `retracted` row.
-    DESIGN §7: Undo STILL WORKS while the feed is off."""
+    """Undo the current answered fact for `qid` by appending a `retracted` row inside one BEGIN IMMEDIATE transaction.
+    DESIGN §7: Undo STILL WORKS while the feed is off (block is updated without writing next-question prompts)."""
     cat = load_catalog()
     if qid not in cat.q:
         raise QuestionError(404, 'unknown_question', f'Unknown catalog question: {qid}')
-    reason = str((body or {}).get('reason') or 'retracted').strip()[:300]
+    reason = _one_line_plain((body or {}).get('reason') or 'retracted')[:300] or 'retracted'
+    now_dt = now or datetime.now(timezone.utc)
 
-    with _lock_for(store):
-        facts = _all_facts(store)
-        events = _all_events(store)
+    with store._tx() as conn:
+        _ensure_unique_ref_index(conn)
+        facts = _all_facts(store, conn=conn)
         cur = settle_qid(facts, qid)
         if cur is None or not if_match or if_match.strip() != cur['id']:
             raise QuestionError(409, 'if_match_conflict',
                                 f'If-Match must match current answer {cur["id"] if cur else "none"!r}')
-        seq = _next_seq(facts, events)
-        at = _iso(now)
+        seq = _next_retract_seq(facts, now_dt)
+        at = _iso(now_dt)
         row_data = {
             'qid': qid,
             'field': cat.q[qid].get('field', qid),
@@ -993,10 +1104,11 @@ def retract_fact(store, qid: str, body: dict | None, *, if_match: str | None, by
             'catalog_version': cat.version,
         }
         src = {'channel': 'web', 'ref': cur['id'], 'confidence': 1.0, 'words': reason}
-        rec = store.create('owner_fact', row_data, by=by, source=src, agent=agent, route=True)
-        facts_after = _all_facts(store)
+        rec = store.create('owner_fact', row_data, by=by, source=src, agent=agent, route=True, conn=conn)
+        facts_after = _all_facts(store, conn=conn)
         prev = settle_qid(facts_after, qid)
-        _render_owner_facts_block(store, cat, facts_after, events)
+
+    _render_owner_facts_block(store, cat)
 
     return {
         'row': {'id': rec['id'], **rec['data']},

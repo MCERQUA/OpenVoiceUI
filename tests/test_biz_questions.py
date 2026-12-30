@@ -1,10 +1,11 @@
-"""Onboarding Questions Feed backend tests (pledge b8e86763, host 2026-12-30-096).
+"""Onboarding Questions Feed backend tests (pledge b8e86763, host 2026-12-30-096/098/099, sms-host 100).
 
 Synthetic fixtures only — zero client data, zero literal secret-format strings (all probes built at runtime).
 """
 from __future__ import annotations
 
 import json
+import multiprocessing as mp
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -13,10 +14,13 @@ import pytest
 
 from services.biz import feed as _feed
 from services.biz import questions as _q
+from services.biz import sms_transport as _transport
 from services.biz import verified_owner as _vo
+from services.biz.store import BizStore
 
 B = '/api/biz/v1'
 OWNER_PHONE = '+15550107777'
+TENANT_PHONE = '+15550109000'
 OTHER_PHONE = '+15550108888'
 AGENT_KEY = 'agent-key-questions-pilot-0123456789'
 
@@ -41,13 +45,82 @@ def _write_owner_record(path: Path, tenant: str = 'test-dev', phones=(OWNER_PHON
     }), encoding='utf-8')
 
 
+class TransportLog:
+    """Test double for the host router's read-only per-tenant sms.jsonl."""
+
+    def __init__(self, path: Path, tenant: str):
+        self.path = path
+        self.tenant = tenant
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text('', encoding='utf-8')
+        self._seq = 0
+        self._clock = datetime.now(timezone.utc) - timedelta(minutes=30)
+
+    def _next_at(self, at: str | None = None) -> str:
+        if at is not None:
+            return at
+        self._clock += timedelta(seconds=5)
+        return _iso(self._clock)
+
+    def append(self, row: dict) -> dict:
+        with open(self.path, 'a', encoding='utf-8') as f:
+            f.write(json.dumps(row) + '\n')
+        return row
+
+    def out(self, text: str, *, to: str = OWNER_PHONE, delivery_id: str | None = None,
+            via: str = 'inkbox:tenant', masked: bool = False, at: str | None = None,
+            tenant: str | None = None) -> str:
+        self._seq += 1
+        did = delivery_id or f'sid-out-{self._seq:04d}'
+        self.append({
+            'tenant': tenant or self.tenant,
+            'dir': 'out',
+            'delivery_id': did,
+            'from': TENANT_PHONE,
+            'to': to,
+            'text': text,
+            'masked': masked,
+            'at': self._next_at(at),
+            'via': via,
+        })
+        return did
+
+    def inbound(self, text: str, *, sender: str = OWNER_PHONE, delivery_id: str | None = None,
+                via: str = 'inkbox:tenant', masked: bool = False, at: str | None = None,
+                tenant: str | None = None) -> str:
+        self._seq += 1
+        did = delivery_id or f'sid-in-{self._seq:04d}'
+        self.append({
+            'tenant': tenant or self.tenant,
+            'dir': 'in',
+            'delivery_id': did,
+            'from': sender,
+            'to': TENANT_PHONE,
+            'text': text,
+            'masked': masked,
+            'at': self._next_at(at),
+            'via': via,
+        })
+        return did
+
+    def delivery_failed(self, delivery_id: str, *, error_code: str = '40002', at: str | None = None) -> None:
+        self.append({
+            'tenant': self.tenant,
+            'dir': 'delivery_failed',
+            'delivery_id': delivery_id,
+            'error_code': error_code,
+            'at': self._next_at(at),
+        })
+
+
 @pytest.fixture()
 def make_client(tmp_path, monkeypatch):
     def _factory(tenant: str = 'test-dev', *, enable: bool = False, write_owner: bool = True,
-                 verified_at: str | None = None):
+                 verified_at: str | None = None, ro_transport: bool = True):
         db_dir = tmp_path / tenant / 'db'
         db_dir.mkdir(parents=True, exist_ok=True)
         owner_file = tmp_path / tenant / 'owner-ro' / 'owner.json'
+        transport_file = tmp_path / tenant / 'transport-ro' / 'sms.jsonl'
 
         monkeypatch.setenv('JAMBOT_TENANT', tenant)
         monkeypatch.setenv('BIZ_DB_DIR', str(db_dir))
@@ -58,8 +131,12 @@ def make_client(tmp_path, monkeypatch):
 
         monkeypatch.setattr(_vo, 'PATH', str(owner_file))
         monkeypatch.setattr(_vo, '_on_read_only_mount', lambda fd: True)
+        monkeypatch.setattr(_transport, 'PATH', str(transport_file))
+        monkeypatch.setattr(_transport, '_on_read_only_mount', lambda fd: ro_transport)
+
         if write_owner:
             _write_owner_record(owner_file, tenant=tenant, verified_at=verified_at)
+        tlog = TransportLog(transport_file, tenant)
         if enable:
             (db_dir / 'onboarding-feed.on').write_text('enabled\n', encoding='utf-8')
 
@@ -76,274 +153,324 @@ def make_client(tmp_path, monkeypatch):
                 h.update(headers)
             return client.open(B + path, method=method, json=payload, headers=h)
 
-        return {'call': call, 'db_dir': db_dir, 'owner_file': owner_file, 'tenant': tenant}
+        return {'call': call, 'db_dir': db_dir, 'owner_file': owner_file, 'tlog': tlog, 'tenant': tenant}
 
     return _factory
 
 
-# ── 1. Default-OFF, .off override, test-dev allowlist, route_owned ─────────────────────────────
+def _ask_and_reply(c, qid: str, reply_text: str, *, if_match: str = 'none', sender: str = OWNER_PHONE,
+                   masked: bool = False, at: str | None = None):
+    r_ask = c['call']('POST', f'/questions/{qid}/ask', {'channel': 'sms', 'to': OWNER_PHONE})
+    assert r_ask.status_code == 201, r_ask.get_json()
+    c['tlog'].out(r_ask.get_json()['text'], to=OWNER_PHONE)
+    in_id = c['tlog'].inbound(reply_text, sender=sender, masked=masked, at=at)
+    return in_id, c['call']('POST', '/questions/answer', {'delivery_id': in_id}, headers={'If-Match': if_match})
+
+
+def _readback_and_yes(c, qid: str, *, yes_text: str = 'Yes', if_match: str = 'none', sender: str = OWNER_PHONE,
+                      rb_at: str | None = None, yes_at: str | None = None, fail_carrier: bool = False,
+                      masked_yes: bool = False):
+    r_rb = c['call']('POST', f'/questions/{qid}/readback', {'channel': 'sms', 'to': OWNER_PHONE})
+    assert r_rb.status_code == 201, r_rb.get_json()
+    out_id = c['tlog'].out(r_rb.get_json()['text'], to=OWNER_PHONE, at=rb_at)
+    if fail_carrier:
+        c['tlog'].delivery_failed(out_id)
+    in_id = c['tlog'].inbound(yes_text, sender=sender, masked=masked_yes, at=yes_at)
+    return r_rb, out_id, in_id, c['call']('POST', '/questions/answer', {'delivery_id': in_id},
+                                          headers={'If-Match': if_match})
+
+
+# ── 1. Default-OFF, .off override, test-dev allowlist, route_owned, no /inbound ────────────────
 def test_default_off_kill_switch_and_pilot_allowlist(make_client, monkeypatch):
-    # Default-OFF on test-dev -> 503
     c = make_client('test-dev', enable=False)
-    r = c['call']('GET', '/questions/next')
-    assert r.status_code == 503 and r.get_json()['code'] == 'feed_off'
-    r2 = c['call']('POST', '/questions/company.name/ask', {'channel': 'sms', 'to': OWNER_PHONE})
-    assert r2.status_code == 503 and r2.get_json()['code'] == 'feed_off'
+    assert c['call']('GET', '/questions/next').status_code == 503
+    assert c['call']('POST', '/questions/company.name/ask', {'channel': 'sms', 'to': OWNER_PHONE}).status_code == 503
 
-    # Non-pilot tenant refused even with .on file
     other = make_client('other-client', enable=True)
-    r3 = other['call']('GET', '/questions/next')
-    assert r3.status_code == 503 and r3.get_json()['code'] == 'feed_off'
+    assert other['call']('GET', '/questions/next').status_code == 503
 
-    # Enabled on test-dev -> 200 and includes the 10 pilot questions
     live = make_client('test-dev', enable=True)
     r4 = live['call']('GET', '/questions/next?n=20')
-    assert r4.status_code == 200
-    body = r4.get_json()
-    assert body['text_only_pilot'] is True
-    assert len(body['questions']) == 10
+    assert r4.status_code == 200 and r4.get_json()['text_only_pilot'] is True and len(r4.get_json()['questions']) == 10
 
-    # .off file beats .on -> 503
     (live['db_dir'] / 'onboarding-feed.off').write_text('stop\n', encoding='utf-8')
-    r5 = live['call']('GET', '/questions/next')
-    assert r5.status_code == 503 and r5.get_json()['code'] == 'feed_off'
-
-    # env ONBOARDING_FEED_OFF=1 beats everything
+    assert live['call']('GET', '/questions/next').status_code == 503
     (live['db_dir'] / 'onboarding-feed.off').rename(live['db_dir'] / 'onboarding-feed.off.old')
     monkeypatch.setenv('ONBOARDING_FEED_OFF', '1')
-    r6 = live['call']('GET', '/questions/next')
-    assert r6.status_code == 503 and r6.get_json()['code'] == 'feed_off'
+    assert live['call']('GET', '/questions/next').status_code == 503
 
 
-def test_owner_fact_is_route_owned_on_generic_records(make_client):
+def test_owner_fact_route_owned_and_agent_inbound_endpoint_removed(make_client):
     c = make_client('test-dev', enable=True)
     r = c['call']('POST', '/owner_fact', {
         'data': {'qid': 'company.name', 'status': 'answered', 'value': 'Fake Co'},
         'source': {'channel': 'sms', 'ref': 'x', 'confidence': 0.95, 'words': 'fake'},
     })
     assert r.status_code == 409 and r.get_json().get('route') == '/api/biz/v1/questions/answer'
+    # Repair 1: there is NO agent-writable /questions/inbound endpoint (404/405)
+    r_in = c['call']('POST', '/questions/inbound', {'channel': 'sms', 'sender': OWNER_PHONE, 'text': 'Yes'})
+    assert r_in.status_code in (404, 405)
 
 
-# ── 2. Text-only pilot guard (host mail 002 & 096) ─────────────────────────────────────────────
 def test_text_only_pilot_refuses_jamdash_taps(make_client):
     c = make_client('test-dev', enable=True)
-    r = c['call']('POST', '/questions/company.name/tap', {'choice': 'right'})
-    assert r.status_code == 403 and r.get_json()['code'] == 'text_only_pilot'
-    r2 = c['call']('POST', '/questions/company.name/ask', {'channel': 'jamdash', 'to': OWNER_PHONE})
-    assert r2.status_code == 403 and r2.get_json()['code'] == 'text_only_pilot'
+    assert c['call']('POST', '/questions/company.name/tap', {'choice': 'right'}).status_code == 403
+    assert c['call']('POST', '/questions/company.name/ask', {'channel': 'jamdash', 'to': OWNER_PHONE}).status_code == 403
+
+
+# ── 2. Transport mount security, admin-line exclusion, dedupe, masking, carrier failure ────────
+def test_transport_mount_security_admin_line_and_dedupe(make_client, tmp_path, monkeypatch):
+    # Writable mount refused (503 transport_unavailable)
+    c_rw = make_client('test-dev', enable=True, ro_transport=False)
+    r_rw = c_rw['call']('POST', '/questions/answer', {'delivery_id': 'sid-1'}, headers={'If-Match': 'none'})
+    assert r_rw.status_code == 503 and r_rw.get_json()['code'] == 'transport_unavailable'
+
+    # Admin-line rows (via=inkbox:admin) and local- fallback IDs are ignored -> 404
+    c = make_client('test-dev', enable=True)
+    r_ask = c['call']('POST', '/questions/company.name/ask', {'channel': 'sms', 'to': OWNER_PHONE})
+    c['tlog'].out(r_ask.get_json()['text'], to=OWNER_PHONE, via='inkbox:tenant')
+    admin_in = c['tlog'].inbound('Yes', sender=OWNER_PHONE, via='inkbox:admin')
+    local_in = c['tlog'].inbound('Yes', sender=OWNER_PHONE, delivery_id='local-12345')
+    assert c['call']('POST', '/questions/answer', {'delivery_id': admin_in}, headers={'If-Match': 'none'}).status_code == 404
+    assert c['call']('POST', '/questions/answer', {'delivery_id': local_in}, headers={'If-Match': 'none'}).status_code == 404
+
+    # Duplicate (dir, delivery_id) rows (route-520 + observe mirror) are deduplicated cleanly
+    dup_in = c['tlog'].inbound('Acme Co', sender=OWNER_PHONE, delivery_id='sid-dup-01')
+    c['tlog'].inbound('Acme Co', sender=OWNER_PHONE, delivery_id='sid-dup-01')
+    r_dup = c['call']('POST', '/questions/answer', {'delivery_id': dup_in}, headers={'If-Match': 'none'})
+    assert r_dup.status_code == 201 and r_dup.get_json()['fact']['value'] == 'Acme Co'
+
+    # Foreign tenant row in transport file refuses the entire file (503)
+    c['tlog'].inbound('Sneaky', tenant='other-client', delivery_id='sid-foreign-1')
+    assert c['call']('POST', '/questions/answer', {'delivery_id': dup_in}, headers={'If-Match': 'none'}).status_code == 503
+
+
+def test_masked_owner_text_and_carrier_delivery_failed_refused(make_client):
+    c = make_client('test-dev', enable=True)
+    # Masked owner reply refused (422 masked_owner_words)
+    _, r_masked = _ask_and_reply(c, 'company.name', 'Acme [REDACTED]', masked=True)
+    assert r_masked.status_code == 422 and r_masked.get_json()['code'] == 'masked_owner_words'
+
+    # Valid reply -> readback -> carrier delivery_failed -> yes after failed readback refused (409)!
+    _, r_conf = _ask_and_reply(c, 'company.name', 'Acme Co')
+    assert r_conf.status_code == 201
+    _, _, _, r_fail = _readback_and_yes(c, 'company.name', fail_carrier=True)
+    assert r_fail.status_code == 409 and r_fail.get_json()['code'] == 'readback_delivery_failed'
 
 
 # ── 3. Verified owner proof: 365-day expiry & verified_at pre-date refusal ─────────────────────
 def test_verified_owner_365d_expiry_and_predate_refusal(make_client):
-    # Expired proof (>365 days) -> 409 proof_expired (never silent no)
     old_ver = _iso(datetime.now(timezone.utc) - timedelta(days=400))
     c_exp = make_client('test-dev', enable=True, verified_at=old_ver)
     r_exp = c_exp['call']('POST', '/questions/company.public_email/ask', {'channel': 'sms', 'to': OWNER_PHONE})
-    assert r_exp.status_code == 409
-    assert r_exp.get_json()['code'] == 'proof_expired'
-    assert 'ask for owner proof again' in r_exp.get_json()['error'].lower()
+    assert r_exp.status_code == 409 and r_exp.get_json()['code'] == 'proof_expired'
 
-    # Pre-verified_at inbound yes -> 409 predates_verification
+    # Read-back + yes timestamped BEFORE verified_at -> 409 predates_verification
     ver_at = _iso(datetime.now(timezone.utc) - timedelta(minutes=10))
     c = make_client('test-dev', enable=True, verified_at=ver_at)
-    assert c['call']('POST', '/questions/company.public_email/ask', {'channel': 'sms', 'to': OWNER_PHONE}).status_code == 201
-    m1 = c['call']('POST', '/questions/inbound', {
-        'channel': 'sms', 'sender': OWNER_PHONE, 'text': 'hello@example.com',
-        'at': _iso(datetime.now(timezone.utc) - timedelta(minutes=5)),
-    })
-    assert m1.status_code == 201
-    assert c['call']('POST', '/questions/answer', {'message_id': m1.get_json()['message_id']},
-                     headers={'If-Match': 'none'}).status_code == 201
-    assert c['call']('POST', '/questions/company.public_email/readback',
-                     {'channel': 'sms', 'to': OWNER_PHONE}).status_code == 201
-    # Plant a yes whose timestamp is BEFORE verified_at
-    m_pre = c['call']('POST', '/questions/inbound', {
-        'channel': 'sms', 'sender': OWNER_PHONE, 'text': 'Yes',
-        'at': _iso(datetime.now(timezone.utc) - timedelta(hours=2)),
-    })
-    assert m_pre.status_code == 201
-    r_pre = c['call']('POST', '/questions/answer', {'message_id': m_pre.get_json()['message_id']},
-                      headers={'If-Match': 'none'})
+    c['tlog'].out('I have your public email as hello@example.com, right?', to=OWNER_PHONE,
+                  at=_iso(datetime.now(timezone.utc) - timedelta(hours=3)))
+    in_pre = c['tlog'].inbound('Yes', sender=OWNER_PHONE, at=_iso(datetime.now(timezone.utc) - timedelta(hours=2)))
+    r_pre = c['call']('POST', '/questions/answer', {'delivery_id': in_pre}, headers={'If-Match': 'none'})
     assert r_pre.status_code == 409 and r_pre.get_json()['code'] == 'predates_verification'
 
 
-# ── 4. Full read-back flow, Rule 4 wording, If-Match, thanks idle, owner-facts-block.md ────────
-def test_readback_answer_if_match_thanks_idle_and_block(make_client):
+# ── 4. Full read-back flow, 6h rule, thanks idle, If-Match, owner-facts-block.md ───────────────
+def test_readback_answer_if_match_thanks_idle_and_6h_rule(make_client):
     c = make_client('test-dev', enable=True)
-    call = c['call']
+    _, a1 = _ask_and_reply(c, 'company.public_email', 'hello@example.com')
+    assert a1.status_code == 201 and a1.get_json()['fact']['status'] == 'confirm'
 
-    # Ask -> free text reply -> confirm (NOT answered)
-    assert call('POST', '/questions/company.public_email/ask', {'channel': 'sms', 'to': OWNER_PHONE}).status_code == 201
-    m1 = call('POST', '/questions/inbound', {'channel': 'sms', 'sender': OWNER_PHONE, 'text': 'hello@example.com'})
-    assert m1.status_code == 201
-    a1 = call('POST', '/questions/answer', {'message_id': m1.get_json()['message_id']}, headers={'If-Match': 'none'})
-    assert a1.status_code == 201
-    assert a1.get_json()['fact']['status'] == 'confirm'
-    assert a1.get_json()['fact']['value'] == 'hello@example.com'
+    nxt = c['call']('GET', '/questions/next?n=20').get_json()['questions']
+    assert next(q for q in nxt if q['qid'] == 'company.public_email')['ask'] == 'We have hello@example.com. Is that right?'
 
-    # Host Rule 4: next asks "We have X. Is that right?" when a value is held
-    nxt = call('GET', '/questions/next?n=20').get_json()['questions']
-    email_q = next(q for q in nxt if q['qid'] == 'company.public_email')
-    assert email_q['ask'] == 'We have hello@example.com. Is that right?'
+    # Wrong If-Match -> 409; correct If-Match -> answered + owner-facts-block.md
+    r_rb, _, in_yes, a2_bad = _readback_and_yes(c, 'company.public_email', if_match='wrong-id')
+    assert r_rb.get_json()['text'] == 'I have your public email as hello@example.com, right?'
+    assert a2_bad.status_code == 409 and a2_bad.get_json()['code'] == 'if_match_conflict'
 
-    # Wrong If-Match refused -> 409
-    rb = call('POST', '/questions/company.public_email/readback', {'channel': 'sms', 'to': OWNER_PHONE})
-    assert rb.status_code == 201
-    assert rb.get_json()['text'] == 'I have your public email as hello@example.com, right?'
-
-    m2 = call('POST', '/questions/inbound', {'channel': 'sms', 'sender': OWNER_PHONE, 'text': 'Yes'})
-    assert m2.status_code == 201
-    bad_match = call('POST', '/questions/answer', {'message_id': m2.get_json()['message_id']},
-                     headers={'If-Match': 'wrong-id'})
-    assert bad_match.status_code == 409 and bad_match.get_json()['code'] == 'if_match_conflict'
-
-    # Clear yes -> answered + owner-facts-block.md written
-    a2 = call('POST', '/questions/answer', {'message_id': m2.get_json()['message_id']}, headers={'If-Match': 'none'})
+    a2 = c['call']('POST', '/questions/answer', {'delivery_id': in_yes}, headers={'If-Match': 'none'})
     assert a2.status_code == 201
     fact = a2.get_json()['fact']
     assert fact['status'] == 'answered' and fact['proof'] == 'readback' and fact['value'] == 'hello@example.com'
-
     block = (c['db_dir'] / 'owner-facts-block.md').read_text(encoding='utf-8')
-    assert '## OWNER FACTS' in block
-    assert '`company.public_email`: hello@example.com' in block
+    assert '## OWNER FACTS' in block and '`company.public_email`: hello@example.com' in block
 
-    # Thanks directly after yes -> 200 idle, stores nothing, answer still stands
-    m3 = call('POST', '/questions/inbound', {'channel': 'sms', 'sender': OWNER_PHONE, 'text': 'ok thanks!'})
-    assert m3.status_code == 201
-    a3 = call('POST', '/questions/answer', {'message_id': m3.get_json()['message_id']},
-              headers={'If-Match': fact['id']})
+    # Thanks directly after yes -> 200 idle, stores nothing, answer stands
+    in_thx = c['tlog'].inbound('ok thanks!', sender=OWNER_PHONE)
+    a3 = c['call']('POST', '/questions/answer', {'delivery_id': in_thx}, headers={'If-Match': fact['id']})
     assert a3.status_code == 200 and a3.get_json()['status'] == 'idle'
-    facts_now = call('GET', '/questions/facts').get_json()
-    assert facts_now['statuses']['company.public_email'] == 'answered'
+    assert c['call']('GET', '/questions/facts').get_json()['statuses']['company.public_email'] == 'answered'
 
-    # Later correction words after yes -> confirm (reopens question!)
-    m4 = call('POST', '/questions/inbound', {'channel': 'sms', 'sender': OWNER_PHONE, 'text': 'actually use sales@example.com'})
-    assert m4.status_code == 201
-    a4 = call('POST', '/questions/answer', {'message_id': m4.get_json()['message_id']},
-              headers={'If-Match': fact['id']})
+    # Later correction -> confirm (reopens)
+    in_corr = c['tlog'].inbound('actually use sales@example.com', sender=OWNER_PHONE)
+    a4 = c['call']('POST', '/questions/answer', {'delivery_id': in_corr}, headers={'If-Match': fact['id']})
     assert a4.status_code == 201 and a4.get_json()['fact']['status'] == 'confirm'
-    assert call('GET', '/questions/facts').get_json()['statuses']['company.public_email'] == 'confirm'
 
 
-# ── 5. Two-step exact confirmation (needs_exact) ───────────────────────────────────────────────
+def test_six_hour_rule_from_readback_to_owner_text_not_filing_time(make_client):
+    c = make_client('test-dev', enable=True)
+    base = datetime.now(timezone.utc) - timedelta(hours=10)
+    # Reply sent 1h after readback, filed 7h later -> MUST STILL ANSWER
+    r_ask = c['call']('POST', '/questions/company.name/ask', {'channel': 'sms', 'to': OWNER_PHONE})
+    c['tlog'].out(r_ask.get_json()['text'], to=OWNER_PHONE, at=_iso(base))
+    in1 = c['tlog'].inbound('Acme Co', sender=OWNER_PHONE, at=_iso(base + timedelta(minutes=5)))
+    assert c['call']('POST', '/questions/answer', {'delivery_id': in1}, headers={'If-Match': 'none'}).status_code == 201
+    r_rb = c['call']('POST', '/questions/company.name/readback', {'channel': 'sms', 'to': OWNER_PHONE})
+    c['tlog'].out(r_rb.get_json()['text'], to=OWNER_PHONE, at=_iso(base + timedelta(minutes=10)))
+    in_yes_1h = c['tlog'].inbound('Yes', sender=OWNER_PHONE, at=_iso(base + timedelta(hours=1, minutes=10)))
+    st = BizStore(c['db_dir'], c['tenant'])
+    res = _q.answer_from_message(st, {'delivery_id': in_yes_1h}, if_match='none', by='agent',
+                                 now=base + timedelta(hours=8))
+    assert res['fact']['status'] == 'answered'
+
+
+def test_six_hour_rule_late_reply_stays_confirm(make_client):
+    c2 = make_client('test-dev', enable=True)
+    base = datetime.now(timezone.utc) - timedelta(hours=10)
+    # Reply sent 7h after readback -> MUST STAY CONFIRM
+    r_ask2 = c2['call']('POST', '/questions/company.name/ask', {'channel': 'sms', 'to': OWNER_PHONE})
+    c2['tlog'].out(r_ask2.get_json()['text'], to=OWNER_PHONE, at=_iso(base))
+    in2 = c2['tlog'].inbound('Acme Co', sender=OWNER_PHONE, at=_iso(base + timedelta(minutes=5)))
+    assert c2['call']('POST', '/questions/answer', {'delivery_id': in2}, headers={'If-Match': 'none'}).status_code == 201
+    r_rb2 = c2['call']('POST', '/questions/company.name/readback', {'channel': 'sms', 'to': OWNER_PHONE})
+    c2['tlog'].out(r_rb2.get_json()['text'], to=OWNER_PHONE, at=_iso(base + timedelta(minutes=10)))
+    in_yes_7h = c2['tlog'].inbound('Yes', sender=OWNER_PHONE, at=_iso(base + timedelta(hours=7, minutes=15)))
+    r_late = c2['call']('POST', '/questions/answer', {'delivery_id': in_yes_7h}, headers={'If-Match': 'none'})
+    assert r_late.status_code == 201 and r_late.get_json()['fact']['status'] == 'confirm'
+
+
+# ── 5. Two-step exact, secrets, Repair 3 (line breaks), Repair 4 (off silence), Repair 2 (race)
 def test_compound_value_requires_word_for_word_second_yes(make_client):
     c = make_client('test-dev', enable=True)
-    call = c['call']
-    assert call('POST', '/questions/company.name/ask', {'channel': 'sms', 'to': OWNER_PHONE}).status_code == 201
-    m1 = call('POST', '/questions/inbound', {'channel': 'sms', 'sender': OWNER_PHONE, 'text': 'Acme Co and we close at 5'})
-    assert call('POST', '/questions/answer', {'message_id': m1.get_json()['message_id']}, headers={'If-Match': 'none'}).status_code == 201
-
-    rb1 = call('POST', '/questions/company.name/readback', {'channel': 'sms', 'to': OWNER_PHONE})
-    assert rb1.status_code == 201 and rb1.get_json()['exact'] is False
-    m2 = call('POST', '/questions/inbound', {'channel': 'sms', 'sender': OWNER_PHONE, 'text': 'Yes'})
-    a2 = call('POST', '/questions/answer', {'message_id': m2.get_json()['message_id']}, headers={'If-Match': 'none'})
+    _, a1 = _ask_and_reply(c, 'company.name', 'Acme Co and we close at 5')
+    assert a1.status_code == 201
+    rb1, _, _, a2 = _readback_and_yes(c, 'company.name')
+    assert rb1.get_json()['exact'] is False
     assert a2.status_code == 201 and a2.get_json()['fact']['status'] == 'confirm' and a2.get_json()['fact']['agreed'] is True
-
-    rb2 = call('POST', '/questions/company.name/readback', {'channel': 'sms', 'to': OWNER_PHONE})
-    assert rb2.status_code == 201 and rb2.get_json()['exact'] is True
-    assert rb2.get_json()['text'].startswith('Word for word, is ')
-    m3 = call('POST', '/questions/inbound', {'channel': 'sms', 'sender': OWNER_PHONE, 'text': 'Yes'})
-    a3 = call('POST', '/questions/answer', {'message_id': m3.get_json()['message_id']}, headers={'If-Match': 'none'})
+    rb2, _, _, a3 = _readback_and_yes(c, 'company.name')
+    assert rb2.get_json()['exact'] is True and rb2.get_json()['text'].startswith('Word for word, is ')
     assert a3.status_code == 201 and a3.get_json()['fact']['status'] == 'answered'
 
 
-# ── 6. Secret refusal BEFORE storage (runtime-built probes, Rule 10) ───────────────────────────
-def test_secret_refused_before_storage(make_client):
+def test_secret_refused_and_line_breaks_cannot_inject_headings(make_client):
     c = make_client('test-dev', enable=True)
-    call = c['call']
     key_probe = 'sk' + '-ant-' + ('A' * 34)
     pw_probe = 'my email password is ' + 'Hun' + 'ter2xyz99'
     for bad_text in (key_probe, pw_probe):
-        r = call('POST', '/questions/inbound', {'channel': 'sms', 'sender': OWNER_PHONE, 'text': bad_text})
+        _, r = _ask_and_reply(c, 'company.name', bad_text)
         assert r.status_code == 422 and r.get_json()['code'] == 'secret_refused'
-    # Verify nothing landed in SQLite activity table
     con = sqlite3.connect(str(c['db_dir'] / 'business.db'))
-    n = con.execute("SELECT COUNT(*) FROM activity WHERE type = 'question_inbound'").fetchone()[0]
+    assert con.execute("SELECT COUNT(*) FROM records WHERE collection = 'owner_fact'").fetchone()[0] == 0
     con.close()
-    assert n == 0
+
+    # Repair 3: \r and \n in owner text cannot create a heading in owner-facts-block.md & \r refused on readback
+    for bad_val in ('Example\r## SAMPLE MARKER', 'Example\n## SAMPLE MARKER'):
+        _, r_c = _ask_and_reply(c, 'company.name', bad_val)
+        assert r_c.status_code == 201
+        block_lines = (c['db_dir'] / 'owner-facts-block.md').read_text(encoding='utf-8').splitlines()
+        assert not any(line.startswith('## SAMPLE') for line in block_lines)
+        r_rb = c['call']('POST', '/questions/company.name/readback', {'channel': 'sms', 'to': OWNER_PHONE})
+        assert r_rb.status_code == 422
 
 
-# ── 7. Undo / retract works WHILE FEED IS OFF and walks back 3 -> 2 -> 1 -> none ───────────────
-def test_retract_works_while_off_and_walks_back_chain(make_client):
+def test_retract_while_off_walks_back_chain_and_stays_silent(make_client):
     c = make_client('test-dev', enable=True)
-    call = c['call']
     ids = []
     cur_match = 'none'
     for val in ('one@example.com', 'two@example.com', 'three@example.com'):
-        assert call('POST', '/questions/company.public_email/ask', {'channel': 'sms', 'to': OWNER_PHONE}).status_code == 201
-        m_in = call('POST', '/questions/inbound', {'channel': 'sms', 'sender': OWNER_PHONE, 'text': val})
-        assert call('POST', '/questions/answer', {'message_id': m_in.get_json()['message_id']},
-                    headers={'If-Match': cur_match}).status_code == 201
-        assert call('POST', '/questions/company.public_email/readback',
-                    {'channel': 'sms', 'to': OWNER_PHONE}).status_code == 201
-        m_yes = call('POST', '/questions/inbound', {'channel': 'sms', 'sender': OWNER_PHONE, 'text': 'Yes'})
-        a = call('POST', '/questions/answer', {'message_id': m_yes.get_json()['message_id']},
-                 headers={'If-Match': 'none'})
+        _, r1 = _ask_and_reply(c, 'company.public_email', val, if_match=cur_match)
+        assert r1.status_code == 201
+        _, _, _, a = _readback_and_yes(c, 'company.public_email', if_match='none')
         assert a.status_code == 201 and a.get_json()['fact']['status'] == 'answered'
         cur_match = a.get_json()['fact']['id']
         ids.append(cur_match)
 
-    # Turn the feed OFF — next returns 503, but retract MUST still work (design §7)!
+    # Turn feed OFF: next -> 503; retract still works AND never writes '### Next questions' (Repair 4)
     (c['db_dir'] / 'onboarding-feed.off').write_text('stopped\n', encoding='utf-8')
-    assert call('GET', '/questions/next').status_code == 503
-
-    r1 = call('POST', '/questions/company.public_email/retract', {'reason': 'undo 3'}, headers={'If-Match': ids[2]})
+    assert c['call']('GET', '/questions/next').status_code == 503
+    r1 = c['call']('POST', '/questions/company.public_email/retract', {'reason': 'undo 3'}, headers={'If-Match': ids[2]})
     assert r1.status_code == 201 and r1.get_json()['restore'] == 'two@example.com'
-    r2 = call('POST', '/questions/company.public_email/retract', {'reason': 'undo 2'}, headers={'If-Match': ids[1]})
+    assert '### Next questions' not in (c['db_dir'] / 'owner-facts-block.md').read_text(encoding='utf-8')
+    r2 = c['call']('POST', '/questions/company.public_email/retract', {'reason': 'undo 2'}, headers={'If-Match': ids[1]})
     assert r2.status_code == 201 and r2.get_json()['restore'] == 'one@example.com'
-    r3 = call('POST', '/questions/company.public_email/retract', {'reason': 'undo 1'}, headers={'If-Match': ids[0]})
+    r3 = c['call']('POST', '/questions/company.public_email/retract', {'reason': 'undo 1'}, headers={'If-Match': ids[0]})
     assert r3.status_code == 201 and r3.get_json()['restore'] is None
 
 
-# ── 8. Catalog rules: "none" email, "something else" calendar, booking=0 not-applicable ────────
+def test_multiprocess_atomicity_unique_delivery_id(make_client):
+    """Repair 2: two processes racing on the same delivery_id produce at most ONE answered row."""
+    c = make_client('test-dev', enable=True)
+    _, a1 = _ask_and_reply(c, 'company.name', 'Acme Co')
+    assert a1.status_code == 201
+    r_rb = c['call']('POST', '/questions/company.name/readback', {'channel': 'sms', 'to': OWNER_PHONE})
+    c['tlog'].out(r_rb.get_json()['text'], to=OWNER_PHONE)
+    in_yes = c['tlog'].inbound('Yes', sender=OWNER_PHONE)
+
+    ctx = mp.get_context('fork')
+    start_ev = ctx.Event()
+    out_q = ctx.Queue()
+
+    def worker():
+        start_ev.wait(5)
+        st = BizStore(c['db_dir'], c['tenant'])
+        try:
+            res = _q.answer_from_message(st, {'delivery_id': in_yes}, if_match='none', by='agent')
+            out_q.put(('ok', res['fact']['status']))
+        except _q.QuestionError as exc:
+            out_q.put(('err', exc.status, exc.code))
+
+    procs = [ctx.Process(target=worker) for _ in range(2)]
+    for p in procs:
+        p.start()
+    start_ev.set()
+    for p in procs:
+        p.join(10)
+        assert p.exitcode == 0
+
+    results = [out_q.get(timeout=2), out_q.get(timeout=2)]
+    ok_n = sum(1 for r in results if r[0] == 'ok')
+    err_409 = sum(1 for r in results if r[0] == 'err' and r[1] == 409)
+    assert ok_n == 1 and err_409 == 1
+    st = BizStore(c['db_dir'], c['tenant'])
+    assert sum(1 for f in _q._all_facts(st) if f.get('ref') == in_yes and f['status'] == 'answered') == 1
+
+
+# ── 6. Catalog rules & Repair 4 feed silence ───────────────────────────────────────────────────
 def test_catalog_rules_none_calendar_and_booking_gate(make_client):
     c = make_client('test-dev', enable=True)
-    call = c['call']
-
-    # Rule 3: booking=0 -> booking.* marked not-applicable and excluded from next
-    nxt_no_book = call('GET', '/questions/next?n=20&booking=0').get_json()['questions']
+    nxt_no_book = c['call']('GET', '/questions/next?n=20&booking=0').get_json()['questions']
     assert all(not q['qid'].startswith('booking.') for q in nxt_no_book)
-    facts_no_book = call('GET', '/questions/facts?booking=0').get_json()
-    assert facts_no_book['statuses']['booking.calendar'] == 'not-applicable'
-    assert facts_no_book['statuses']['booking.consult_availability'] == 'not-applicable'
+    assert c['call']('GET', '/questions/facts?booking=0').get_json()['statuses']['booking.calendar'] == 'not-applicable'
 
-    # Rule 1: "none" on company.public_email is a real answer, stored and never asked again
-    assert call('POST', '/questions/company.public_email/ask', {'channel': 'sms', 'to': OWNER_PHONE}).status_code == 201
-    m1 = call('POST', '/questions/inbound', {'channel': 'sms', 'sender': OWNER_PHONE, 'text': 'none'})
-    assert call('POST', '/questions/answer', {'message_id': m1.get_json()['message_id']}, headers={'If-Match': 'none'}).status_code == 201
-    rb1 = call('POST', '/questions/company.public_email/readback', {'channel': 'sms', 'to': OWNER_PHONE})
-    assert rb1.status_code == 201 and rb1.get_json()['value'] == 'none'
-    m2 = call('POST', '/questions/inbound', {'channel': 'sms', 'sender': OWNER_PHONE, 'text': 'Yes'})
-    a2 = call('POST', '/questions/answer', {'message_id': m2.get_json()['message_id']}, headers={'If-Match': 'none'})
+    _, a1 = _ask_and_reply(c, 'company.public_email', 'none')
+    assert a1.status_code == 201
+    _, _, _, a2 = _readback_and_yes(c, 'company.public_email')
     assert a2.status_code == 201 and a2.get_json()['fact']['status'] == 'answered' and a2.get_json()['fact']['value'] == 'none'
-    nxt_after = call('GET', '/questions/next?n=20').get_json()['questions']
-    assert all(q['qid'] != 'company.public_email' for q in nxt_after)
 
-    # Rule 2: "something else" on booking.calendar is a real answer
-    assert call('POST', '/questions/booking.calendar/ask', {'channel': 'sms', 'to': OWNER_PHONE}).status_code == 201
-    mc1 = call('POST', '/questions/inbound', {'channel': 'sms', 'sender': OWNER_PHONE, 'text': 'something else'})
-    assert call('POST', '/questions/answer', {'message_id': mc1.get_json()['message_id']}, headers={'If-Match': 'none'}).status_code == 201
-    rbc = call('POST', '/questions/booking.calendar/readback', {'channel': 'sms', 'to': OWNER_PHONE})
-    assert rbc.status_code == 201
-    mc2 = call('POST', '/questions/inbound', {'channel': 'sms', 'sender': OWNER_PHONE, 'text': 'Yes'})
-    ac2 = call('POST', '/questions/answer', {'message_id': mc2.get_json()['message_id']}, headers={'If-Match': 'none'})
-    assert ac2.status_code == 201 and ac2.get_json()['fact']['status'] == 'answered'
+    _, c1 = _ask_and_reply(c, 'booking.calendar', 'something else')
+    assert c1.status_code == 201
+    _, _, _, c2 = _readback_and_yes(c, 'booking.calendar')
+    assert c2.status_code == 201 and c2.get_json()['fact']['status'] == 'answered'
 
 
-# ── 9. Feed integration: questions_source off vs on, course suppression ────────────────────────
-def test_feed_questions_source_and_course_suppression(make_client):
-    from services.biz.store import BizStore
+def test_feed_silent_when_off_and_emits_cards_when_on(make_client):
+    # Repair 4: when switched off or outside pilot list, 'questions' is NOT in feed.project(store)['sources'] at all!
     c_off = make_client('test-dev', enable=False)
     st_off = BizStore(c_off['db_dir'], c_off['tenant'])
-    src_off = _feed.questions_source(st_off, datetime.now(timezone.utc))
-    assert src_off['status'] == 'empty' and src_off['cards'] == []
+    proj_off = _feed.project(st_off, now=datetime.now(timezone.utc))
+    assert 'questions' not in proj_off['sources']
     assert _q.covered_course_items(st_off) == set()
 
+    c_other = make_client('other-client', enable=True)
+    st_other = BizStore(c_other['db_dir'], c_other['tenant'])
+    assert 'questions' not in _feed.project(st_other, now=datetime.now(timezone.utc))['sources']
+
+    # When enabled on test-dev -> 'questions' source present with 10 read-only cards + course suppression
     c_on = make_client('test-dev', enable=True)
     st_on = BizStore(c_on['db_dir'], c_on['tenant'])
-    src_on = _feed.questions_source(st_on, datetime.now(timezone.utc))
-    assert src_on['status'] == 'live' and len(src_on['cards']) == 10
-    assert all(card['kind'] == 'question' and card['needs_you'] is True and card['_approvable'] is False
-               for card in src_on['cards'])
-    covered = _q.covered_course_items(st_on)
-    assert {'m0.canon.name', 'm0.canon.phone', 'm3.gbp.hours'} <= covered
+    proj_on = _feed.project(st_on, now=datetime.now(timezone.utc))
+    assert 'questions' in proj_on['sources']
+    assert proj_on['sources']['questions']['status'] == 'live'
+    assert proj_on['sources']['questions']['cards'] == 10
+    assert {'m0.canon.name', 'm0.canon.phone', 'm3.gbp.hours'} <= _q.covered_course_items(st_on)

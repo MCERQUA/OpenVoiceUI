@@ -65,7 +65,7 @@ FLAGGED_LIMIT = 1000
 MAX_LIMIT = 200
 VIEWS = ('needs', 'recent', 'favorites', 'done', 'all')
 SYSTEM_COLLECTIONS = ('feed_state', 'feed_post', 'owner_fact', '__probe__')
-SOURCES = ('records', 'course', 'canvas', 'social', 'promises', 'deliverables', 'questions')
+SOURCES = ('records', 'course', 'canvas', 'social', 'promises', 'deliverables')
 LOG_VERBS = ('favorite', 'unfavorite', 'read', 'archive', 'unarchive', 'folder')
 LATER_VERBS = {
     'edit': 'Edit is not an owner action on this feed: comment, and your assistant posts the change',
@@ -671,8 +671,10 @@ def project(store, *, sandbox=None, now=None, company_only=False) -> dict:
     else:
         srcs = {'records': records_source(store, now), 'course': course_source(store, now, sandbox=sandbox),
                 'canvas': canvas_source(now, sandbox=sandbox), 'social': social_source(store, now, sandbox=sandbox),
-                'promises': promises_source(store, now, sandbox=sandbox), 'deliverables': deliverables_source(store, now),
-                'questions': questions_source(store, now, sandbox=sandbox)}
+                'promises': promises_source(store, now, sandbox=sandbox), 'deliverables': deliverables_source(store, now)}
+        from services.biz import questions as _questions
+        if not sandbox and _questions.is_enabled(store):
+            srcs['questions'] = questions_source(store, now, sandbox=sandbox)
     replies = srcs['deliverables'].pop('replies', {}) or {}
     states = _state_rows(store)
     cards = {}
