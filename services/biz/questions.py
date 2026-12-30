@@ -33,6 +33,7 @@ Invariants enforced here (never delegated to callers):
 """
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
@@ -290,6 +291,19 @@ def require_enabled(store) -> None:
     why = off_reason(store)
     if why is not None:
         raise QuestionError(503, 'feed_off', f'Onboarding questions feed is off: {why}')
+
+
+@contextlib.contextmanager
+def _feed_write_tx(store, *, raise_if_off: bool = True):
+    """Acquire the SQLite write lock (`store._tx()`) and re-check the off-switch INSIDE the lock
+    before any feed write proceeds (`retract_fact` is the sole intentional exception)."""
+    with store._tx() as conn:
+        if off_reason(store) is not None:
+            if raise_if_off:
+                require_enabled(store)
+            yield None
+            return
+        yield conn
 
 
 # ── catalog ────────────────────────────────────────────────────────────────────────────────────
@@ -612,11 +626,13 @@ def _reconcile_late_failures(store) -> bool:
     if not needs_work:
         return False
     cat = load_catalog()
-    with store._tx() as conn:
+    with _feed_write_tx(store, raise_if_off=False) as conn:
+        if conn is None:
+            return False
         _ensure_unique_ref_index(conn)
         facts_tx = _all_facts(store, conn=conn, reconcile=False)
         changed = _reconcile_late_failures_in_tx(store, conn, cat, facts_tx, failed_ids)
-    if changed:
+    if changed and off_reason(store) is None:
         _render_owner_facts_block(store, cat, reconcile=False)
     return changed
 
@@ -862,8 +878,8 @@ def ask_question(store, qid: str, body: dict | None, *, by: str, now: datetime |
     if status != 'yes':
         raise QuestionError(403, 'owner_not_verified', f'Recipient is not a verified owner phone: {reason}')
     norm_to = _vo.normalise_phone(to)
-    with store._tx() as conn:
-        facts = _all_facts(store, conn=conn)
+    with _feed_write_tx(store) as conn:
+        facts = _all_facts(store, conn=conn, reconcile=False)
         cand = _candidate_for(cat, facts, qid)
         text = cat.confirm_template.format(value=_one_line_plain(cand['value'])) if cand else cat.q[qid]['ask']
         msg_id = str(body.get('message_id') or f'ask-{uuid.uuid4().hex[:12]}')
@@ -895,8 +911,10 @@ def send_readback(store, qid: str, body: dict | None, *, by: str, now: datetime 
     norm_to = _vo.normalise_phone(to)
 
     choice = body.get('choice')
-    with store._tx() as conn:
-        facts = _all_facts(store, conn=conn)
+    _reconcile_late_failures(store)
+    with _feed_write_tx(store) as conn:
+        facts = _all_facts(store, conn=conn, reconcile=False)
+        cand = None
         if choice is not None:
             c = cat.as_choice(qid, choice)
             if c is None:
@@ -904,11 +922,24 @@ def send_readback(store, qid: str, body: dict | None, *, by: str, now: datetime 
             value, cand_id = c['id'], None
         else:
             cand = _candidate_for(cat, facts, qid)
-            if cand is None:
-                raise QuestionError(422, 'no_candidate', f'No stored owner value to read back for {qid}')
-            value, cand_id = str(cand['value']), cand['id']
+            if cand is not None:
+                value, cand_id = str(cand['value']), cand['id']
+            else:
+                # From needs-read-back (previous read-back failed at carrier), allow a direct new read-back
+                # of the stored owner value so the owner does not have to repeat it.
+                cur = settle_qid(facts, qid)
+                inv = None
+                if cur is not None and cur.get('status') == 'needs-read-back':
+                    inv_id = cur.get('invalidates')
+                    inv = next((f for f in facts if f.get('id') == inv_id), None)
+                if (inv is None or inv.get('status') != 'answered' or not inv.get('by_owner')
+                        or not inv.get('value') or not cat.one_value(qid, str(inv['value']))):
+                    raise QuestionError(422, 'no_candidate', f'No stored owner value to read back for {qid}')
+                value = str(inv['value'])
+                cand_id = inv.get('built_from') or inv['id']
+                cand = inv
         exact = bool(
-            (choice is None and cand.get('agreed'))
+            (choice is None and cand is not None and cand.get('agreed'))
             or (cand_id and any(f.get('built_from') == cand_id and f.get('agreed') for f in facts))
         )
         text = cat.readback_text(qid, value, exact=exact)
@@ -961,12 +992,13 @@ def answer_from_message(store, body: dict | None, *, if_match: str | None, by: s
     if pre_transport is None:
         raise QuestionError(503, 'transport_unavailable', f'SMS transport record unavailable: {pre_why}')
 
-    with store._tx() as conn:
+    with _feed_write_tx(store) as conn:
         _ensure_unique_ref_index(conn)
         # Re-read the transport record AFTER acquiring the SQLite BEGIN IMMEDIATE write lock and decide on this copy only
         transport, t_why = _transport.load(store.tenant)
         if transport is None:
             raise QuestionError(503, 'transport_unavailable', f'SMS transport record unavailable: {t_why}')
+        require_enabled(store)
         messages = transport['messages']
         failed_ids = transport['failed_delivery_ids']
         conflicted_ids = transport['conflicted_ids']

@@ -636,3 +636,123 @@ def test_broken_jsonl_line_after_readback_503(make_client):
         f.write('{"tenant":')
     r_broken = c2['call']('POST', '/questions/answer', {'delivery_id': yes_id}, headers={'If-Match': 'none'})
     assert r_broken.status_code == 503 and r_broken.get_json()['code'] == 'transport_broken_line'
+
+
+# ── 8. Off-switch inside write lock (all writing paths) & direct retry read-back from needs-read-back
+def test_off_switch_while_waiting_on_write_lock_answer(make_client, monkeypatch):
+    """offanswer: off switch flipped after pre-lock transport read -> 503 feed_off, nothing written."""
+    c = make_client('test-dev', enable=True)
+    _, r1 = _ask_and_reply(c, 'company.name', 'Acme Co')
+    assert r1.status_code == 201
+    r_rb = c['call']('POST', '/questions/company.name/readback', {'channel': 'sms', 'to': OWNER_PHONE})
+    c['tlog'].out(r_rb.get_json()['text'], to=OWNER_PHONE)
+    yes_id = c['tlog'].inbound('Yes', sender=OWNER_PHONE)
+
+    off = c['db_dir'] / 'onboarding-feed.off'
+    orig_load = _q._transport.load
+
+    def load_then_off(*a, **kw):
+        res = orig_load(*a, **kw)
+        off.touch()
+        return res
+
+    monkeypatch.setattr(_q._transport, 'load', load_then_off)
+    r = c['call']('POST', '/questions/answer', {'delivery_id': yes_id}, headers={'If-Match': 'none'})
+    assert r.status_code == 503 and r.get_json()['code'] == 'feed_off'
+    st = BizStore(c['db_dir'], c['tenant'])
+    assert _q.settle_qid(_q._all_facts(st, reconcile=False), 'company.name') is None
+
+
+def test_off_switch_while_waiting_on_write_lock_reconcile_read(make_client, monkeypatch):
+    """offread: off switch flipped as _tx() acquires write lock during list_facts -> shows stored state, writes nothing."""
+    import contextlib
+
+    c = make_client('test-dev', enable=True)
+    _, r1 = _ask_and_reply(c, 'company.name', 'Acme Co')
+    assert r1.status_code == 201
+    _, out_id, _, a2 = _readback_and_yes(c, 'company.name')
+    assert a2.status_code == 201
+    c['tlog'].delivery_failed(out_id)
+
+    st = BizStore(c['db_dir'], c['tenant'])
+    off = c['db_dir'] / 'onboarding-feed.off'
+    orig_tx = st._tx
+
+    @contextlib.contextmanager
+    def tx_then_off():
+        with orig_tx() as conn:
+            off.touch()
+            yield conn
+
+    monkeypatch.setattr(st, '_tx', tx_then_off)
+    lf = _q.list_facts(st)
+    assert lf['statuses']['company.name'] == 'answered'
+    assert sum(1 for x in _q._all_facts(st, reconcile=False) if x['status'] == 'needs-read-back') == 0
+
+
+def test_off_switch_while_waiting_on_write_lock_ask_and_readback(make_client, monkeypatch):
+    """ask_question and send_readback also re-check the off switch inside the write lock -> 503 feed_off, 0 activity written."""
+    import contextlib
+
+    c = make_client('test-dev', enable=True)
+    _, r1 = _ask_and_reply(c, 'company.name', 'Acme Co')
+    assert r1.status_code == 201
+    st = BizStore(c['db_dir'], c['tenant'])
+    off = c['db_dir'] / 'onboarding-feed.off'
+    acts_before = len(_q._all_events(st))
+
+    orig_tx = st._tx
+
+    @contextlib.contextmanager
+    def tx_then_off():
+        with orig_tx() as conn:
+            off.touch()
+            yield conn
+
+    monkeypatch.setattr(st, '_tx', tx_then_off)
+    with pytest.raises(_q.QuestionError) as e_ask:
+        _q.ask_question(st, 'company.name', {'channel': 'sms', 'to': OWNER_PHONE}, by='agent')
+    assert e_ask.value.status == 503 and e_ask.value.code == 'feed_off'
+    assert len(_q._all_events(st)) == acts_before
+
+    # Clear .off, test send_readback hitting .off right after acquiring _tx()
+    off.rename(c['db_dir'] / 'onboarding-feed.off.cleared1')
+    with pytest.raises(_q.QuestionError) as e_rb:
+        _q.send_readback(st, 'company.name', {'channel': 'sms', 'to': OWNER_PHONE}, by='agent')
+    assert e_rb.value.status == 503 and e_rb.value.code == 'feed_off'
+    assert len(_q._all_events(st)) == acts_before
+
+
+def test_direct_retry_readback_from_needs_read_back_with_old_failure_present(make_client):
+    """From needs-read-back, a direct new read-back of the SAME value is allowed without re-asking:
+    no yes -> stays needs-read-back; new clear yes (old failure row still in sms.jsonl) -> answered."""
+    c = make_client('test-dev', enable=True)
+    _, r1 = _ask_and_reply(c, 'company.name', 'Acme Co')
+    assert r1.status_code == 201
+    _, out1, _, a1 = _readback_and_yes(c, 'company.name')
+    assert a1.status_code == 201
+
+    # Carrier delivery_failed arrives for out1 -> needs-read-back, value out of owner-facts-block.md
+    c['tlog'].delivery_failed(out1)
+    st = BizStore(c['db_dir'], c['tenant'])
+    assert _q.settle_qid(_q._all_facts(st), 'company.name')['status'] == 'needs-read-back'
+    assert 'Acme Co' not in (c['db_dir'] / 'owner-facts-block.md').read_text(encoding='utf-8')
+
+    # Direct new read-back of the SAME stored value succeeds (201) without owner repeating it
+    rb2 = c['call']('POST', '/questions/company.name/readback', {'channel': 'sms', 'to': OWNER_PHONE})
+    assert rb2.status_code == 201
+    assert rb2.get_json()['text'] == 'I have your business name as Acme Co, right?'
+    out2 = c['tlog'].out(rb2.get_json()['text'], to=OWNER_PHONE)
+
+    # Without a new yes, it stays needs-read-back and out of owner-facts-block.md
+    assert _q.settle_qid(_q._all_facts(st), 'company.name')['status'] == 'needs-read-back'
+    assert 'Acme Co' not in (c['db_dir'] / 'owner-facts-block.md').read_text(encoding='utf-8')
+
+    # New clear yes after out2 (while old delivery_failed(out1) is STILL in sms.jsonl) -> 201 answered!
+    yes2 = c['tlog'].inbound('Yes', sender=OWNER_PHONE)
+    a2 = c['call']('POST', '/questions/answer', {'delivery_id': yes2}, headers={'If-Match': 'none'})
+    assert a2.status_code == 201
+    fact2 = a2.get_json()['fact']
+    assert fact2['status'] == 'answered' and fact2['value'] == 'Acme Co' and fact2['readback_ref'] == out2
+    assert _q.settle_qid(_q._all_facts(st), 'company.name')['status'] == 'answered'
+    assert 'Acme Co' in (c['db_dir'] / 'owner-facts-block.md').read_text(encoding='utf-8')
