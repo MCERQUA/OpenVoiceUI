@@ -1257,23 +1257,26 @@ def test_post_commit_mark_db_error_and_retry_replay(make_client, monkeypatch, ca
     db_v1, pub_v1 = _q._read_block_versions(st)
     assert db_v1 > pub_v1
 
-    # Retrying the exact same answer call after recovery returns 201 (NOT 409!), same fact id, heals publish mark
+    # Retrying the exact same answer call after recovery returns 201 (NOT 409!), same fact id, replayed=True, heals mark
     r2 = c['call']('POST', '/questions/answer', {'delivery_id': yes_id}, headers={'If-Match': 'none'})
     assert r2.status_code == 201
     assert r2.get_json()['fact']['id'] == r1.get_json()['fact']['id']
+    assert r2.get_json().get('replayed') is True
     assert r2.get_json()['block_pending'] is False
     db_v2, pub_v2 = _q._read_block_versions(st)
     assert db_v2 == pub_v2
 
-    # Same for retract: _mark_block_published error -> 201 + block_pending=True; retry -> 201 (NOT 409!), same row id
+    # Same for retract: _mark_block_published error -> 201 + block_pending=True; retry -> 201 (NOT 409!), replayed=True
     fid = r1.get_json()['fact']['id']
     with monkeypatch.context() as mp:
         mp.setattr(_q, '_mark_block_published',
                    lambda *a, **k: (_ for _ in ()).throw(sqlite3.OperationalError('db locked')))
         u1 = c['call']('POST', '/questions/company.name/retract', {}, headers={'If-Match': fid})
     assert u1.status_code == 201 and u1.get_json()['block_pending'] is True
+    assert 'replayed' not in u1.get_json()
     u2 = c['call']('POST', '/questions/company.name/retract', {}, headers={'If-Match': fid})
     assert u2.status_code == 201 and u2.get_json()['row']['id'] == u1.get_json()['row']['id']
+    assert u2.get_json().get('replayed') is True
     assert u2.get_json()['block_pending'] is False
     assert len(set(_q._read_block_versions(st))) == 1
 
@@ -1389,5 +1392,108 @@ def test_every_post_commit_step_fault_injected_never_raises(make_client, monkeyp
         retry_resp = c['call']('POST', '/questions/answer', {'delivery_id': yes_id}, headers={'If-Match': 'none'})
         assert retry_resp.status_code == 201
         assert retry_resp.get_json()['fact']['id'] == body['fact']['id']
+        assert retry_resp.get_json().get('replayed') is True
         assert retry_resp.get_json()['block_pending'] is False
         assert len(set(_q._read_block_versions(st))) == 1
+
+
+# ── 12. Side-effect bounds & path confinement for GET /questions/facts and GET /questions/next
+def test_questions_read_routes_side_effect_bounds_and_path_confinement(make_client, tmp_path):
+    """Explicit side-effect contract for biz.questions_facts & biz.questions_next (classified fs-caller-path):
+      1. Feed OFF: no file and no store (records/activity) change.
+      2. Feed ON & block current: no write at all (identical inode + mtime_ns) and no store change.
+      3. Feed ON & block old: repairs ONLY the caller tenant's own owner-facts-block.md; records unchanged.
+      4. Request path-confinement: query params, headers, body, and traversal tenant names (../other)
+         can NEVER redirect or write a file outside the caller tenant's own db_dir."""
+    import hashlib
+    import os
+
+    def _store_fp(db_path: Path):
+        con = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True)
+        try:
+            recs = con.execute('SELECT id, data, version, archived_at FROM records ORDER BY id').fetchall()
+            acts = con.execute('SELECT COUNT(*) FROM activity').fetchone()[0]
+        finally:
+            con.close()
+        return hashlib.sha256(json.dumps(recs).encode()).hexdigest(), acts
+
+    c = make_client('test-dev', enable=True)
+    db_dir = c['db_dir']
+    db_path = db_dir / 'business.db'
+    block = db_dir / 'owner-facts-block.md'
+    other_dir = db_dir.parent.parent / 'other' / 'db'
+    other_dir.mkdir(parents=True, exist_ok=True)
+    escape_target = tmp_path / 'escape-block.md'
+
+    _, _ = _ask_and_reply(c, 'company.name', 'Acme Co')
+    _, _, _, a1 = _readback_and_yes(c, 'company.name')
+    assert a1.status_code == 201
+    good_bytes = block.read_bytes()
+    assert b'Acme Co' in good_bytes
+
+    # 1. Feed OFF -> 503, no file change, no store change (even if block on disk is stale)
+    stale_bytes = b'## OWNER FACTS\n- `company.name`: Stale Co\n'
+    block.write_bytes(stale_bytes)
+    off_file = db_dir / 'onboarding-feed.off'
+    off_file.touch()
+    st_before_off = block.stat()
+    fp_before_off = _store_fp(db_path)
+    files_before_off = {p.name for p in db_dir.iterdir()}
+    for ep in ('/questions/facts', '/questions/next'):
+        r = c['call']('GET', ep)
+        assert r.status_code == 503 and r.get_json()['code'] == 'feed_off'
+    assert block.read_bytes() == stale_bytes
+    assert block.stat().st_ino == st_before_off.st_ino
+    assert block.stat().st_mtime_ns == st_before_off.st_mtime_ns
+    assert _store_fp(db_path) == fp_before_off
+    assert {p.name for p in db_dir.iterdir()} == files_before_off
+
+    # Lift .off and restore current block
+    off_file.rename(db_dir / 'onboarding-feed.off.lifted')
+    block.write_bytes(good_bytes)
+
+    # 2. Feed ON & block current -> 200, ZERO writes (identical inode AND mtime_ns) and store unchanged
+    st_cur = block.stat()
+    fp_cur = _store_fp(db_path)
+    for ep in ('/questions/facts', '/questions/next'):
+        r = c['call']('GET', ep)
+        assert r.status_code == 200 and r.get_json()['block_pending'] is False
+        st_after = block.stat()
+        assert st_after.st_ino == st_cur.st_ino
+        assert st_after.st_mtime_ns == st_cur.st_mtime_ns
+        assert _store_fp(db_path) == fp_cur
+
+    # 3. Feed ON & block old -> repairs ONLY <own_db_dir>/owner-facts-block.md; records & activity unchanged
+    for ep in ('/questions/facts', '/questions/next'):
+        block.write_bytes(stale_bytes)
+        fp_pre = _store_fp(db_path)
+        siblings_pre = {p.name: (p.stat().st_ino, p.stat().st_mtime_ns) for p in db_dir.iterdir()
+                        if p.name not in ('owner-facts-block.md', '.owner-facts-block.lock', 'business.db', 'business.db-wal', 'business.db-shm')}
+        r = c['call']('GET', ep)
+        assert r.status_code == 200 and r.get_json()['block_pending'] is False
+        assert block.read_bytes() == good_bytes
+        assert _store_fp(db_path) == fp_pre
+        siblings_post = {p.name: (p.stat().st_ino, p.stat().st_mtime_ns) for p in db_dir.iterdir()
+                         if p.name not in ('owner-facts-block.md', '.owner-facts-block.lock', 'business.db', 'business.db-wal', 'business.db-shm')}
+        assert siblings_post == siblings_pre
+
+    # 4. Path confinement: hostile query params, headers, body, and ../other tenant names cannot move the write
+    hostile_headers = {
+        'X-Tenant': '../other',
+        'X-Biz-Tenant': '../other',
+        'X-Path': str(escape_target),
+    }
+    hostile_body = {'tenant': '../other', 'path': str(escape_target), 'out': str(other_dir / 'owner-facts-block.md')}
+    for ep in (
+        f'/questions/facts?tenant=../other&path={escape_target}&file=../../other/db/owner-facts-block.md',
+        f'/questions/next?tenant=../other&path={escape_target}&channel=../../other',
+    ):
+        block.write_bytes(stale_bytes)
+        r = c['call']('GET', ep, hostile_body, headers=hostile_headers)
+        # Route either refuses hostile tenant/params (4xx) OR repairs strictly this tenant's own block
+        assert r.status_code in (200, 400, 403)
+        if r.status_code == 200:
+            assert block.read_bytes() == good_bytes
+        assert not (other_dir / 'owner-facts-block.md').exists()
+        assert not escape_target.exists()
+        assert not os.path.lexists(db_dir.parent / 'owner-facts-block.md')

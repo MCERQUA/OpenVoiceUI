@@ -894,44 +894,43 @@ def _read_last_commit(conn, tenant: str) -> dict | None:
     }
 
 
-def _mark_last_commit_publish_failed(store) -> None:
-    """Record that the latest committed block version failed to publish (distinguishes a real
+def _mark_last_commit_publish_failed(store, db_ver: int = 0) -> None:
+    """Record that the exact committed block version `db_ver` failed to publish (distinguishes a real
     post-commit failure retry from a concurrent racing process that has not finished publishing yet)."""
-    db_ver = 0
-    try:
-        db_ver, _ = _read_block_versions(store)
-    except Exception:  # noqa: BLE001
-        pass
-    if db_ver > 0:
-        _LAST_PUBLISH_FAIL_VER[str(store.path)] = db_ver
-    else:
-        _LAST_PUBLISH_FAIL_VER[str(store.path)] = -1
-    # Best-effort persist in SQLite (survives restart when filesystem failed)
+    if db_ver <= 0:
+        try:
+            db_ver, _ = _read_block_versions(store)
+        except Exception:  # noqa: BLE001
+            db_ver = 0
+    if db_ver <= 0:
+        return
+    _LAST_PUBLISH_FAIL_VER[str(store.path)] = db_ver
+    # Best-effort persist in SQLite tied to the EXACT commit version (survives restart when filesystem failed)
     try:
         with store._tx() as conn:
             _ensure_last_commit_table(conn)
             conn.execute(
-                "UPDATE owner_facts_last_commit SET publish_failed = 1 WHERE tenant = ?",
-                (store.tenant,),
+                "UPDATE owner_facts_last_commit SET publish_failed = 1 "
+                "WHERE tenant = ? AND db_version = ?",
+                (store.tenant, int(db_ver)),
             )
     except Exception:  # noqa: BLE001
         pass
-    # Best-effort persist marker file (survives restart when SQLite publish-mark failed)
+    # Best-effort persist marker file tied to the EXACT commit version (survives restart when SQLite publish-mark failed)
     try:
-        if db_ver > 0:
-            p = Path(store.path).parent / '.owner-facts-block.pending'
-            fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix='.owner-facts-pending.', suffix='.tmp')
-            try:
-                with os.fdopen(fd, 'w', encoding='utf-8') as f:
-                    f.write(f'{db_ver}\n')
-                os.chmod(tmp, 0o644)
-                os.replace(tmp, p)
-            except Exception:  # noqa: BLE001
-                if os.path.exists(tmp):
-                    try:
-                        os.rename(tmp, tmp + '.aborted')
-                    except OSError:
-                        pass
+        p = Path(store.path).parent / '.owner-facts-block.pending'
+        fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix='.owner-facts-pending.', suffix='.tmp')
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                f.write(f'{db_ver}\n')
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, p)
+        except Exception:  # noqa: BLE001
+            if os.path.exists(tmp):
+                try:
+                    os.rename(tmp, tmp + '.aborted')
+                except OSError:
+                    pass
     except Exception:  # noqa: BLE001
         pass
 
@@ -939,8 +938,7 @@ def _mark_last_commit_publish_failed(store) -> None:
 def _is_commit_publish_failed(store, lc: dict) -> bool:
     if lc.get('publish_failed'):
         return True
-    mem_v = _LAST_PUBLISH_FAIL_VER.get(str(store.path))
-    if mem_v is not None and (mem_v == -1 or mem_v == lc['db_version']):
+    if _LAST_PUBLISH_FAIL_VER.get(str(store.path)) == lc['db_version']:
         return True
     try:
         p = Path(store.path).parent / '.owner-facts-block.pending'
@@ -959,7 +957,8 @@ def _public_fact(row: dict) -> dict:
 
 
 def _sync_owner_facts_block(store, cat: QuestionCatalog | None = None,
-                            booking_enabled: bool | None = None) -> tuple[Path | None, bool, str]:
+                            booking_enabled: bool | None = None,
+                            *, commit_ver: int = 0) -> tuple[Path | None, bool, str]:
     """Publish `<db_dir>/owner-facts-block.md` whenever feed is ON and either `db_version > published_version`,
     the DB has no version table yet (legacy DB -> seeded >= 1 and published once), or the on-disk file is
     missing / differs by content hash from what the DB says should stand there.
@@ -970,6 +969,7 @@ def _sync_owner_facts_block(store, cat: QuestionCatalog | None = None,
     callers always return their committed result. With the feed OFF nothing is written and the mark stays open.
     """
     stage = 'off_check'
+    snap_db = int(commit_ver or 0)
     try:
         if off_reason(store) is not None:
             return None, False, ''
@@ -1045,7 +1045,7 @@ def _sync_owner_facts_block(store, cat: QuestionCatalog | None = None,
                         unlock_exc,
                     )
     except Exception as exc:  # noqa: BLE001 — post-commit publish must never turn a committed write into an error
-        _mark_last_commit_publish_failed(store)
+        _mark_last_commit_publish_failed(store, commit_ver or snap_db)
         logger.warning(
             'onboarding_feed: failed to publish owner-facts-block for tenant=%s (%s): %s',
             store.tenant,
@@ -1310,11 +1310,10 @@ def ask_question(store, qid: str, body: dict | None, *, by: str, now: datetime |
                 conn=conn,
             )
     _bp, pending, pending_reason = _unpack_sync(_sync_owner_facts_block(store, cat))
-    return _attach_block_status(
-        {'message_id': msg_id, 'qid': qid, 'channel': channel, 'to': norm_to, 'text': text, 'at': at},
-        pending,
-        pending_reason,
-    )
+    out = {'message_id': msg_id, 'qid': qid, 'channel': channel, 'to': norm_to, 'text': text, 'at': at}
+    if reused:
+        out['replayed'] = True
+    return _attach_block_status(out, pending, pending_reason)
 
 
 def send_readback(store, qid: str, body: dict | None, *, by: str, now: datetime | None = None) -> dict:
@@ -1474,12 +1473,11 @@ def send_readback(store, qid: str, body: dict | None, *, by: str, now: datetime 
                 conn=conn,
             )
     _bp, pending, pending_reason = _unpack_sync(_sync_owner_facts_block(store, cat))
-    return _attach_block_status(
-        {'message_id': msg_id, 'qid': qid, 'channel': channel, 'to': norm_to, 'value': value,
-         'exact': exact, 'text': text, 'at': at},
-        pending,
-        pending_reason,
-    )
+    out = {'message_id': msg_id, 'qid': qid, 'channel': channel, 'to': norm_to, 'value': value,
+           'exact': exact, 'text': text, 'at': at}
+    if reused:
+        out['replayed'] = True
+    return _attach_block_status(out, pending, pending_reason)
 
 
 def answer_from_message(store, body: dict | None, *, if_match: str | None, by: str, agent: bool = True,
@@ -1607,6 +1605,7 @@ def answer_from_message(store, body: dict | None, *, if_match: str | None, by: s
         # against the same If-Match, and its post-commit publish/mark is still pending (db_ver > pub_ver),
         # replay that committed result cleanly instead of returning 409.
         replayed_fact = None
+        commit_ver = 0
         is_pending_now, _cur_db, cur_pub = _is_block_pending(
             store, conn, cat, facts, events, booking_enabled=booking_enabled
         )
@@ -1759,6 +1758,7 @@ def answer_from_message(store, body: dict | None, *, if_match: str | None, by: s
             except sqlite3.IntegrityError:
                 raise QuestionError(409, 'message_already_used', 'This message was already filed for this question') from None
             new_db_ver = _bump_block_version(conn, store.tenant)
+            commit_ver = new_db_ver
             _record_last_commit(
                 conn,
                 store.tenant,
@@ -1771,7 +1771,7 @@ def answer_from_message(store, body: dict | None, *, if_match: str | None, by: s
             )
 
     block_path, pending, pending_reason = _unpack_sync(
-        _sync_owner_facts_block(store, cat, booking_enabled=booking_enabled)
+        _sync_owner_facts_block(store, cat, booking_enabled=booking_enabled, commit_ver=commit_ver)
     )
     out_block = str(block_path or (Path(store.path).parent / 'owner-facts-block.md'))
 
@@ -1784,12 +1784,15 @@ def answer_from_message(store, body: dict | None, *, if_match: str | None, by: s
         if fact_out['status'] == 'answered'
         else f"Owner replied for {qid}: {_one_line_plain(fact_out.get('value') or fact_out.get('words', '')[:80])} (needs read-back confirmation)"
     )
-    return _attach_block_status({
+    out = {
         'status': 'stored',
         'fact': fact_out,
         'memory_line': mem_line,
         'owner_facts_block': out_block,
-    }, pending, pending_reason)
+    }
+    if replayed_fact is not None:
+        out['replayed'] = True
+    return _attach_block_status(out, pending, pending_reason)
 
 
 def tap_answer(*_args, **_kwargs):
@@ -1811,6 +1814,7 @@ def retract_fact(store, qid: str, body: dict | None, *, if_match: str | None, by
     now_dt = now or datetime.now(timezone.utc)
 
     replayed_row = None
+    commit_ver = 0
     with store._tx() as conn:
         _ensure_unique_ref_index(conn)
         facts = _all_facts(store, conn=conn, reconcile=False)
@@ -1898,6 +1902,7 @@ def retract_fact(store, qid: str, body: dict | None, *, if_match: str | None, by
                     break
                 facts_after = _all_facts(store, conn=conn, reconcile=False)
             new_db_ver = _bump_block_version(conn, store.tenant)
+            commit_ver = new_db_ver
             _record_last_commit(
                 conn,
                 store.tenant,
@@ -1910,11 +1915,14 @@ def retract_fact(store, qid: str, body: dict | None, *, if_match: str | None, by
             )
             prev = _settled_answer(facts_after, qid)
 
-    _bp, pending, pending_reason = _unpack_sync(_sync_owner_facts_block(store, cat))
+    _bp, pending, pending_reason = _unpack_sync(_sync_owner_facts_block(store, cat, commit_ver=commit_ver))
     row_out = _public_fact(replayed_row) if replayed_row is not None else {'id': rec['id'], **_public_fact(rec['data'])}
 
-    return _attach_block_status({
+    out = {
         'row': row_out,
         'restore': prev['value'] if prev else None,
         'current_fact_id': prev['id'] if prev else 'none',
-    }, pending, pending_reason)
+    }
+    if replayed_row is not None:
+        out['replayed'] = True
+    return _attach_block_status(out, pending, pending_reason)
