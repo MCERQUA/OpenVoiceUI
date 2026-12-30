@@ -1,0 +1,1945 @@
+{
+ "_readme": "Onboarding questions catalog v1 (PROTOTYPE, NEWBORN [probation], 2026-12-22). Shared rails: no client names, no client data. One row per CANONICAL question. `aliases` = fleet source ids that ask the same thing (course:<curriculum item>, setup:<question-library id or turn>, qbank:<client-question-bank number>). `match` = regexes used to fold a tenant's own free-text question lists (owner-questions.md, OWNER-DECISIONS.md, booking plans, owner packs, outbound SMS questions) into these rows; higher `match_priority` wins when several rows match. `satisfies` = every downstream target the answer fills (vocabulary in docs/jambot/onboarding-questions-feed-design.md section 5). Field names reuse the setup-host question-library paths (company.*, contact.*, services.*, brand.*, team.*, comms.*). `label` = the noun used in a read-back (\"I have your <label> as <value>, right?\"). `value_type` = the value must be exactly one email / phone number. `one_yes` = a free-worded value of this shape (`name`, `address`) is one thing, so one yes to the read-back settles it. `choices` = what the owner can tap in JamDash: a name in `choice_sets` or a list; only a choice with `completes: true` (or a confirmed `value_type` value) may complete a course item. `choice_ask` = the one-part question shown with the choices. Production home proposed: OVU default-schemas/questions/catalog.json (ships in the image like the field library). Design: docs/jambot/onboarding-questions-feed-design.md.",
+ "version": 1,
+ "confirm_ask_template": "We have {value}. Is that right?",
+ "kinds": {
+  "fact": "one value the owner states (name, hours, ZIP)",
+  "choice": "pick from options",
+  "confirm": "we already hold a value from a weaker source; owner says yes or corrects it",
+  "task": "the owner does something only they can do (identity platforms, logins); answer = done / not done",
+  "story": "real human input for pages and articles (never invented)"
+ },
+ "confidence": {
+  "answered_at_or_above": 0.85,
+  "confirm_at_or_above": 0.5,
+  "ladder": {
+   "owner_verbatim_own_channel": 0.95,
+   "owner_free_text": 0.75,
+   "owner_via_platform_staff": 0.75,
+   "platform_ruling": 0.75,
+   "host_intake_unattributed": 0.7,
+   "public_listing_measured": 0.6,
+   "unattributed_config": 0.5,
+   "transcript_keyword_hint": 0.3,
+   "template_default": 0.0,
+   "instrument_verified": 0.75
+  }
+ },
+ "choice_sets": {
+  "yes_no": [
+   {
+    "id": "yes",
+    "label": "Yes",
+    "completes": true
+   },
+   {
+    "id": "no",
+    "label": "No",
+    "completes": false
+   }
+  ],
+  "done_not_yet": [
+   {
+    "id": "done",
+    "label": "Done",
+    "completes": false
+   },
+   {
+    "id": "not_yet",
+    "label": "Not yet",
+    "completes": false
+   }
+  ],
+  "calendar_choice": [
+   {
+    "id": "google",
+    "label": "Google",
+    "completes": true
+   },
+   {
+    "id": "outlook",
+    "label": "Outlook",
+    "completes": true
+   },
+   {
+    "id": "paper",
+    "label": "Paper",
+    "completes": true
+   },
+   {
+    "id": "something_else",
+    "label": "Something else",
+    "completes": true
+   },
+   {
+    "id": "none",
+    "label": "None",
+    "completes": true
+   }
+  ]
+ },
+ "questions": [
+  {
+   "id": "company.name",
+   "field": "company.name",
+   "kind": "confirm",
+   "phase": "both",
+   "priority": 2,
+   "pilot": true,
+   "pilot_rank": 1,
+   "ask": "What is your business name, exactly as customers should see it?",
+   "why": "One spelling everywhere is what Google uses to tie your listings together.",
+   "satisfies": [
+    "db:company.name",
+    "ws:client-knowledge.business_name",
+    "ws:nap-canonical",
+    "ws:account-state",
+    "course:m0.canon.name",
+    "course:m3.gbp.name-match",
+    "build:SITE.name"
+   ],
+   "aliases": [
+    "course:m0.canon.name",
+    "course:m3.gbp.name-match",
+    "setup:p1-business-name",
+    "setup:business-details"
+   ],
+   "match": [
+    "business name",
+    "legal name",
+    "name spelling",
+    "registered .*name"
+   ],
+   "match_priority": 5,
+   "ttl_days": 365,
+   "label": "business name",
+   "one_yes": "name"
+  },
+  {
+   "id": "company.legal_name",
+   "field": "company.legal_name",
+   "kind": "fact",
+   "phase": "both",
+   "priority": 4,
+   "pilot_followup": true,
+   "followup_of": "company.name",
+   "ask": "What is the legal name on your papers?",
+   "why": "Your legal name goes on contracts and footers if it differs from your public name.",
+   "satisfies": [
+    "build:SITE.legalName",
+    "ws:account-state"
+   ],
+   "aliases": [],
+   "match": [],
+   "match_priority": 0,
+   "ttl_days": 365,
+   "label": "legal name",
+   "one_yes": "name"
+  },
+  {
+   "id": "company.address",
+   "field": "company.address",
+   "kind": "fact",
+   "phase": "both",
+   "priority": 1,
+   "pilot": true,
+   "pilot_rank": 2,
+   "ask": "What is your business address, with suite and ZIP?",
+   "why": "The address has to match on Google, the website and every listing.",
+   "satisfies": [
+    "db:company.address",
+    "ws:client-knowledge.address",
+    "ws:nap-canonical",
+    "ws:account-state",
+    "course:m0.canon.address",
+    "build:SITE.address"
+   ],
+   "aliases": [
+    "course:m0.canon.address",
+    "course:m3.gbp.hide-address"
+   ],
+   "match": [
+    "\\baddress\\b",
+    "\\bzip\\b",
+    "showroom",
+    "suite"
+   ],
+   "match_priority": 5,
+   "ttl_days": 365,
+   "label": "business address",
+   "one_yes": "address"
+  },
+  {
+   "id": "company.customers_visit",
+   "field": "company.customers_visit",
+   "kind": "choice",
+   "phase": "both",
+   "priority": 4,
+   "pilot_followup": true,
+   "followup_of": "company.address",
+   "ask": "Can customers visit you there, yes or no?",
+   "choice_ask": "Can customers visit you there, yes or no?",
+   "choices": "yes_no",
+   "why": "This decides whether listings show your street address or only your service area.",
+   "satisfies": [
+    "course:m3.gbp.hide-address",
+    "ws:account-state"
+   ],
+   "aliases": [],
+   "match": [],
+   "match_priority": 0,
+   "ttl_days": 365,
+   "label": "whether customers can visit your address"
+  },
+  {
+   "id": "company.primary_phone",
+   "field": "company.primary_phone",
+   "kind": "confirm",
+   "phase": "both",
+   "priority": 3,
+   "pilot": true,
+   "pilot_rank": 3,
+   "ask": "Which phone number should customers see everywhere?",
+   "why": "One main number on every listing; other numbers confuse Google and customers.",
+   "satisfies": [
+    "db:company.phone",
+    "ws:client-knowledge.phone",
+    "ws:nap-canonical",
+    "course:m0.canon.phone",
+    "build:SITE.phone"
+   ],
+   "aliases": [
+    "course:m0.canon.phone"
+   ],
+   "match": [
+    "phone .*customers (should )?see",
+    "main phone",
+    "which (numbers|phone)",
+    "numbers are dead"
+   ],
+   "match_priority": 6,
+   "ttl_days": 365,
+   "label": "main phone number",
+   "value_type": "phone"
+  },
+  {
+   "id": "company.public_email",
+   "field": "company.public_email",
+   "kind": "fact",
+   "phase": "tenant",
+   "priority": 4,
+   "pilot": true,
+   "pilot_rank": 4,
+   "ask": "Which email address should customers see on your website? If none, just say none.",
+   "why": "We only publish an email you choose, and only one that really receives mail.",
+   "satisfies": [
+    "db:company.email",
+    "build:SITE.email",
+    "booking:organizer_email"
+   ],
+   "aliases": [],
+   "match": [
+    "public email",
+    "email .*customers (should )?see"
+   ],
+   "match_priority": 6,
+   "ttl_days": 365,
+   "answer_shape": "@|\\bat\\b.*\\.(com|net|org)|^\\s*none\\s*[.!]?$",
+   "label": "public email",
+   "value_type": "email",
+   "allow_values": [
+    "none"
+   ]
+  },
+  {
+   "id": "alerts.lead_notify_targets",
+   "field": "alerts.lead_notify_targets",
+   "kind": "fact",
+   "phase": "tenant",
+   "priority": 2,
+   "pilot": true,
+   "pilot_rank": 7,
+   "ask": "When a new lead comes in, which number should get the text?",
+   "why": "A lead that reaches nobody is lost; alerts go only where you say.",
+   "satisfies": [
+    "comms:owner-lead-sms.phone",
+    "comms:comms-rules.lead_notices",
+    "booking:webhook_owner_sms",
+    "ws:account-state"
+   ],
+   "aliases": [],
+   "match": [
+    "alerts? (should )?go",
+    "notification",
+    "lead (texts|alerts|notices)",
+    "should booking alerts"
+   ],
+   "match_priority": 6,
+   "ttl_days": 365,
+   "answer_shape": "@|\\d{3}\\D?\\d{3}\\D?\\d{4}",
+   "label": "alert contact",
+   "value_type": "email_or_phone"
+  },
+  {
+   "id": "alerts.lead_notify_email",
+   "field": "alerts.lead_notify_email",
+   "kind": "fact",
+   "phase": "tenant",
+   "priority": 4,
+   "pilot_followup": true,
+   "followup_of": "alerts.lead_notify_targets",
+   "ask": "Which email should get new leads too?",
+   "why": "Email lead notices only go where you say; say none if text is enough.",
+   "satisfies": [
+    "comms:comms-rules.lead_notices",
+    "ws:account-state"
+   ],
+   "aliases": [],
+   "match": [],
+   "match_priority": 0,
+   "ttl_days": 365,
+   "label": "lead alert email",
+   "value_type": "email",
+   "allow_values": [
+    "none"
+   ]
+  },
+  {
+   "id": "company.hours",
+   "field": "company.hours",
+   "kind": "confirm",
+   "phase": "both",
+   "priority": 3,
+   "pilot": true,
+   "pilot_rank": 5,
+   "ask": "What days and hours are you open?",
+   "why": "Hours show on Google, the website and in search answers; wrong hours lose calls.",
+   "satisfies": [
+    "db:company.hours",
+    "course:m3.gbp.hours",
+    "build:SITE.hours",
+    "ws:account-state"
+   ],
+   "aliases": [
+    "course:m3.gbp.hours",
+    "setup:p1-hours"
+   ],
+   "match": [
+    "\\bhours\\b",
+    "days and hours (are you|you are)? ?open",
+    "opening hours"
+   ],
+   "match_priority": 3,
+   "ttl_days": 365,
+   "label": "opening hours"
+  },
+  {
+   "id": "company.holidays",
+   "field": "company.holidays",
+   "kind": "fact",
+   "phase": "both",
+   "priority": 5,
+   "pilot_followup": true,
+   "followup_of": "company.hours",
+   "ask": "Which holidays are you closed?",
+   "why": "Holiday closures stop customers from calling or driving over when you are closed.",
+   "satisfies": [
+    "build:SITE.holidays",
+    "ws:account-state"
+   ],
+   "aliases": [],
+   "match": [],
+   "match_priority": 0,
+   "ttl_days": 365,
+   "label": "closed holidays",
+   "allow_values": [
+    "none"
+   ]
+  },
+  {
+   "id": "booking.consult_availability",
+   "field": "booking.consult_availability",
+   "kind": "fact",
+   "phase": "tenant",
+   "priority": 2,
+   "pilot": true,
+   "pilot_rank": 8,
+   "ask": "Which days do you do estimate visits?",
+   "why": "This sets the booking page, so customers can only pick days you can really make.",
+   "satisfies": [
+    "booking:schedule"
+   ],
+   "aliases": [],
+   "match": [
+    "consultations? .*(days|hours)",
+    "days and hours do you do",
+    "how much notice",
+    "how many per day",
+    "how long per visit"
+   ],
+   "match_priority": 8,
+   "ttl_days": 180,
+   "gate": "booking",
+   "label": "estimate visit days"
+  },
+  {
+   "id": "booking.consult_hours",
+   "field": "booking.consult_hours",
+   "kind": "fact",
+   "phase": "tenant",
+   "priority": 3,
+   "pilot_followup": true,
+   "followup_of": "booking.consult_availability",
+   "ask": "From what time to what time?",
+   "why": "This sets the start and end hours for estimate visits on the booking page.",
+   "satisfies": [
+    "booking:schedule"
+   ],
+   "aliases": [],
+   "match": [],
+   "match_priority": 0,
+   "ttl_days": 180,
+   "gate": "booking",
+   "label": "estimate visit hours"
+  },
+  {
+   "id": "booking.consult_duration",
+   "field": "booking.consult_duration",
+   "kind": "fact",
+   "phase": "tenant",
+   "priority": 4,
+   "pilot_followup": true,
+   "followup_of": "booking.consult_availability",
+   "ask": "How long does one visit take?",
+   "why": "This sets the slot length on the booking page.",
+   "satisfies": [
+    "booking:event_length"
+   ],
+   "aliases": [],
+   "match": [],
+   "match_priority": 0,
+   "ttl_days": 180,
+   "gate": "booking",
+   "label": "estimate visit length"
+  },
+  {
+   "id": "booking.consult_notice",
+   "field": "booking.consult_notice",
+   "kind": "fact",
+   "phase": "tenant",
+   "priority": 4,
+   "pilot_followup": true,
+   "followup_of": "booking.consult_availability",
+   "ask": "How many days ahead must people book?",
+   "why": "Minimum notice keeps surprise same-day visits off your schedule.",
+   "satisfies": [
+    "booking:minimum_notice"
+   ],
+   "aliases": [],
+   "match": [],
+   "match_priority": 0,
+   "ttl_days": 180,
+   "gate": "booking",
+   "label": "booking notice"
+  },
+  {
+   "id": "booking.consult_daily_limit",
+   "field": "booking.consult_daily_limit",
+   "kind": "fact",
+   "phase": "tenant",
+   "priority": 4,
+   "pilot_followup": true,
+   "followup_of": "booking.consult_availability",
+   "ask": "How many visits can you do in a day?",
+   "why": "A daily cap prevents overbooking your schedule.",
+   "satisfies": [
+    "booking:daily_limit"
+   ],
+   "aliases": [],
+   "match": [],
+   "match_priority": 0,
+   "ttl_days": 180,
+   "gate": "booking",
+   "label": "daily visit limit"
+  },
+  {
+   "id": "booking.calendar",
+   "field": "booking.calendar",
+   "kind": "choice",
+   "phase": "tenant",
+   "priority": 2,
+   "pilot": true,
+   "pilot_rank": 9,
+   "ask": "Which calendar do you use: Google, Outlook or paper?",
+   "choice_ask": "Which calendar do you use: Google, Outlook or paper?",
+   "choices": "calendar_choice",
+   "why": "Without your real calendar the booking page can double-book you.",
+   "satisfies": [
+    "booking:busy_calendar"
+   ],
+   "aliases": [],
+   "match": [
+    "calendar",
+    "\\bics\\b",
+    "outlook"
+   ],
+   "match_priority": 8,
+   "ttl_days": 365,
+   "gate": "booking",
+   "label": "calendar",
+   "allow_values": [
+    "google",
+    "outlook",
+    "paper",
+    "something else",
+    "none"
+   ]
+  },
+  {
+   "id": "booking.calendar_link",
+   "field": "booking.calendar_link",
+   "kind": "fact",
+   "phase": "tenant",
+   "priority": 4,
+   "pilot_followup": true,
+   "followup_of": "booking.calendar",
+   "ask": "Can you send me the link to that calendar?",
+   "why": "Sharing the calendar link lets the booking page block your busy times.",
+   "satisfies": [
+    "booking:busy_calendar"
+   ],
+   "aliases": [],
+   "match": [],
+   "match_priority": 0,
+   "ttl_days": 365,
+   "gate": "booking",
+   "label": "calendar link",
+   "allow_values": [
+    "none"
+   ]
+  },
+  {
+   "id": "offer.free_estimate",
+   "field": "offer.free_estimate",
+   "kind": "choice",
+   "phase": "tenant",
+   "priority": 3,
+   "pilot": true,
+   "pilot_rank": 10,
+   "ask": "Is your estimate free, yes or no?",
+   "choice_ask": "Is your estimate free, yes or no?",
+   "choices": "yes_no",
+   "why": "It is the first thing a customer wants to know, and it sets the booking appointment types.",
+   "satisfies": [
+    "booking:event_types",
+    "build:SITE.estimate",
+    "ws:account-state"
+   ],
+   "aliases": [],
+   "match": [
+    "free estimates?",
+    "appointment types?",
+    "in-home or virtual",
+    "phone call / follow-up"
+   ],
+   "match_priority": 7,
+   "ttl_days": 365,
+   "gate": "booking",
+   "label": "free estimate"
+  },
+  {
+   "id": "offer.estimate_format",
+   "field": "offer.estimate_format",
+   "kind": "fact",
+   "phase": "tenant",
+   "priority": 4,
+   "pilot_followup": true,
+   "followup_of": "offer.free_estimate",
+   "ask": "Do you do it in person, by phone or by video?",
+   "why": "This sets the right appointment types on your booking page and website.",
+   "satisfies": [
+    "booking:event_types",
+    "build:SITE.estimate"
+   ],
+   "aliases": [],
+   "match": [],
+   "match_priority": 0,
+   "ttl_days": 365,
+   "gate": "booking",
+   "label": "estimate format"
+  },
+  {
+   "id": "offer.estimate_turnaround",
+   "field": "offer.estimate_turnaround",
+   "kind": "fact",
+   "phase": "tenant",
+   "priority": 5,
+   "pilot_followup": true,
+   "followup_of": "offer.free_estimate",
+   "ask": "How soon after a call do you usually get there?",
+   "why": "Giving an honest response window sets customer expectations.",
+   "satisfies": [
+    "build:SITE.estimate",
+    "ws:account-state"
+   ],
+   "aliases": [],
+   "match": [],
+   "match_priority": 0,
+   "ttl_days": 365,
+   "label": "estimate turnaround"
+  },
+  {
+   "id": "company.service_area",
+   "field": "company.service_area",
+   "kind": "confirm",
+   "phase": "both",
+   "priority": 2,
+   "pilot": true,
+   "pilot_rank": 6,
+   "ask": "Which city do you want more work in first?",
+   "why": "Your main target city decides which city page we focus on first.",
+   "satisfies": [
+    "db:company.service_area",
+    "ws:client-knowledge.service_areas",
+    "course:m0.canon.service-area",
+    "course:m3.gbp.service-area",
+    "build:SITE.serviceArea",
+    "booking:visit_area"
+   ],
+   "aliases": [
+    "course:m0.canon.service-area",
+    "course:m3.gbp.service-area",
+    "setup:p1-service-area",
+    "setup:p2-target-areas"
+   ],
+   "match": [
+    "service area",
+    "which cities",
+    "cities .*(drive|visit|serve)",
+    "metro cities",
+    "real service area"
+   ],
+   "match_priority": 6,
+   "ttl_days": 180,
+   "label": "primary service city"
+  },
+  {
+   "id": "company.service_area_other",
+   "field": "company.service_area_other",
+   "kind": "fact",
+   "phase": "both",
+   "priority": 4,
+   "pilot_followup": true,
+   "followup_of": "company.service_area",
+   "ask": "Which other cities?",
+   "why": "These decide which additional city pages and service areas we list.",
+   "satisfies": [
+    "db:company.service_area",
+    "ws:client-knowledge.service_areas",
+    "build:SITE.serviceArea",
+    "booking:visit_area"
+   ],
+   "aliases": [],
+   "match": [],
+   "match_priority": 0,
+   "ttl_days": 180,
+   "label": "other service cities"
+  },
+  {
+   "id": "company.service_area_exclude",
+   "field": "company.service_area_exclude",
+   "kind": "fact",
+   "phase": "both",
+   "priority": 5,
+   "pilot_followup": true,
+   "followup_of": "company.service_area",
+   "ask": "Is there a place you will not drive to?",
+   "why": "Excluded areas stop leads and bookings outside where you work.",
+   "satisfies": [
+    "booking:visit_area",
+    "ws:account-state"
+   ],
+   "aliases": [],
+   "match": [],
+   "match_priority": 0,
+   "ttl_days": 180,
+   "label": "excluded service areas",
+   "allow_values": [
+    "none",
+    "no"
+   ]
+  },
+  {
+   "id": "company.second_location",
+   "field": "company.second_location",
+   "kind": "fact",
+   "phase": "tenant",
+   "priority": 7,
+   "ask": "Do you have a second office? If yes, its address and phone, and should it get its own listing?",
+   "why": "A second location needs its own listing and page, never a copy of the first.",
+   "satisfies": [
+    "build:SITE.locations"
+   ],
+   "aliases": [],
+   "match": [
+    "(second|other|new) (office|location)",
+    "\\boffice\\b.*(address|phone)",
+    "listings? .*(is|are) (yours|theirs)"
+   ],
+   "match_priority": 7,
+   "ttl_days": 365,
+   "label": "second location"
+  },
+  {
+   "id": "domain.owned_by_owner",
+   "field": "domain.owned_by_owner",
+   "kind": "confirm",
+   "phase": "tenant",
+   "priority": 4,
+   "ask": "Is your web address registered in your own name and account?",
+   "why": "You must own your address; we operate it, you own it.",
+   "satisfies": [
+    "course:m2.domain.ownership",
+    "db:company.website",
+    "ws:client-knowledge.domain"
+   ],
+   "aliases": [
+    "course:m2.domain.ownership",
+    "setup:p1-website",
+    "setup:site-spec"
+   ],
+   "match": [
+    "(?<!second )\\bdomain\\b(?!.*(live|connect))",
+    "web address"
+   ],
+   "match_priority": 4,
+   "ttl_days": 365,
+   "label": "answer on owning your web address",
+   "choices": "yes_no"
+  },
+  {
+   "id": "domain.dns_cloudflare",
+   "field": "domain.dns_cloudflare",
+   "kind": "confirm",
+   "phase": "tenant",
+   "priority": 6,
+   "ask": "Is your domain's DNS in your own Cloudflare account?",
+   "why": "Cloudflare makes the site faster and safer, and lets us connect it without your registrar login.",
+   "satisfies": [
+    "course:m2.domain.cloudflare"
+   ],
+   "aliases": [
+    "course:m2.domain.cloudflare"
+   ],
+   "match": [
+    "cloudflare"
+   ],
+   "match_priority": 6,
+   "ttl_days": 365,
+   "label": "answer on using your own Cloudflare account",
+   "choices": "yes_no"
+  },
+  {
+   "id": "domain.auto_renew",
+   "field": "domain.auto_renew",
+   "kind": "task",
+   "phase": "tenant",
+   "priority": 7,
+   "ask": "Is auto-renew turned on for your domain?",
+   "why": "An expired domain takes the website and email down.",
+   "satisfies": [
+    "course:m2.domain.auto-renew"
+   ],
+   "aliases": [
+    "course:m2.domain.auto-renew"
+   ],
+   "match": [
+    "auto-?renew"
+   ],
+   "match_priority": 6,
+   "ttl_days": 365,
+   "label": "answer on domain auto-renew",
+   "choices": "yes_no"
+  },
+  {
+   "id": "email.own_domain_mailbox",
+   "field": "email.own_domain_mailbox",
+   "kind": "fact",
+   "phase": "tenant",
+   "priority": 5,
+   "ask": "Do you have email at your own domain? Who hosts it (Microsoft 365, Google)?",
+   "why": "Booking and lead confirmations need a mailbox that really receives mail.",
+   "satisfies": [
+    "course:m2.domain.pro-email",
+    "booking:confirmation_path"
+   ],
+   "aliases": [
+    "course:m2.domain.pro-email"
+   ],
+   "match": [
+    "email at (your|his|her|their) (own )?domain",
+    "mailbox",
+    "\\bmx\\b"
+   ],
+   "match_priority": 5,
+   "ttl_days": 365,
+   "label": "answer on email at your own domain",
+   "choices": "yes_no",
+   "choice_ask": "Do you have email at your own domain?"
+  },
+  {
+   "id": "services.offerings",
+   "field": "services.offerings",
+   "kind": "confirm",
+   "phase": "both",
+   "priority": 2,
+   "ask": "Which products and services do you really sell and install? And which ones do you not do?",
+   "why": "We only build pages and listings for work you actually do.",
+   "satisfies": [
+    "db:company.services",
+    "ws:client-knowledge.services",
+    "course:m0.canon.services-taxonomy",
+    "build:SITE.SERVICES",
+    "build:quote-form-options",
+    "booking:event_types"
+   ],
+   "aliases": [
+    "course:m0.canon.services-taxonomy",
+    "setup:p2-services-list",
+    "setup:p2-exclusions",
+    "setup:what-you-do"
+   ],
+   "match": [
+    "products? .*(sell|install|available)",
+    "services? .*(sell|offer|install)",
+    "other services",
+    "not available",
+    "what you (do|don't)"
+   ],
+   "match_priority": 4,
+   "ttl_days": 180,
+   "label": "list of services"
+  },
+  {
+   "id": "services.models_sold",
+   "field": "services.models_sold",
+   "kind": "fact",
+   "phase": "tenant",
+   "priority": 6,
+   "ask": "Which of your manufacturer's models or product lines do you sell, and which do you usually specify?",
+   "why": "Pages name only the models and product lines you really sell.",
+   "satisfies": [
+    "build:MODELS"
+   ],
+   "aliases": [],
+   "match": [
+    "\\bmodels?\\b",
+    "product lines?"
+   ],
+   "match_priority": 6,
+   "ttl_days": 365,
+   "label": "list of models"
+  },
+  {
+   "id": "brand.logo",
+   "field": "assets.logo",
+   "kind": "confirm",
+   "phase": "both",
+   "priority": 6,
+   "ask": "Is the logo we are using the one you want everywhere? Do you have the original file?",
+   "why": "One logo everywhere; the original file keeps it sharp on signs and the site.",
+   "satisfies": [
+    "file:uploads/brand/logo",
+    "course:m0.canon.logo",
+    "build:SITE.logo"
+   ],
+   "aliases": [
+    "course:m0.canon.logo",
+    "setup:p4-logo",
+    "setup:logo"
+   ],
+   "match": [
+    "\\blogo\\b"
+   ],
+   "match_priority": 4,
+   "ttl_days": 365,
+   "label": "answer on the logo",
+   "choices": "yes_no",
+   "choice_ask": "Is the logo we are using the one you want everywhere?"
+  },
+  {
+   "id": "brand.colors",
+   "field": "assets.color_style_prefs",
+   "kind": "choice",
+   "phase": "both",
+   "priority": 7,
+   "ask": "Should the site colours match your logo, or do you have brand colours you prefer?",
+   "why": "Colours set the look of the site and every graphic we make.",
+   "satisfies": [
+    "build:colors",
+    "canvas:style"
+   ],
+   "aliases": [
+    "setup:p4-colors"
+   ],
+   "match": [
+    "colou?rs?"
+   ],
+   "match_priority": 4,
+   "ttl_days": 365,
+   "label": "brand colours"
+  },
+  {
+   "id": "brand.franchise_terms",
+   "field": "brand.franchise_terms",
+   "kind": "fact",
+   "phase": "tenant",
+   "priority": 4,
+   "ask": "Does your dealer or franchise agreement let you run your own website, call yourself an authorised dealer, link to them and use their logo?",
+   "why": "We stay inside your agreement; wording and links follow what it allows.",
+   "satisfies": [
+    "build:SITE.manufacturer"
+   ],
+   "aliases": [],
+   "match": [
+    "dealer agreement",
+    "franchise",
+    "manufacturer.*(allow|link|logo)"
+   ],
+   "match_priority": 7,
+   "ttl_days": 365
+  },
+  {
+   "id": "credentials.license",
+   "field": "company.credentials",
+   "kind": "confirm",
+   "phase": "both",
+   "priority": 3,
+   "ask": "We found your contractor licence number on the state site. Is it right and still active? Are you bonded and insured?",
+   "why": "A confirmed licence number is a trust signal most competitors do not show.",
+   "satisfies": [
+    "db:company.license_no",
+    "db:company.licenses",
+    "ws:client-knowledge.license",
+    "course:m0.canon.credentials",
+    "build:SITE.license"
+   ],
+   "aliases": [
+    "course:m0.canon.credentials"
+   ],
+   "match": [
+    "(state|trade) licen[cs]e",
+    "contractor licen[cs]e",
+    "licen[cs]e (number|#)",
+    "bonded",
+    "insured"
+   ],
+   "match_priority": 6,
+   "ttl_days": 180,
+   "label": "licence number"
+  },
+  {
+   "id": "offer.warranty",
+   "field": "offer.warranty",
+   "kind": "fact",
+   "phase": "both",
+   "priority": 4,
+   "ask": "What warranty comes with each product, and do you add your own workmanship warranty?",
+   "why": "We print a warranty only with the product it belongs to, in your words.",
+   "satisfies": [
+    "ws:client-knowledge.guarantees",
+    "course:m0.canon.guarantees",
+    "build:warranty-block"
+   ],
+   "aliases": [
+    "course:m0.canon.guarantees"
+   ],
+   "match": [
+    "warrant",
+    "guarantee"
+   ],
+   "match_priority": 5,
+   "ttl_days": 365,
+   "label": "warranty"
+  },
+  {
+   "id": "offer.financing",
+   "field": "offer.financing",
+   "kind": "fact",
+   "phase": "both",
+   "priority": 4,
+   "ask": "Do you offer financing? Through which lender, and what wording does the lender require?",
+   "why": "Financing helps big jobs close, but we only mention it with the lender's own wording.",
+   "satisfies": [
+    "course:m5.trust.financing-visibility",
+    "build:SITE.financing",
+    "ws:client-knowledge.financing"
+   ],
+   "aliases": [
+    "course:m5.trust.financing-visibility"
+   ],
+   "match": [
+    "financ"
+   ],
+   "match_priority": 6,
+   "ttl_days": 365,
+   "label": "answer on financing",
+   "choices": "yes_no",
+   "choice_ask": "Do you offer financing?"
+  },
+  {
+   "id": "company.year_founded",
+   "field": "company.year_founded",
+   "kind": "fact",
+   "phase": "both",
+   "priority": 6,
+   "ask": "What year did you start the business, and about how many jobs have you done?",
+   "why": "Years in business and job count are real trust signals on Google and the site.",
+   "satisfies": [
+    "course:m3.gbp.opening-date",
+    "build:SITE.foundingYear"
+   ],
+   "aliases": [
+    "course:m3.gbp.opening-date",
+    "setup:p1-year-founded"
+   ],
+   "match": [
+    "year .*(started|opened|founded)",
+    "years in business",
+    "founding year",
+    "(how many|number of) jobs"
+   ],
+   "match_priority": 5,
+   "ttl_days": 3650,
+   "label": "start year"
+  },
+  {
+   "id": "team.key_people",
+   "field": "team.key_people",
+   "kind": "fact",
+   "phase": "both",
+   "priority": 6,
+   "ask": "Who is on your team, what does each person do, and is it OK to name them on the website?",
+   "why": "Customers name your people in reviews; naming them on the site matches what customers already see.",
+   "satisfies": [
+    "db:person",
+    "build:about-team",
+    "ws:account-state"
+   ],
+   "aliases": [
+    "setup:p3-key-people",
+    "setup:team",
+    "setup:p3-team-size"
+   ],
+   "match": [
+    "\\bteam\\b",
+    "\\broles?\\b"
+   ],
+   "match_priority": 5,
+   "ttl_days": 365
+  },
+  {
+   "id": "owner.public_profile",
+   "field": "owner.public_profile",
+   "kind": "story",
+   "phase": "tenant",
+   "priority": 6,
+   "ask": "May we name you as the owner on the About page, with a photo? Any profile link (LinkedIn)?",
+   "why": "A real named owner is what search engines and customers trust.",
+   "satisfies": [
+    "build:about-owner",
+    "course:m0.canon.story",
+    "course:m9.ai.founder-entity"
+   ],
+   "aliases": [
+    "course:m0.canon.story",
+    "course:m9.ai.founder-entity"
+   ],
+   "match": [
+    "named person",
+    "name you as owner",
+    "photo of you",
+    "your story"
+   ],
+   "match_priority": 6,
+   "ttl_days": 365
+  },
+  {
+   "id": "company.who_answers_phone",
+   "field": "company.who_answers_phone",
+   "kind": "fact",
+   "phase": "tenant",
+   "priority": 8,
+   "ask": "When a customer calls, who answers: you, your team, or a service?",
+   "why": "If you answer your own line, that is a real difference from call centres, and we can say so.",
+   "satisfies": [
+    "build:REASONS"
+   ],
+   "aliases": [],
+   "match": [
+    "answers? the phone"
+   ],
+   "match_priority": 7,
+   "ttl_days": 365,
+   "label": "answer on who picks up the phone"
+  },
+  {
+   "id": "content.job_story",
+   "field": "content.job_story",
+   "kind": "story",
+   "phase": "tenant",
+   "priority": 5,
+   "ask": "Tell me about one finished job you are proud of: the city, the job, what the customer wanted, and whether we can name the city.",
+   "why": "Real jobs, in your words, are what makes pages and articles believable.",
+   "satisfies": [
+    "content:case-study",
+    "build:signature-page",
+    "brain:owner-input"
+   ],
+   "aliases": [],
+   "match": [
+    "job (you're|you are|he's|he is|she's|she is|they are) proud",
+    "start to finish",
+    "one finished job"
+   ],
+   "match_priority": 7,
+   "ttl_days": 90
+  },
+  {
+   "id": "content.job_photos",
+   "field": "assets.job_photos",
+   "kind": "task",
+   "phase": "both",
+   "priority": 5,
+   "ask": "Can you send photos of finished jobs through your photo upload link (originals, not texts)? The city and type of job for each helps.",
+   "why": "Real job photos are the strongest proof on the site; texted photos arrive as small copies.",
+   "satisfies": [
+    "file:uploads/job-photos",
+    "course:m0.canon.photo-library",
+    "build:images"
+   ],
+   "aliases": [
+    "course:m0.canon.photo-library"
+   ],
+   "match": [
+    "job photos",
+    "real photos",
+    "photos? .*(of )?finished jobs"
+   ],
+   "match_priority": 8,
+   "ttl_days": 90,
+   "choices": "done_not_yet"
+  },
+  {
+   "id": "pricing.ranges",
+   "field": "pricing.ranges",
+   "kind": "story",
+   "phase": "tenant",
+   "priority": 4,
+   "ask": "What is a typical price range for a small, medium and large job, and what moves the price most?",
+   "why": "An honest local price range is what customers and AI answers look for; only your numbers get published.",
+   "satisfies": [
+    "build:cost-section",
+    "content:cost-article",
+    "brain:owner-input"
+   ],
+   "aliases": [],
+   "match": [
+    "price ranges?",
+    "typical price",
+    "\\bprices\\b",
+    "what moves (it|the price)"
+   ],
+   "match_priority": 6,
+   "ttl_days": 180,
+   "money": true
+  },
+  {
+   "id": "content.climate_expertise",
+   "field": "content.climate_expertise",
+   "kind": "story",
+   "phase": "tenant",
+   "priority": 6,
+   "ask": "How do you handle the hardest weather months: what do you choose or recommend so the result holds up?",
+   "why": "Local, practical know-how is what makes your pages better than generic ones.",
+   "satisfies": [
+    "content:guide",
+    "brain:owner-input"
+   ],
+   "aliases": [],
+   "match": [
+    "(hot|cold|wet|humid|dry) (weather|months|season)",
+    "(hardest|worst) (weather|months|season)",
+    "local (weather|climate)"
+   ],
+   "match_priority": 5,
+   "ttl_days": 365
+  },
+  {
+   "id": "process.timeline",
+   "field": "process.timeline",
+   "kind": "story",
+   "phase": "tenant",
+   "priority": 5,
+   "ask": "From the estimate to the final walkthrough, what happens and about how long does it take? Who pulls permits and HOA paperwork?",
+   "why": "Customers want to know what to expect; we only print steps and times you confirm.",
+   "satisfies": [
+    "build:STEPS",
+    "build:faq-permits",
+    "content:guide"
+   ],
+   "aliases": [],
+   "match": [
+    "permit",
+    "estimate to final",
+    "how long",
+    "timeline",
+    "walkthrough",
+    "\\bhoa\\b",
+    "process claims"
+   ],
+   "match_priority": 5,
+   "ttl_days": 365
+  },
+  {
+   "id": "selling.differentiators",
+   "field": "services.selling_points",
+   "kind": "story",
+   "phase": "both",
+   "priority": 5,
+   "ask": "What makes you different from the other local companies, in your own words?",
+   "why": "Your own reason beats anything we could write.",
+   "satisfies": [
+    "build:REASONS",
+    "content:home",
+    "brain:owner-input"
+   ],
+   "aliases": [
+    "setup:p2-selling-points"
+   ],
+   "match": [
+    "makes (you|him|her|them) different",
+    "different from",
+    "selling points"
+   ],
+   "match_priority": 6,
+   "ttl_days": 365
+  },
+  {
+   "id": "content.expert_explanations",
+   "field": "content.expert_explanations",
+   "kind": "story",
+   "phase": "tenant",
+   "priority": 7,
+   "ask": "How do you explain the difference between your main product types to a customer, and which do you recommend when?",
+   "why": "Your explanation becomes the guide pages, in your voice.",
+   "satisfies": [
+    "content:guide",
+    "brain:owner-input"
+   ],
+   "aliases": [],
+   "match": [
+    "in (your|his|her|their) own words",
+    "which do(es)? (you|he|she|they) recommend",
+    " vs "
+   ],
+   "match_priority": 2,
+   "ttl_days": 365
+  },
+  {
+   "id": "customers.common_questions",
+   "field": "customers.common_questions",
+   "kind": "story",
+   "phase": "both",
+   "priority": 5,
+   "ask": "What do customers ask you most on estimates? Just list them; we turn each into an answer on the site.",
+   "why": "Each real customer question becomes a page or FAQ answer.",
+   "satisfies": [
+    "ws:client-knowledge.customer_questions",
+    "course:m8.content.question-harvest",
+    "build:faq"
+   ],
+   "aliases": [
+    "course:m8.content.question-harvest",
+    "setup:p3-common-questions",
+    "setup:common-questions"
+   ],
+   "match": [
+    "common questions",
+    "questions customers ask"
+   ],
+   "match_priority": 6,
+   "ttl_days": 180
+  },
+  {
+   "id": "reviews.ask_workflow",
+   "field": "reviews.ask_workflow",
+   "kind": "choice",
+   "phase": "tenant",
+   "priority": 5,
+   "ask": "After each job, who sends the review request and when? You from your phone, or your assistant?",
+   "why": "Steady reviews are the biggest local ranking lever, and only works if someone asks every time.",
+   "satisfies": [
+    "course:m6.reviews.ask-workflow",
+    "course:m6.reviews.inperson-followup",
+    "comms:review-request"
+   ],
+   "aliases": [
+    "course:m6.reviews.ask-workflow",
+    "course:m6.reviews.inperson-followup"
+   ],
+   "match": [
+    "review request",
+    "review ask",
+    "ask .*review"
+   ],
+   "match_priority": 6,
+   "ttl_days": 365
+  },
+  {
+   "id": "gbp.website_field",
+   "field": "gbp.website_field",
+   "kind": "task",
+   "phase": "tenant",
+   "priority": 4,
+   "ask": "Please change the website link on your Google profile to your new site (we will send the exact steps).",
+   "why": "Today every Google website click goes somewhere else.",
+   "satisfies": [
+    "owner-task:gbp.website",
+    "course:m3.gbp.phone-website"
+   ],
+   "aliases": [
+    "course:m3.gbp.phone-website"
+   ],
+   "match": [
+    "website (field|link)",
+    "profile website",
+    "google profile link"
+   ],
+   "match_priority": 7,
+   "ttl_days": 365,
+   "owner_only": true,
+   "choices": "done_not_yet"
+  },
+  {
+   "id": "gbp.categories",
+   "field": "gbp.categories",
+   "kind": "task",
+   "phase": "tenant",
+   "priority": 6,
+   "ask": "Please add the extra categories we suggested to your Google profile.",
+   "why": "Categories decide which searches show you on the map.",
+   "satisfies": [
+    "owner-task:gbp.categories",
+    "course:m3.gbp.secondary-categories"
+   ],
+   "aliases": [
+    "course:m3.gbp.secondary-categories",
+    "course:m3.gbp.primary-category"
+   ],
+   "match": [
+    "categor"
+   ],
+   "match_priority": 6,
+   "ttl_days": 365,
+   "owner_only": true,
+   "choices": "done_not_yet"
+  },
+  {
+   "id": "nap.listings_consistent",
+   "field": "nap.listings_consistent",
+   "kind": "task",
+   "phase": "tenant",
+   "priority": 6,
+   "ask": "Can you make the name, address and phone the same on your other listings? We will send the list and exact text.",
+   "why": "The same details everywhere is how Google trusts your listing.",
+   "satisfies": [
+    "owner-task:nap",
+    "course:m4.nap.yelp",
+    "course:m4.nap.bbb",
+    "course:m4.nap.facebook-page",
+    "course:m4.nap.apple-maps",
+    "course:m4.nap.bing-places",
+    "course:m4.nap.nextdoor",
+    "course:m4.nap.angi-decision"
+   ],
+   "aliases": [
+    "course:m4.nap.yelp",
+    "course:m4.nap.bbb",
+    "course:m4.nap.facebook-page",
+    "course:m4.nap.apple-maps",
+    "course:m4.nap.bing-places",
+    "course:m4.nap.nextdoor",
+    "course:m4.nap.angi-decision"
+   ],
+   "match": [
+    "same (name|website link|link)",
+    "\\byelp\\b",
+    "\\bbbb\\b",
+    "\\bangi\\b",
+    "nap clean",
+    "nap\\b"
+   ],
+   "match_priority": 8,
+   "ttl_days": 365,
+   "owner_only": true,
+   "choices": "done_not_yet"
+  },
+  {
+   "id": "nap.manufacturer_link",
+   "field": "nap.manufacturer_link",
+   "kind": "task",
+   "phase": "tenant",
+   "priority": 7,
+   "ask": "Could you ask your manufacturer to link your dealer page to your new site?",
+   "why": "It is the safest strong link you can get.",
+   "satisfies": [
+    "owner-task:manufacturer-link",
+    "course:m4.nap.manufacturer-listings"
+   ],
+   "aliases": [
+    "course:m4.nap.manufacturer-listings"
+   ],
+   "match": [
+    "manufacturer to link",
+    "dealer page to"
+   ],
+   "match_priority": 8,
+   "ttl_days": 365,
+   "owner_only": true,
+   "choices": "done_not_yet"
+  },
+  {
+   "id": "analytics.access",
+   "field": "analytics.access",
+   "kind": "task",
+   "phase": "tenant",
+   "priority": 7,
+   "ask": "Can you give us access to Google Search Console and Analytics for the new site?",
+   "why": "That is how we show real visits and searches instead of guesses.",
+   "satisfies": [
+    "owner-task:gsc-ga4",
+    "build:SITE.analytics"
+   ],
+   "aliases": [],
+   "match": [
+    "search console",
+    "\\bga4\\b",
+    "analytics"
+   ],
+   "match_priority": 7,
+   "ttl_days": 365,
+   "owner_only": true,
+   "choices": "done_not_yet"
+  },
+  {
+   "id": "assets.social_profiles",
+   "field": "assets.social_handles",
+   "kind": "confirm",
+   "phase": "both",
+   "priority": 7,
+   "ask": "Which social and listing profiles are really yours, so we link only those?",
+   "why": "We link only profiles you confirm, with the same name and phone as the site.",
+   "satisfies": [
+    "build:SITE.sameAs",
+    "course:m7.social.handles"
+   ],
+   "aliases": [
+    "setup:p4-socials",
+    "setup:p4-reviews",
+    "course:m7.social.handles"
+   ],
+   "match": [
+    "profile links",
+    "sameas",
+    "social handles"
+   ],
+   "match_priority": 6,
+   "ttl_days": 365
+  },
+  {
+   "id": "site.privacy_promises",
+   "field": "site.privacy_promises",
+   "kind": "confirm",
+   "phase": "tenant",
+   "priority": 4,
+   "ask": "Are you OK promising that customer details are only used to call about their project, never sold, and deleted on request?",
+   "why": "The privacy page has to say what you really do.",
+   "satisfies": [
+    "build:privacy-page"
+   ],
+   "aliases": [],
+   "match": [
+    "privacy"
+   ],
+   "match_priority": 7,
+   "ttl_days": 730,
+   "label": "answer on the privacy promises",
+   "choices": "yes_no"
+  },
+  {
+   "id": "site.reviews_display",
+   "field": "site.reviews_display",
+   "kind": "confirm",
+   "phase": "tenant",
+   "priority": 8,
+   "ask": "Are you happy with the Google reviews shown on your site?",
+   "why": "Your reviews are shown as they appear on Google; you can ask for any to come off.",
+   "satisfies": [
+    "build:SITE.reviews"
+   ],
+   "aliases": [],
+   "match": [
+    "showing google reviews",
+    "reviews \\(quotes"
+   ],
+   "match_priority": 7,
+   "ttl_days": 365,
+   "label": "answer on showing Google reviews",
+   "choices": "yes_no"
+  },
+  {
+   "id": "site.ai_crawlers",
+   "field": "site.ai_crawlers",
+   "kind": "choice",
+   "phase": "tenant",
+   "priority": 9,
+   "ask_policy": "only_if_raised",
+   "ask": "Should AI search tools be allowed to read your site? (We recommend yes.)",
+   "why": "Being readable is how you show up in AI answers.",
+   "satisfies": [
+    "build:robots"
+   ],
+   "aliases": [],
+   "match": [
+    "ai crawlers",
+    "training opt-outs"
+   ],
+   "match_priority": 7,
+   "ttl_days": 3650,
+   "label": "answer on AI search tools",
+   "choices": "yes_no",
+   "choice_ask": "Should AI search tools be allowed to read your site?"
+  },
+  {
+   "id": "comms.window_and_frequency",
+   "field": "comms.window",
+   "kind": "confirm",
+   "phase": "both",
+   "priority": 6,
+   "ask": "What times are OK to text you, and how many updates a day is right?",
+   "why": "So your assistant never texts at a bad time or too often.",
+   "satisfies": [
+    "comms:comms-rules.quiet_hours",
+    "comms:comms-rules.frequency_cap_per_day",
+    "ws:account-state"
+   ],
+   "aliases": [
+    "setup:p0-1-frequency",
+    "setup:p0-2-latest-allowed",
+    "setup:p0-3-morning-time",
+    "setup:p0-4-preferred-windows",
+    "setup:comms-recap",
+    "qbank:116",
+    "qbank:117",
+    "qbank:118",
+    "qbank:119"
+   ],
+   "match": [
+    "times are ok to text",
+    "how often can i text",
+    "quiet hours"
+   ],
+   "match_priority": 6,
+   "ttl_days": 180,
+   "label": "texting times"
+  },
+  {
+   "id": "comms.ai_disclosure",
+   "field": "comms.ai_identification",
+   "kind": "choice",
+   "phase": "both",
+   "priority": 7,
+   "ask": "When your assistant writes to your customers, should it say it is an AI?",
+   "why": "Sets how your assistant introduces itself to customers.",
+   "satisfies": [
+    "comms:comms-rules.ai_identification"
+   ],
+   "aliases": [
+    "setup:p0-5-ai-identification",
+    "qbank:113"
+   ],
+   "match": [
+    "say it'?s an ai",
+    "should it say it is an ai"
+   ],
+   "match_priority": 7,
+   "ttl_days": 365,
+   "label": "answer on the assistant saying it is an AI",
+   "choices": "yes_no"
+  },
+  {
+   "id": "brand.voice_rules",
+   "field": "brand.voice_rules",
+   "kind": "story",
+   "phase": "both",
+   "priority": 7,
+   "ask": "How should your assistant sound when it writes for you, and is there anything it must never say or promise?",
+   "why": "Everything written in your name should sound like you and never over-promise.",
+   "satisfies": [
+    "ws:brand-voice",
+    "comms:off-limits"
+   ],
+   "aliases": [
+    "setup:p3-tone",
+    "setup:assistant-sound",
+    "setup:p3-never-say",
+    "setup:p3-always-say",
+    "setup:p0-6-privacy",
+    "qbank:54"
+   ],
+   "match": [
+    "never say",
+    "should (it|your assistant) sound"
+   ],
+   "match_priority": 6,
+   "ttl_days": 365
+  },
+  {
+   "id": "agent.name",
+   "field": "brand.agent_name",
+   "kind": "choice",
+   "phase": "both",
+   "priority": 9,
+   "ask_policy": "only_if_raised",
+   "ask": "Would you like to give your assistant a name?",
+   "why": "Some owners like to name their assistant; it is optional.",
+   "satisfies": [
+    "ws:IDENTITY"
+   ],
+   "aliases": [
+    "qbank:124",
+    "qbank:125",
+    "setup:p4-voice",
+    "setup:p4-voice-pick"
+   ],
+   "match": [
+    "name your assistant",
+    "what should (we|i) call (you|it)"
+   ],
+   "match_priority": 5,
+   "ttl_days": 3650,
+   "label": "assistant name"
+  },
+  {
+   "id": "contact.owner_identity",
+   "field": "contact.full_name",
+   "kind": "fact",
+   "phase": "both",
+   "priority": 3,
+   "ask": "What is your full name and best email for your file?",
+   "why": "Your login and records need your real name and email.",
+   "satisfies": [
+    "db:person.owner",
+    "ws:client-knowledge.owner_first_name",
+    "ws:client-knowledge.owner_last_name",
+    "ws:client-knowledge.email"
+   ],
+   "aliases": [
+    "setup:p1-first-name",
+    "setup:p1-last-name",
+    "setup:owner-details",
+    "setup:p5-login-email"
+   ],
+   "match": [
+    "full name",
+    "your last name"
+   ],
+   "match_priority": 6,
+   "ttl_days": 3650,
+   "label": "name and email for your file"
+  },
+  {
+   "id": "customers.typical_profile",
+   "field": "customers.typical_profile",
+   "kind": "choice",
+   "phase": "both",
+   "priority": 8,
+   "ask": "Who is your typical customer: homeowners, businesses, or both?",
+   "why": "Decides who the pages and posts speak to.",
+   "satisfies": [
+    "brain:audience"
+   ],
+   "aliases": [
+    "setup:p3-customer-profile"
+   ],
+   "match": [
+    "typical customer"
+   ],
+   "match_priority": 6,
+   "ttl_days": 365,
+   "label": "typical customer",
+   "choices": [
+    {
+     "id": "homeowners",
+     "label": "Homeowners",
+     "completes": false
+    },
+    {
+     "id": "businesses",
+     "label": "Businesses",
+     "completes": false
+    },
+    {
+     "id": "both",
+     "label": "Both",
+     "completes": false
+    }
+   ]
+  },
+  {
+   "id": "prospect.intro",
+   "field": "company.industry",
+   "kind": "fact",
+   "phase": "prospect",
+   "priority": 9,
+   "ask": "What kind of business is it, and how do you describe it to a friend?",
+   "why": "Prospect intake only.",
+   "satisfies": [
+    "ws:client-knowledge.business_type"
+   ],
+   "aliases": [
+    "setup:p1-industry",
+    "setup:p1-elevator-pitch",
+    "setup:about-you",
+    "setup:t3-company",
+    "setup:p1-location-city",
+    "setup:p1-location-region"
+   ],
+   "match": [],
+   "match_priority": 0,
+   "ttl_days": 3650
+  },
+  {
+   "id": "prospect.goals",
+   "field": "goals.first_week_priority",
+   "kind": "story",
+   "phase": "prospect",
+   "priority": 9,
+   "ask": "What should the system handle first, and any deadline we should know?",
+   "why": "Prospect intake only.",
+   "satisfies": [
+    "ws:client-knowledge.goals"
+   ],
+   "aliases": [
+    "setup:p4-first-week",
+    "setup:p4-deadline",
+    "setup:p4-website-goals",
+    "setup:p4-build-wishlist",
+    "setup:discuss-other",
+    "setup:explain",
+    "setup:phase1-build-review",
+    "setup:apps-systems-scope",
+    "setup:p5-anything-else",
+    "setup:p2-specialty",
+    "setup:p2-project-size",
+    "setup:t4-research-kickoff"
+   ],
+   "match": [],
+   "match_priority": 0,
+   "ttl_days": 3650
+  },
+  {
+   "id": "gbp.profile_completion",
+   "field": "gbp.profile_completion",
+   "kind": "task",
+   "phase": "tenant",
+   "priority": 6,
+   "ask": "When you have 15 minutes, can we walk through finishing your Google profile together (description, services, attributes, quote link, chat, photos, Q&A)? We prepare every word.",
+   "why": "A complete profile is the biggest map-ranking lever; you make the edits, we prepare them.",
+   "satisfies": [
+    "owner-task:gbp",
+    "course:m3.gbp.claim",
+    "course:m3.gbp.description",
+    "course:m3.gbp.services-list",
+    "course:m3.gbp.products-inventory",
+    "course:m3.gbp.attributes",
+    "course:m3.gbp.booking-link",
+    "course:m3.gbp.messaging",
+    "course:m3.gbp.photos-r1",
+    "course:m3.gbp.qa-seed",
+    "course:m3.gbp.edit-freeze"
+   ],
+   "aliases": [
+    "course:m3.gbp.claim",
+    "course:m3.gbp.description",
+    "course:m3.gbp.services-list",
+    "course:m3.gbp.products-inventory",
+    "course:m3.gbp.attributes",
+    "course:m3.gbp.booking-link",
+    "course:m3.gbp.messaging",
+    "course:m3.gbp.photos-r1",
+    "course:m3.gbp.qa-seed",
+    "course:m3.gbp.edit-freeze"
+   ],
+   "match": [
+    "google profile .*(complete|finish)"
+   ],
+   "match_priority": 5,
+   "ttl_days": 365,
+   "owner_only": true,
+   "bundle": true,
+   "choices": "done_not_yet"
+  },
+  {
+   "id": "social.profiles_setup",
+   "field": "social.profiles_setup",
+   "kind": "task",
+   "phase": "tenant",
+   "priority": 7,
+   "ask": "Which social pages do you already have (Facebook, Instagram, LinkedIn, YouTube), and do message alerts reach your phone?",
+   "why": "Finished social pages and fast replies are proof the business is alive.",
+   "satisfies": [
+    "course:m7.social.facebook-complete",
+    "course:m7.social.instagram",
+    "course:m7.social.linkedin",
+    "course:m7.social.youtube",
+    "course:m7.social.dm-response"
+   ],
+   "aliases": [
+    "course:m7.social.facebook-complete",
+    "course:m7.social.instagram",
+    "course:m7.social.linkedin",
+    "course:m7.social.youtube",
+    "course:m7.social.dm-response"
+   ],
+   "match": [
+    "instagram",
+    "linkedin",
+    "youtube",
+    "facebook page"
+   ],
+   "match_priority": 5,
+   "ttl_days": 365,
+   "owner_only": true,
+   "bundle": true,
+   "choices": "done_not_yet"
+  },
+  {
+   "id": "reviews.policy",
+   "field": "reviews.policy",
+   "kind": "confirm",
+   "phase": "tenant",
+   "priority": 7,
+   "ask": "Are you OK with the review rules: no paid, filtered or fake reviews, and a calm reply plan for a bad one?",
+   "why": "Fake or filtered reviews can get a listing suspended.",
+   "satisfies": [
+    "course:m6.reviews.no-fakes",
+    "course:m6.reviews.negative-playbook"
+   ],
+   "aliases": [
+    "course:m6.reviews.no-fakes",
+    "course:m6.reviews.negative-playbook"
+   ],
+   "match": [
+    "fake reviews",
+    "bad review"
+   ],
+   "match_priority": 6,
+   "ttl_days": 730,
+   "label": "answer on the review rules",
+   "choices": "yes_no"
+  },
+  {
+   "id": "trust.community",
+   "field": "company.community_involvement",
+   "kind": "story",
+   "phase": "tenant",
+   "priority": 7,
+   "ask": "Are you a member of any trade or local groups, or involved in the community (sponsorships, charity, local news)?",
+   "why": "Real memberships and community work are trust signals and local links.",
+   "satisfies": [
+    "ws:client-knowledge.community_involvement",
+    "course:m5.trust.associations",
+    "course:m5.trust.community",
+    "course:m8.content.local-links"
+   ],
+   "aliases": [
+    "course:m5.trust.associations",
+    "course:m5.trust.community",
+    "course:m8.content.local-links"
+   ],
+   "match": [
+    "member of",
+    "sponsor",
+    "community"
+   ],
+   "match_priority": 5,
+   "ttl_days": 365
+  },
+  {
+   "id": "brand.tagline",
+   "field": "brand.tagline",
+   "kind": "choice",
+   "phase": "both",
+   "priority": 7,
+   "ask": "Which of these one-line taglines sounds like you? (we send three options)",
+   "why": "One line used everywhere: site, profile, posts.",
+   "satisfies": [
+    "ws:client-knowledge.tagline",
+    "course:m0.canon.tagline"
+   ],
+   "aliases": [
+    "course:m0.canon.tagline"
+   ],
+   "match": [
+    "tagline"
+   ],
+   "match_priority": 6,
+   "ttl_days": 365,
+   "label": "tagline"
+  },
+  {
+   "id": "gbp.baseline_numbers",
+   "field": "gbp.baseline_numbers",
+   "kind": "task",
+   "phase": "tenant",
+   "priority": 8,
+   "ask": "Could you send a screenshot of your Google profile's Performance page so we record your starting numbers?",
+   "why": "Starting numbers let us show you real progress later.",
+   "satisfies": [
+    "course:m10.measure.gbp-baseline"
+   ],
+   "aliases": [
+    "course:m10.measure.gbp-baseline"
+   ],
+   "match": [
+    "starting numbers",
+    "performance page"
+   ],
+   "match_priority": 6,
+   "ttl_days": 3650,
+   "owner_only": true,
+   "choices": "done_not_yet"
+  },
+  {
+   "id": "course.launch_strategy",
+   "field": "course.launch_strategy",
+   "kind": "confirm",
+   "phase": "tenant",
+   "priority": 9,
+   "ask_policy": "only_if_raised",
+   "ask": "(lesson, not a question) The plan: website first, Google profile last.",
+   "why": "A briefing; it is told, not asked.",
+   "satisfies": [
+    "course:m0.canon.launch-strategy"
+   ],
+   "aliases": [
+    "course:m0.canon.launch-strategy"
+   ],
+   "match": [],
+   "match_priority": 0,
+   "ttl_days": 3650
+  }
+ ]
+}

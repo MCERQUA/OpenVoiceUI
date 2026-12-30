@@ -1947,3 +1947,7 @@ HUB_ASK_ROUTES = _register_hub_ask(biz_bp, API, PackContext)
 # ── per-tenant quoting API (read-only job board, job detail, estimate image): /api/biz/v1/quoting/... ──
 from routes.biz_quoting import register as _register_quoting  # noqa: E402
 QUOTING_ROUTES = _register_quoting(biz_bp, API, PackContext)
+
+# ── onboarding questions feed (pledge b8e86763, default-OFF test-dev text-only pilot): /api/biz/v1/questions/... ──
+from routes.biz_questions import register as _register_questions  # noqa: E402
+QUESTIONS_ROUTES = _register_questions(biz_bp, API, PackContext)

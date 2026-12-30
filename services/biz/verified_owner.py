@@ -26,7 +26,7 @@ import logging
 import os
 import re
 import stat
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 
 logger = logging.getLogger(__name__)
@@ -35,6 +35,7 @@ PATH = '/run/jambot-owner/owner.json'
 # How the operator proved the number or login is the owner's.
 METHODS = ('code_by_text', 'call_back', 'in_person')
 MAX_RAW = 4000
+PROOF_MAX_DAYS = 365  # host ruling 2026-12-24 mail 002: expired proof asks to re-verify, never silent no
 
 _TOP_KEYS = {'tenant', 'owners'}
 _OWNER_KEYS = {'phones', 'logins', 'method', 'verified_at', 'verified_by'}
@@ -208,3 +209,50 @@ def is_verified_owner(sender, *, kind: str = 'phone', session: str = '') -> Answ
         return Answer.YES if session == 'clerk' and prefix == 'clerk' and uid in known else Answer.NO
     number = normalise_phone(sender) if sender.strip().startswith('+') else ''
     return Answer.YES if number and number in known else Answer.NO
+
+
+def verify_phone_proof(sender, *, max_age_days: int = PROOF_MAX_DAYS, event_at: datetime | None = None,
+                       now: datetime | None = None) -> tuple[str, str, datetime | None]:
+    """Detailed phone verification for live owner confirmations (host 2026-12-24 mail 002 + pilot §2 item 4).
+
+    Returns (status, reason, verified_at_dt) where status is one of:
+      'yes'                    verified owner phone, proof fresh (< max_age_days), and event_at >= verified_at
+      'proof_expired'          matched owner phone, but proof is >= max_age_days old (ask for proof again; never silent no)
+      'predates_verification'  matched owner phone, but event_at is strictly earlier than verified_at
+      'not_configured'         no valid owner record / no phones configured
+      'no'                     sender is not a verified owner phone
+    """
+    owners, why = load()
+    if owners is None:
+        return 'not_configured', why, None
+    if not any(o['phones'] for o in owners):
+        return 'not_configured', 'the owner record names no phone numbers', None
+    if not isinstance(sender, str):
+        return 'no', 'sender is not a verified owner phone', None
+    number = normalise_phone(sender) if sender.strip().startswith('+') else ''
+    if not number:
+        return 'no', 'sender phone must start with + and country code', None
+    matching = [o for o in owners if number in o['phones']]
+    if not matching:
+        return 'no', 'sender is not a verified owner phone', None
+
+    now_dt = now or datetime.now(timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+
+    parsed: list[datetime] = []
+    for o in matching:
+        dt = datetime.fromisoformat(o['verified_at'].replace('Z', '+00:00'))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        parsed.append(dt)
+    latest_v = max(parsed)
+    if latest_v > now_dt:
+        return 'not_configured', 'owner verified_at is in the future', None
+    if (now_dt - latest_v).days >= max_age_days:
+        return 'proof_expired', f'owner proof is older than {max_age_days} days: ask for owner proof again', latest_v
+    if event_at is not None:
+        ev_dt = event_at if event_at.tzinfo else event_at.replace(tzinfo=timezone.utc)
+        if ev_dt < latest_v:
+            return 'predates_verification', 'message predates owner verification: read it back again', latest_v
+    return 'yes', 'ok', latest_v
