@@ -64,7 +64,7 @@ ACTIVITY_LIMIT = 500
 FLAGGED_LIMIT = 1000
 MAX_LIMIT = 200
 VIEWS = ('needs', 'recent', 'favorites', 'done', 'all')
-SYSTEM_COLLECTIONS = ('feed_state', 'feed_post', '__probe__')
+SYSTEM_COLLECTIONS = ('feed_state', 'feed_post', 'owner_fact', '__probe__')
 SOURCES = ('records', 'course', 'canvas', 'social', 'promises', 'deliverables')
 LOG_VERBS = ('favorite', 'unfavorite', 'read', 'archive', 'unarchive', 'folder')
 LATER_VERBS = {
@@ -307,10 +307,14 @@ def course_source(store, now, *, sandbox=None) -> dict:
     cards = []
     groups = [m.get('items') or [] for m in body.get('modules') or [] if isinstance(m, dict)]
     groups += [s.get('items') or [] for s in body.get('sprints') or [] if isinstance(s, dict)]
+    from services.biz import questions as _questions
+    suppressed_course = _questions.covered_course_items(store)
     recent = now - timedelta(hours=RECENT_HOURS)
     for items in groups:
         for it in items:
             if not isinstance(it, dict) or not isinstance(it.get('id'), str):
+                continue
+            if it['id'] in suppressed_course:
                 continue
             state = it.get('state') if isinstance(it.get('state'), dict) else {}
             status = state.get('status')
@@ -597,6 +601,40 @@ def social_source(store, now, *, sandbox=None) -> dict:
     return _inbound_source(store, 'social', now, _social_card, sandbox=sandbox)
 
 
+def questions_source(store, now, *, sandbox=None) -> dict:
+    """Read-only JamDash cards for open onboarding questions (design §6, text-only pilot).
+    Emits zero cards while the feed is default-OFF / .off / non-pilot tenant / sandbox."""
+    if sandbox:
+        return _source('sandbox', 'Not shown in a dev sandbox: onboarding questions belong to the real business')
+    from services.biz import questions as _questions
+    why_off = _questions.off_reason(store)
+    if why_off is not None:
+        return _source('empty', f'Onboarding questions feed is off ({why_off})')
+    data = _questions.next_questions(store, n=10, channel='sms', now=now)
+    cards = []
+    at_iso = _iso(now)
+    for q in data['questions']:
+        body_parts = [q['ask']]
+        if q.get('why'):
+            body_parts.append(q['why'])
+        body_parts.append('Reply by text to answer (tap-to-answer disabled during text-only pilot).')
+        cards.append(_card(
+            stype='question',
+            ref=f"{store.tenant}/{q['qid']}",
+            kind='question',
+            title=q['ask'],
+            body=' '.join(body_parts),
+            author='your assistant',
+            at=at_iso,
+            status='open',
+            needs_you=True,
+            approvable=False,
+        ))
+    if not cards:
+        return _source('empty', 'No open onboarding questions right now')
+    return _source('live', f'{len(cards)} onboarding question(s) open (text-only pilot)', cards)
+
+
 # ── owner state (feed_state) ──────────────────────────────────────────────────────────────────
 def _state_rows(store) -> dict:
     with store._read() as conn:
@@ -634,6 +672,9 @@ def project(store, *, sandbox=None, now=None, company_only=False) -> dict:
         srcs = {'records': records_source(store, now), 'course': course_source(store, now, sandbox=sandbox),
                 'canvas': canvas_source(now, sandbox=sandbox), 'social': social_source(store, now, sandbox=sandbox),
                 'promises': promises_source(store, now, sandbox=sandbox), 'deliverables': deliverables_source(store, now)}
+        from services.biz import questions as _questions
+        if not sandbox and _questions.is_enabled(store):
+            srcs['questions'] = questions_source(store, now, sandbox=sandbox)
     replies = srcs['deliverables'].pop('replies', {}) or {}
     states = _state_rows(store)
     cards = {}

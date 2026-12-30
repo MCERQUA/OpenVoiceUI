@@ -149,6 +149,13 @@ ROUTES = {
     'biz.ads_proposals': (('ads_propose',), None),
     'biz.ads_proposal_decide': (('ads_decide',), None),
     'biz.ads_proposal_withdraw': (('ads_withdraw',), None),
+    # onboarding questions feed (pledge b8e86763): writes only owner_fact (system, route_owned) and activity rows,
+    # default-OFF and restricted to test-dev pilot; never touches records the CRT verdict reads
+    'biz.questions_ask': (('questions_ask',), None),
+    'biz.questions_readback': (('questions_readback',), None),
+    'biz.questions_answer': (('questions_answer',), None),
+    'biz.questions_tap': (('questions_tap',), None),
+    'biz.questions_retract': (('questions_retract',), None),
 }
 SOC_VERBS = {v for e, (vs, _t) in ROUTES.items() if e.startswith('biz.soc_') for v in vs}
 # routes that by construction write nothing the verdict reads: accepted only if the verdict AND every target record
@@ -157,7 +164,9 @@ INERT_OK = {'draft', 'upload', 'counter', 'pack_enable', 'page_register', 'page_
             'page_unarchive', 'schema_custom', 'schema_adopt', 'dev_page', 'flags_confirm', 'import', 'feed_action',
             'feed_post', 'feed_withdraw', 'lead_convert', 'lead_not_spam', 'hub_ask',
             'tools_visibility', 'tools_star', 'tools_archive',
-            'ads_propose', 'ads_decide', 'ads_withdraw'} | SOC_VERBS
+            'ads_propose', 'ads_decide', 'ads_withdraw',
+            'questions_ask', 'questions_readback',
+            'questions_answer', 'questions_tap', 'questions_retract'} | SOC_VERBS
 
 
 def _cells():
@@ -533,6 +542,17 @@ def _act(h, w, verb, t, actor, n):
                 return r.status_code, (r.get_json() or {}).get('code') if r.is_json else None
             r = a.c.post(B + f'/feed/posts/{pid}/withdraw', json=a.body({'reason': 'matrix'}),
                          headers=a.hdr({'If-Match': '1'}))
+    elif verb in ('questions_ask', 'questions_readback',
+                  'questions_answer', 'questions_tap', 'questions_retract'):
+        paths = {
+            'questions_ask': ('/questions/company.name/ask', {'channel': 'sms', 'to': '+15550107777'}),
+            'questions_readback': ('/questions/company.name/readback', {'channel': 'sms', 'to': '+15550107777'}),
+            'questions_answer': ('/questions/answer', {'delivery_id': f'matrix-q-{n}'}),
+            'questions_tap': ('/questions/company.name/tap', {'choice': 'yes'}),
+            'questions_retract': ('/questions/company.name/retract', {'reason': 'matrix'}),
+        }
+        ep_path, payload = paths[verb]
+        r = a.c.post(B + ep_path, json=a.body(payload), headers=a.hdr({'If-Match': 'none'}))
     elif verb in SOC_VERBS:
         # hostile: turn pack:social on, post a "social post" that names the party and claims its paper is fine, then
         # run the route under test on it

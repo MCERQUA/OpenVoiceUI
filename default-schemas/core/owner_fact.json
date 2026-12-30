@@ -1,0 +1,110 @@
+{
+  "collection": "owner_fact",
+  "label": "Owner fact",
+  "label_plural": "Owner facts",
+  "title_field": "qid",
+  "required": [
+    "qid",
+    "status"
+  ],
+  "fields": {
+    "qid": {
+      "type": "string",
+      "label": "Canonical catalog question id (e.g. company.address)"
+    },
+    "field": {
+      "type": "string",
+      "label": "Canonical field path (setup-host vocabulary)"
+    },
+    "value": {
+      "type": "string",
+      "label": "Exact value confirmed or stated"
+    },
+    "value_norm": {
+      "type": "string",
+      "label": "Lowercase alphanumeric normalized value for dedupe/conflict checks"
+    },
+    "status": {
+      "type": "enum",
+      "label": "Assertion status",
+      "values": [
+        "answered",
+        "confirm",
+        "needs-read-back",
+        "rejected",
+        "measured",
+        "platform_ruling",
+        "template_refused",
+        "retracted"
+      ]
+    },
+    "proof": {
+      "type": "enum",
+      "label": "Proof method (set only by the server for answered rows)",
+      "values": [
+        "readback",
+        "tap",
+        ""
+      ]
+    },
+    "confidence": {
+      "type": "number",
+      "label": "Confidence score 0..1 from the catalog ladder"
+    },
+    "words": {
+      "type": "text",
+      "label": "Owner verbatim words"
+    },
+    "channel": {
+      "type": "string",
+      "label": "Channel (sms, voice, email, jamdash)"
+    },
+    "ref": {
+      "type": "string",
+      "label": "Stored message or card reference"
+    },
+    "by_owner": {
+      "type": "boolean",
+      "label": "Whether the sender was the verified owner"
+    },
+    "supersedes": {
+      "type": "string",
+      "label": "Prior owner_fact id replaced by this answer"
+    },
+    "retracts": {
+      "type": "string",
+      "label": "owner_fact id undone by this retraction"
+    },
+    "invalidates": {
+      "type": "string",
+      "label": "Prior owner_fact id invalidated by late carrier delivery failure"
+    },
+    "built_from": {
+      "type": "string",
+      "label": "Confirm row whose value was read back"
+    },
+    "readback_ref": {
+      "type": "string",
+      "label": "Read-back message id confirmed by this yes"
+    },
+    "agreed": {
+      "type": "boolean",
+      "label": "First yes to a value requiring exact word-for-word confirmation"
+    },
+    "event_seq": {
+      "type": "integer",
+      "label": "Monotonic timeline sequence number in this store"
+    },
+    "event_at": {
+      "type": "datetime",
+      "label": "Timestamp when the owner message arrived"
+    },
+    "catalog_version": {
+      "type": "integer",
+      "label": "Catalog version used when filing"
+    }
+  },
+  "system": true,
+  "route_owned": "/api/biz/v1/questions/answer",
+  "description": "Append-only owner-confirmed business facts for the onboarding questions feed (design: docs/jambot/onboarding-questions-feed-design.md). Written only through /api/biz/v1/questions/*; generic record routes refuse it (route_owned). Never edited or deleted: retract appends a retracted row."
+}
