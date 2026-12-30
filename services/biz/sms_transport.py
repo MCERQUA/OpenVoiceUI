@@ -1,14 +1,18 @@
-"""services/biz/sms_transport.py — read-only carrier SMS transport record reader (pledge b8e86763).
+"""services/biz/sms_transport.py — read-only carrier SMS transport record reader.
 
 Mirrors services/biz/verified_owner.py's read-only mount pattern:
   - Fixed path `/run/jambot-sms-transport/sms.jsonl` (per-tenant folder mounted `:ro` into this container only,
     never the parent directory, never writable by the container or its agent).
   - Fails closed if the path or parent is a symlink, not a regular file, not on a read-only mount,
-    too large, contains malformed JSON, or contains any row naming another tenant.
-  - Excludes admin-line traffic (`via` containing `admin`, e.g. `inkbox:admin`), empty or `local-` delivery IDs.
-  - Deduplicates repeated rows for the same `(dir, delivery_id)` (e.g. route-520 + observe mirror).
+    too large, not UTF-8, or contains any row naming another tenant.
+  - Excludes admin-line traffic (`via` containing `admin`, case-insensitive) and empty or `local-` delivery IDs.
+  - Deduplicates true mirrors for the same `(dir, delivery_id)` (same from, to, text, time; masked/unmasked copies
+    of the same message stay one and count as masked). Any conflicting row for a delivery_id spoils ONLY that
+    delivery_id (`conflicted_ids`), never the whole file and never "first row wins".
+  - Records broken/unparseable line numbers (`broken_lines`, without line text) instead of killing the whole file,
+    so callers can refuse proof if any broken line appears after a read-back row while ignoring earlier broken lines.
   - Tracks `dir == "delivery_failed"` records written by the delivery reconciler so a yes after a carrier-failed
-    read-back is refused.
+    read-back is refused and late failures revoke already-filed answers back to `needs-read-back`.
 """
 from __future__ import annotations
 
@@ -47,15 +51,15 @@ def _parse_iso(val) -> datetime | None:
 def _is_admin_via(via) -> bool:
     if not isinstance(via, str):
         return False
-    v = via.strip().lower()
-    return v == 'admin' or v.startswith('admin:') or v.startswith('inkbox:admin') or ':admin' in v
+    return 'admin' in via.strip().lower()
 
 
 def _valid_delivery_id(did) -> str:
     if not isinstance(did, str):
         return ''
     s = did.strip()
-    if not s or s.startswith('local-') or s == '(local)' or len(s) > 128:
+    sl = s.lower()
+    if not s or sl.startswith('local-') or sl == '(local)' or len(s) > 128:
         return ''
     return s
 
@@ -104,7 +108,9 @@ def load(expected_tenant: str | None = None) -> tuple[dict | None, str]:
 
     Returns (data, 'ok') or (None, why_not), where data is:
       {'messages': [...sorted deduplicated in/out rows...],
-       'failed_delivery_ids': frozenset[str]}
+       'failed_delivery_ids': frozenset[str],
+       'conflicted_ids': frozenset[str],
+       'broken_lines': tuple[int, ...]}
     """
     tenant = (expected_tenant or os.getenv('JAMBOT_TENANT') or '').strip()
     if not tenant:
@@ -115,7 +121,10 @@ def load(expected_tenant: str | None = None) -> tuple[dict | None, str]:
             return None, 'there is no transport record mounted'
         dedup: dict[tuple[str, str], dict] = {}
         order: list[tuple[str, str]] = []
+        seen_dir_by_id: dict[str, str] = {}
         failed_ids: set[str] = set()
+        conflicted_ids: set[str] = set()
+        broken_lines: list[int] = []
 
         for line_no, line in enumerate(raw.splitlines(), 1):
             s = line.strip()
@@ -124,9 +133,11 @@ def load(expected_tenant: str | None = None) -> tuple[dict | None, str]:
             try:
                 row = json.loads(s)
             except ValueError:
-                raise _Bad(f'transport record line {line_no} is not valid JSON') from None
+                broken_lines.append(line_no)
+                continue
             if not isinstance(row, dict):
-                raise _Bad(f'transport record line {line_no} is not a JSON object')
+                broken_lines.append(line_no)
+                continue
             if row.get('tenant') != tenant:
                 raise _Bad('transport record contains a row for another business')
 
@@ -142,11 +153,12 @@ def load(expected_tenant: str | None = None) -> tuple[dict | None, str]:
                 continue
             via = row.get('via') or ''
             if _is_admin_via(via):
-                continue  # admin-line traffic never proves a tenant value (sms-host 2026-12-30-100)
+                continue  # admin-line traffic never proves a tenant value
 
             dt = _parse_iso(row.get('at'))
             if dt is None:
-                raise _Bad(f'transport record line {line_no} has an unreadable timestamp')
+                broken_lines.append(line_no)
+                continue
             frm = _vo.normalise_phone(row.get('from')) if str(row.get('from') or '').strip().startswith('+') else ''
             to = _vo.normalise_phone(row.get('to')) if str(row.get('to') or '').strip().startswith('+') else ''
             if not frm or not to:
@@ -154,11 +166,26 @@ def load(expected_tenant: str | None = None) -> tuple[dict | None, str]:
             text = str(row.get('text') or '')
             masked = bool(row.get('masked', False))
 
+            prev_dir = seen_dir_by_id.get(did)
+            if prev_dir is not None and prev_dir != direction:
+                conflicted_ids.add(did)
+                continue
+            seen_dir_by_id[did] = direction
+
             key = (direction, did)
             if key in dedup:
-                # Duplicate ledger call (route-520 + observe mirror): keep first, promote masked=True if either flagged
-                if masked:
-                    dedup[key]['masked'] = True
+                prev = dedup[key]
+                same_envelope = (prev['from'] == frm and prev['to'] == to and prev['_dt'] == dt)
+                if same_envelope and prev['text'] == text:
+                    # True mirror (same from, to, text, time): keep one, promote masked if either flagged
+                    if masked:
+                        prev['masked'] = True
+                elif same_envelope and (prev['masked'] != masked):
+                    # Masked/unmasked copies of the same message: keep one and count as masked
+                    prev['masked'] = True
+                else:
+                    # Conflicting rows for the same delivery_id: spoil ONLY this delivery_id
+                    conflicted_ids.add(did)
                 continue
             rec = {
                 'tenant': tenant,
@@ -178,7 +205,12 @@ def load(expected_tenant: str | None = None) -> tuple[dict | None, str]:
 
         messages = [dedup[k] for k in order]
         messages.sort(key=lambda m: (m['_dt'], m['_line']))
-        return {'messages': messages, 'failed_delivery_ids': frozenset(failed_ids)}, 'ok'
+        return {
+            'messages': messages,
+            'failed_delivery_ids': frozenset(failed_ids),
+            'conflicted_ids': frozenset(conflicted_ids),
+            'broken_lines': tuple(broken_lines),
+        }, 'ok'
     except _Bad as exc:
         logger.error('The SMS transport record is refused: %s', exc)
         return None, str(exc)

@@ -30,6 +30,7 @@
       "values": [
         "answered",
         "confirm",
+        "needs-read-back",
         "rejected",
         "measured",
         "platform_ruling",
@@ -73,6 +74,10 @@
     "retracts": {
       "type": "string",
       "label": "owner_fact id undone by this retraction"
+    },
+    "invalidates": {
+      "type": "string",
+      "label": "Prior owner_fact id invalidated by late carrier delivery failure"
     },
     "built_from": {
       "type": "string",

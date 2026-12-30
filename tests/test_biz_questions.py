@@ -234,9 +234,10 @@ def test_transport_mount_security_admin_line_and_dedupe(make_client, tmp_path, m
     assert c['call']('POST', '/questions/answer', {'delivery_id': admin_in}, headers={'If-Match': 'none'}).status_code == 404
     assert c['call']('POST', '/questions/answer', {'delivery_id': local_in}, headers={'If-Match': 'none'}).status_code == 404
 
-    # Duplicate (dir, delivery_id) rows (route-520 + observe mirror) are deduplicated cleanly
-    dup_in = c['tlog'].inbound('Acme Co', sender=OWNER_PHONE, delivery_id='sid-dup-01')
-    c['tlog'].inbound('Acme Co', sender=OWNER_PHONE, delivery_id='sid-dup-01')
+    # Duplicate (dir, delivery_id) true mirror (same from, to, text, time) is deduplicated cleanly
+    same_at = _iso(datetime.now(timezone.utc) - timedelta(minutes=2))
+    dup_in = c['tlog'].inbound('Acme Co', sender=OWNER_PHONE, delivery_id='sid-dup-01', at=same_at)
+    c['tlog'].inbound('Acme Co', sender=OWNER_PHONE, delivery_id='sid-dup-01', at=same_at)
     r_dup = c['call']('POST', '/questions/answer', {'delivery_id': dup_in}, headers={'If-Match': 'none'})
     assert r_dup.status_code == 201 and r_dup.get_json()['fact']['value'] == 'Acme Co'
 
@@ -474,3 +475,164 @@ def test_feed_silent_when_off_and_emits_cards_when_on(make_client):
     assert proj_on['sources']['questions']['status'] == 'live'
     assert proj_on['sources']['questions']['cards'] == 10
     assert {'m0.canon.name', 'm0.canon.phone', 'm3.gbp.hours'} <= _q.covered_course_items(st_on)
+
+
+# ── 7. Repairs A1-A5 (full line pair, duplicate conflict, in-tx re-read, late failure, broken lines)
+def test_wrong_business_line_refused_and_full_pair_thread_isolation(make_client):
+    c = make_client('test-dev', enable=True)
+    _, r1 = _ask_and_reply(c, 'company.name', 'Acme Co')
+    assert r1.status_code == 201
+    r_rb = c['call']('POST', '/questions/company.name/readback', {'channel': 'sms', 'to': OWNER_PHONE})
+    c['tlog'].out(r_rb.get_json()['text'], to=OWNER_PHONE)
+
+    # Reply sent to a DIFFERENT business line (OTHER_PHONE instead of TENANT_PHONE) -> refused (404)
+    wrong_to = c['tlog'].append({
+        'tenant': 'test-dev', 'dir': 'in', 'delivery_id': 'sid-wrong-line',
+        'from': OWNER_PHONE, 'to': OTHER_PHONE, 'text': 'Yes', 'masked': False,
+        'at': c['tlog']._next_at(), 'via': 'inkbox:tenant',
+    })['delivery_id']
+    r_bad = c['call']('POST', '/questions/answer', {'delivery_id': wrong_to}, headers={'If-Match': 'none'})
+    assert r_bad.status_code == 404 and r_bad.get_json()['code'] == 'no_prior_question'
+
+    # An unrelated message on OTHER_PHONE does NOT block or overtake the TENANT_PHONE thread
+    good_yes = c['tlog'].inbound('Yes', sender=OWNER_PHONE)
+    c['tlog'].append({
+        'tenant': 'test-dev', 'dir': 'in', 'delivery_id': 'sid-other-line-later',
+        'from': OWNER_PHONE, 'to': OTHER_PHONE, 'text': 'Unrelated line chatter', 'masked': False,
+        'at': c['tlog']._next_at(), 'via': 'inkbox:tenant',
+    })
+    r_ok = c['call']('POST', '/questions/answer', {'delivery_id': good_yes}, headers={'If-Match': 'none'})
+    assert r_ok.status_code == 201 and r_ok.get_json()['fact']['status'] == 'answered'
+
+
+def test_conflicting_duplicate_delivery_id_409_and_masked_mirror(make_client):
+    c = make_client('test-dev', enable=True)
+    _, r1 = _ask_and_reply(c, 'company.name', 'Acme Co')
+    assert r1.status_code == 201
+    r_rb = c['call']('POST', '/questions/company.name/readback', {'channel': 'sms', 'to': OWNER_PHONE})
+    c['tlog'].out(r_rb.get_json()['text'], to=OWNER_PHONE)
+
+    # Masked + unmasked copy of same message (same from, to, time) -> stays one and counts as masked (422)
+    t_mask = c['tlog']._next_at()
+    c['tlog'].inbound('Yes', sender=OWNER_PHONE, delivery_id='sid-mm-1', masked=False, at=t_mask)
+    c['tlog'].inbound('Yes', sender=OWNER_PHONE, delivery_id='sid-mm-1', masked=True, at=t_mask)
+    r_mm = c['call']('POST', '/questions/answer', {'delivery_id': 'sid-mm-1'}, headers={'If-Match': 'none'})
+    assert r_mm.status_code == 422 and r_mm.get_json()['code'] == 'masked_owner_words'
+
+    # Conflicting rows for same delivery_id (different text) -> 409, spoils ONLY that delivery_id
+    t_conf = c['tlog']._next_at()
+    c['tlog'].inbound('Yes', sender=OWNER_PHONE, delivery_id='sid-conflict-1', at=t_conf)
+    c['tlog'].inbound('No', sender=OWNER_PHONE, delivery_id='sid-conflict-1', at=t_conf)
+    r_conf = c['call']('POST', '/questions/answer', {'delivery_id': 'sid-conflict-1'}, headers={'If-Match': 'none'})
+    assert r_conf.status_code == 409 and r_conf.get_json()['code'] == 'conflicting_transport_record'
+
+    # Another clean delivery_id in the SAME file still succeeds (conflict did not spoil the whole file)
+    c['tlog'].out(r_rb.get_json()['text'], to=OWNER_PHONE)
+    clean_yes = c['tlog'].inbound('Yes', sender=OWNER_PHONE)
+    r_clean = c['call']('POST', '/questions/answer', {'delivery_id': clean_yes}, headers={'If-Match': 'none'})
+    assert r_clean.status_code == 201 and r_clean.get_json()['fact']['status'] == 'answered'
+
+
+@pytest.mark.parametrize('kind,expected_code', [
+    ('correction', 'overtaken_by_later_message'),
+    ('failure', 'readback_delivery_failed'),
+])
+def test_late_correction_or_failure_between_snapshot_and_tx_refused(make_client, monkeypatch, kind, expected_code):
+    c = make_client('test-dev', enable=True)
+    _, r1 = _ask_and_reply(c, 'company.name', 'Acme Co')
+    assert r1.status_code == 201
+    r_rb = c['call']('POST', '/questions/company.name/readback', {'channel': 'sms', 'to': OWNER_PHONE})
+    out_id = c['tlog'].out(r_rb.get_json()['text'], to=OWNER_PHONE)
+    yes_id = c['tlog'].inbound('Yes', sender=OWNER_PHONE)
+
+    orig_load = _q._transport.load
+    fired = {'n': 0}
+
+    def racy_load(*a, **kw):
+        snap = orig_load(*a, **kw)
+        if fired['n'] == 0:
+            fired['n'] += 1
+            if kind == 'correction':
+                c['tlog'].inbound('Correction', sender=OWNER_PHONE)
+            else:
+                c['tlog'].delivery_failed(out_id)
+        return snap
+
+    monkeypatch.setattr(_q._transport, 'load', racy_load)
+    r = c['call']('POST', '/questions/answer', {'delivery_id': yes_id}, headers={'If-Match': 'none'})
+    assert r.status_code == 409 and r.get_json()['code'] == expected_code
+
+
+def test_late_carrier_failure_after_filing_revokes_idempotently_and_respects_off(make_client):
+    c = make_client('test-dev', enable=True)
+    _, r1 = _ask_and_reply(c, 'company.name', 'Acme Co')
+    assert r1.status_code == 201
+    _, out_id, _, a2 = _readback_and_yes(c, 'company.name')
+    assert a2.status_code == 201 and a2.get_json()['fact']['status'] == 'answered'
+    assert 'Acme Co' in (c['db_dir'] / 'owner-facts-block.md').read_text(encoding='utf-8')
+
+    # Carrier delivery_failed arrives AFTER filing
+    c['tlog'].delivery_failed(out_id)
+    st = BizStore(c['db_dir'], c['tenant'])
+    facts1 = _q._all_facts(st)
+    cur = _q.settle_qid(facts1, 'company.name')
+    assert cur is not None and cur['status'] == 'needs-read-back'
+    # Original answered row kept in history; value removed from owner-facts-block.md
+    assert any(f['status'] == 'answered' and f['value'] == 'Acme Co' for f in facts1)
+    assert 'Acme Co' not in (c['db_dir'] / 'owner-facts-block.md').read_text(encoding='utf-8')
+    # Question may be asked again; list_facts reports needs-read-back (not settled)
+    lf = c['call']('GET', '/questions/facts').get_json()
+    assert 'company.name' not in lf['settled'] and lf['statuses']['company.name'] == 'needs-read-back'
+    nxt = c['call']('GET', '/questions/next?n=20').get_json()['questions']
+    assert any(item['qid'] == 'company.name' and item['status'] == 'needs-read-back' for item in nxt)
+
+    # Repeatable with zero second effect (no extra rows appended)
+    count_before = len(facts1)
+    assert len(_q._all_facts(st)) == count_before
+    assert c['call']('GET', '/questions/facts').get_json()['total_rows'] == count_before
+
+    # Re-answering after needs-read-back works cleanly
+    _, r_re = _ask_and_reply(c, 'company.name', 'Beta Co')
+    assert r_re.status_code == 201
+    _, _, _, a_re = _readback_and_yes(c, 'company.name')
+    assert a_re.status_code == 201 and a_re.get_json()['fact']['status'] == 'answered'
+    assert a_re.get_json()['fact']['value'] == 'Beta Co'
+
+
+def test_late_carrier_failure_does_nothing_when_feed_off(make_client):
+    c_off = make_client('test-dev', enable=True)
+    _, r1 = _ask_and_reply(c_off, 'company.name', 'Gamma Co')
+    assert r1.status_code == 201
+    _, out_off, _, a_off = _readback_and_yes(c_off, 'company.name')
+    assert a_off.status_code == 201
+    st_off = BizStore(c_off['db_dir'], c_off['tenant'])
+    n_before_off = len(_q._all_facts(st_off))
+    (c_off['db_dir'] / 'onboarding-feed.off').write_text('off\n', encoding='utf-8')
+    c_off['tlog'].delivery_failed(out_off)
+    assert len(_q._all_facts(st_off)) == n_before_off
+    assert 'Gamma Co' in (c_off['db_dir'] / 'owner-facts-block.md').read_text(encoding='utf-8')
+
+
+def test_broken_jsonl_line_before_readback_ok(make_client):
+    # Broken line BEFORE the read-back row does not poison the file -> 201 answered
+    c1 = make_client('test-dev', enable=True)
+    with c1['tlog'].path.open('a', encoding='utf-8') as f:
+        f.write('{"tenant":\n')
+    _, r1 = _ask_and_reply(c1, 'company.name', 'Acme Co')
+    assert r1.status_code == 201
+    _, _, _, a1 = _readback_and_yes(c1, 'company.name')
+    assert a1.status_code == 201 and a1.get_json()['fact']['status'] == 'answered'
+
+
+def test_broken_jsonl_line_after_readback_503(make_client):
+    # Broken line AFTER the read-back row -> 503 try again later
+    c2 = make_client('test-dev', enable=True)
+    _, r2 = _ask_and_reply(c2, 'company.name', 'Acme Co')
+    assert r2.status_code == 201
+    r_rb = c2['call']('POST', '/questions/company.name/readback', {'channel': 'sms', 'to': OWNER_PHONE})
+    c2['tlog'].out(r_rb.get_json()['text'], to=OWNER_PHONE)
+    yes_id = c2['tlog'].inbound('Yes', sender=OWNER_PHONE)
+    with c2['tlog'].path.open('a', encoding='utf-8') as f:
+        f.write('{"tenant":')
+    r_broken = c2['call']('POST', '/questions/answer', {'delivery_id': yes_id}, headers={'If-Match': 'none'})
+    assert r_broken.status_code == 503 and r_broken.get_json()['code'] == 'transport_broken_line'
