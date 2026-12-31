@@ -3,6 +3,7 @@
 Read from the files themselves, so the answer is the same after a restart and in every worker.
 """
 
+import datetime
 import os
 import re
 import sqlite3
@@ -12,6 +13,14 @@ import urllib.parse
 _MATCH = re.compile(r"^business-(\d{8})\.db$")
 _cache = {}
 _lock = threading.Lock()
+
+
+def _is_day(text):
+    try:
+        datetime.datetime.strptime(text, "%Y%m%d")
+        return True
+    except ValueError:
+        return False
 
 
 def check_file(path):
@@ -38,10 +47,10 @@ def newest_backup(folder):
     best = None
     best_day = None
     for entry in os.scandir(folder):
-        if not entry.is_file():
+        if not entry.is_file(follow_symlinks=False):   # a link may lead to the live database
             continue
         m = _MATCH.fullmatch(entry.name)
-        if m is None:
+        if m is None or not _is_day(m.group(1)):
             continue
         day = m.group(1)
         if best_day is None or day > best_day:
