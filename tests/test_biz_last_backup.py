@@ -1,6 +1,8 @@
 """The health answer names the newest backup from the files, also after a restart and in another worker."""
 import os
 import sqlite3
+import threading
+import time
 
 import services.biz.last_backup as lb
 
@@ -64,6 +66,41 @@ def test_same_file_is_checked_once_and_a_changed_file_again(tmp_path, monkeypatc
     os.utime(p, (2000, 2000))
     assert lb.newest_backup(tmp_path)["verified"] is False
     assert len(calls) == 2
+
+
+def test_a_changed_file_with_its_old_time_is_checked_again(tmp_path):
+    p = tmp_path / "business-20261230.db"
+    make_db(p, rows=400)
+    assert lb.newest_backup(tmp_path)["verified"] is True
+    st = p.stat()
+    raw = bytearray(p.read_bytes())
+    raw[8192:16384] = b"\xff" * 8192
+    time.sleep(0.05)
+    p.write_bytes(raw)
+    os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert lb.newest_backup(tmp_path)["verified"] is False
+
+
+def test_many_threads_check_one_file_once(tmp_path, monkeypatch):
+    make_db(tmp_path / "business-20261230.db")
+    calls, got, gate = [], [], threading.Barrier(6)
+    real = lb.check_file
+
+    def slow(path):
+        calls.append(path)
+        time.sleep(0.1)
+        return real(path)
+
+    monkeypatch.setattr(lb, "check_file", slow)
+
+    def run():
+        gate.wait()
+        got.append(lb.newest_backup(tmp_path)["verified"])
+
+    threads = [threading.Thread(target=run) for _ in range(6)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert got == [True] * 6 and len(calls) == 1, "%d checks" % len(calls)
 
 
 def test_backup_is_opened_read_only_and_nothing_is_written(tmp_path):

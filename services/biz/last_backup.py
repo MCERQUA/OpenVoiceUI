@@ -6,10 +6,12 @@ Read from the files themselves, so the answer is the same after a restart and in
 import os
 import re
 import sqlite3
+import threading
 import urllib.parse
 
 _MATCH = re.compile(r"^business-(\d{8})\.db$")
 _cache = {}
+_lock = threading.Lock()
 
 
 def check_file(path):
@@ -51,13 +53,12 @@ def newest_backup(folder):
         st = os.stat(best)
     except OSError:
         return None
-    key = (str(best), st.st_mtime_ns, st.st_size)
-    if key in _cache:
+    key = (str(best), st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    with _lock:                       # one thread checks, the others wait for its answer
+        if key not in _cache:
+            _cache.clear()
+            _cache[key] = check_file(best)
         verified = _cache[key]
-    else:
-        _cache.clear()
-        verified = check_file(best)
-        _cache[key] = verified
     return {
         "day": best_day,
         "path": os.path.basename(best),
