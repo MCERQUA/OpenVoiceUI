@@ -886,8 +886,20 @@ def _jobber_headers(token: str) -> dict[str, str]:
     })
 
 
+def _jobber_bounded_first(raw: Any, default: int) -> int:
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        raise ValueError('first must be an integer between 1 and 100')
+    try:
+        val = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('first must be an integer between 1 and 100') from exc
+    return max(1, min(100, val))
+
+
 def _exec_jobber_find_clients(token: str, args: dict[str, Any], http_fn: HttpCallable) -> dict[str, Any]:
-    first = max(1, min(100, int(args.get('first', 50))))
+    first = _jobber_bounded_first(args.get('first'), 50)
     after = str(args.get('after') or '').strip() or None
     search_term = str(args.get('search_term') or '').strip()
     if search_term:
@@ -962,7 +974,7 @@ def _exec_jobber_create_client(token: str, args: dict[str, Any], http_fn: HttpCa
 
 
 def _exec_jobber_find_requests(token: str, args: dict[str, Any], http_fn: HttpCallable) -> dict[str, Any]:
-    first = max(1, min(100, int(args.get('first', 25))))
+    first = _jobber_bounded_first(args.get('first'), 25)
     after = str(args.get('after') or '').strip() or None
     client_id = str(args.get('client_id') or '').strip()
     if client_id:
@@ -993,7 +1005,7 @@ def _exec_jobber_find_requests(token: str, args: dict[str, Any], http_fn: HttpCa
 def _exec_jobber_create_request(token: str, args: dict[str, Any], http_fn: HttpCallable) -> dict[str, Any]:
     client_id = str(args.get('client_id') or '').strip()
     title = str(args.get('title') or '').strip()[:240]
-    property_id = str(args.get('property_id') or '').strip()
+    property_id = str(args.get('property_id') or '').strip()[:200]
     instructions = str(args.get('assessment_instructions') or '').strip()[:4000]
     start_at = str(args.get('assessment_start_at') or '').strip()[:64]
     end_at = str(args.get('assessment_end_at') or '').strip()[:64]

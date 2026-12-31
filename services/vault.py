@@ -2666,11 +2666,12 @@ def _get_oauth_account_detail(provider: str, access_token: str) -> dict:
             orgs = ', '.join(o['name'] for o in info.get('orgs', []) if o.get('name'))
             return {'account': info.get('email') or orgs, 'detail': info}
         elif provider == 'jobber':
+            from services.mcp_connectors_proxy import _JOBBER_GRAPHQL_URL, _JOBBER_GRAPHQL_VERSION
             resp = requests.post(
-                'https://api.getjobber.com/api/graphql',
+                _JOBBER_GRAPHQL_URL,
                 headers={
                     'Authorization': f'Bearer {access_token}',
-                    'X-JOBBER-GRAPHQL-VERSION': '2025-04-16',
+                    'X-JOBBER-GRAPHQL-VERSION': _JOBBER_GRAPHQL_VERSION,
                     'Content-Type': 'application/json',
                     'Accept': 'application/json',
                 },
@@ -2678,9 +2679,12 @@ def _get_oauth_account_detail(provider: str, access_token: str) -> dict:
                 timeout=5,
             )
             if resp.ok:
-                acct = ((resp.json().get('data') or {}).get('account')) or {}
-                if isinstance(acct, dict):
-                    return {'account': acct.get('name', '') or acct.get('id', ''), 'detail': acct}
+                body = resp.json()
+                if isinstance(body, dict) and not body.get('errors'):
+                    data = body.get('data')
+                    acct = data.get('account') if isinstance(data, dict) else None
+                    if isinstance(acct, dict):
+                        return {'account': acct.get('name', '') or acct.get('id', ''), 'detail': acct}
     except Exception:
         pass
     return {'account': ''}

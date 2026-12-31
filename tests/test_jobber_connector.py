@@ -122,7 +122,13 @@ class TestJobberCatalogAndOAuth:
             'requests:write',
         }
 
-        # Negative control: without JOBBER_OAUTH_CLIENT_ID/_SECRET, authorize URL is None
+        # Negative control: without BOTH JOBBER_OAUTH_CLIENT_ID and JOBBER_OAUTH_CLIENT_SECRET, authorize URL is None
+        assert vault.build_oauth_url('jobber', 'test-dev', 'test-dev.jam-bot.com') is None
+        mp.setenv('JOBBER_OAUTH_CLIENT_ID', 'jb-client-id-synthetic')
+        assert vault.build_oauth_url('jobber', 'test-dev', 'test-dev.jam-bot.com') is None
+        mp.delenv('JOBBER_OAUTH_CLIENT_ID', raising=False)
+        client_secret = _tok('client-secret')
+        mp.setenv('JOBBER_OAUTH_CLIENT_SECRET', client_secret)
         assert vault.build_oauth_url('jobber', 'test-dev', 'test-dev.jam-bot.com') is None
 
         # Configure relay + Jobber platform OAuth credentials
@@ -130,7 +136,7 @@ class TestJobberCatalogAndOAuth:
         mp.setenv('OAUTH_RELAY_BASE_URL', 'https://connect.jam-bot.com')
         mp.setattr(connectors_svc, 'load_relay_signing_key', lambda: signing_key)
         mp.setenv('JOBBER_OAUTH_CLIENT_ID', 'jb-client-id-synthetic')
-        mp.setenv('JOBBER_OAUTH_CLIENT_SECRET', _tok('client-secret'))
+        mp.setenv('JOBBER_OAUTH_CLIENT_SECRET', client_secret)
 
         auth_url = vault.build_oauth_url('jobber', 'test-dev', 'test-dev.jam-bot.com')
         assert auth_url is not None
@@ -163,6 +169,9 @@ class TestJobberCatalogAndOAuth:
         def fake_post(url, data=None, json=None, headers=None, timeout=15, **kwargs):
             post_calls.append({'url': url, 'data': data, 'json': json, 'headers': headers})
             if url == 'https://api.getjobber.com/api/oauth/token':
+                assert json is None
+                assert not (headers or {}).get('Authorization')
+                assert data['client_secret'] == client_secret
                 if data.get('grant_type') == 'authorization_code':
                     assert data['redirect_uri'] == 'https://connect.jam-bot.com/api/vault/oauth/relay/jobber'
                     assert data['client_id'] == 'jb-client-id-synthetic'
@@ -203,6 +212,14 @@ class TestJobberCatalogAndOAuth:
         assert refreshed_tok == access_2
         stored = vault._read_oauth_token('test-dev', 'jobber', auto_migrate=False)
         assert stored['refresh_token'] == refresh_2
+
+        # Negative control: GraphQL top-level errors in AccountInfo must not mask as valid account
+        mp.setattr(
+            vault.requests,
+            'post',
+            lambda url, **kw: _Resp(200, {'errors': [{'message': 'Invalid token'}], 'data': {'account': {'name': 'Wrong'}}}),
+        )
+        assert vault._get_oauth_account_detail('jobber', access_2) == {'account': ''}
 
 
 class TestJobberOneWayMcpTools:
@@ -305,6 +322,15 @@ class TestJobberOneWayMcpTools:
                 }
             if 'requestCreate(' in q:
                 inp = variables['input']
+                if inp['title'] == 'TRIGGER_REQ_USER_ERROR':
+                    return 200, {
+                        'data': {
+                            'requestCreate': {
+                                'request': None,
+                                'userErrors': [{'message': 'Client does not exist', 'path': ['input', 'clientId']}],
+                            },
+                        },
+                    }
                 return 200, {
                     'data': {
                         'requestCreate': {
@@ -341,6 +367,17 @@ class TestJobberOneWayMcpTools:
         })
         assert r_blocked.status_code == 403
         assert r_blocked.get_json()['code'] == 'scope_disabled'
+        r_blocked_req = client.post('/mcp/connectors', headers=hdrs, json={
+            'jsonrpc': '2.0',
+            'id': 20,
+            'method': 'tools/call',
+            'params': {
+                'name': 'jobber.create_request',
+                'arguments': {'client_id': 'gid://jobber/Client/101', 'title': 'Blocked write'},
+            },
+        })
+        assert r_blocked_req.status_code == 403
+        assert r_blocked_req.get_json()['code'] == 'scope_disabled'
         assert len(graphql_calls) == 0
 
         # 2. Read tool succeeds under default policy
@@ -433,3 +470,21 @@ class TestJobberOneWayMcpTools:
         res_gql_err = r_gql_err.get_json()['result']
         assert res_gql_err['isError'] is True
         assert res_gql_err['structuredContent']['code'] == 'error_in_answer'
+
+        # 6. Negative control: requestCreate userErrors marks isError=True; invalid `first` type is rejected cleanly
+        r_req_uerr = client.post('/mcp/connectors', headers=hdrs, json={
+            'jsonrpc': '2.0',
+            'id': 8,
+            'method': 'tools/call',
+            'params': {
+                'name': 'jobber.create_request',
+                'arguments': {'client_id': created_client['id'], 'title': 'TRIGGER_REQ_USER_ERROR'},
+            },
+        })
+        assert r_req_uerr.status_code == 200
+        assert r_req_uerr.get_json()['result']['isError'] is True
+        assert proxy._jobber_bounded_first(50, 25) == 50
+        with pytest.raises(ValueError):
+            proxy._jobber_bounded_first(True, 25)
+        with pytest.raises(ValueError):
+            proxy._jobber_bounded_first('not-an-int', 25)
