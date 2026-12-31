@@ -596,6 +596,20 @@ def _no_store(resp):
 
 @biz_bp.before_request
 def _authenticate():
+    # Quote capabilities are independent of every ambient login and sandbox header.
+    # Resolve the fixed store here, as for the authenticated business endpoints.
+    if request.endpoint in ('biz.visitor_quote', 'biz.submit_approval'):
+        from routes.biz_quote_approval import limited
+        token = request.headers.get('X-Quote-Token', '')
+        if limited(token):
+            return jsonify(message='Too many attempts. Please try again in a minute.'), 429, {'Retry-After': '60'}
+        if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
+            return jsonify(message='Use the private link supplied by the business.'), 403
+        try:
+            g.biz_store = get_store()
+        except SchemaError:
+            return jsonify(message='Quote service unavailable.'), 503
+        return None
     if not request.path.startswith(API + '/') and request.path != API:
         return None
     ext_limit = None
@@ -1965,6 +1979,9 @@ HUB_ASK_ROUTES = _register_hub_ask(biz_bp, API, PackContext)
 # ── per-tenant quoting API (read-only job board, job detail, estimate image): /api/biz/v1/quoting/... ──
 from routes.biz_quoting import register as _register_quoting  # noqa: E402
 QUOTING_ROUTES = _register_quoting(biz_bp, API, PackContext)
+
+from routes.biz_quote_approval import register as _register_quote_approval  # noqa: E402
+_register_quote_approval(biz_bp, API)
 
 # ── onboarding questions feed (pledge b8e86763, default-OFF test-dev text-only pilot): /api/biz/v1/questions/... ──
 from routes.biz_questions import register as _register_questions  # noqa: E402

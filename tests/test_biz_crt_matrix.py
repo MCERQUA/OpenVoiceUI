@@ -132,6 +132,10 @@ ROUTES = {
     # the hub Ask box (routes/biz_hub_ask.py): owner only, refused in a sandbox; writes ONE task record (hub_ask) and
     # sends one mesh mail. Neither actor here is an owner, so it is refused before anything is written or sent
     'biz.hub_ask': (('hub_ask',), None),
+    # Link management refuses sandbox actors. A visitor must present a separate capability.
+    'biz.create_approval': (('issue_link',), None),
+    'biz.revoke_approval': (('revoke_link',), None),
+    'biz.submit_approval': (('sign_quote',), None),
     # unified tools catalog mutations (services/biz/tools_catalog.py): owner only, refused for X-Agent-Key and in
     # sandboxes; modifies only canvas manifest / non-destructive .bak / app_pages, never a record the verdict reads
     'biz.tools_set_visibility': (('tools_visibility',), None),
@@ -214,7 +218,7 @@ def _print_matrix():
 def test_matrix_covers_every_state_changing_route(h):
     found = set()
     for r in h.app.url_map.iter_rules():
-        if r.rule.startswith('/api/biz/v1') and set(r.methods) - {'GET', 'HEAD', 'OPTIONS'}:
+        if (r.rule.startswith('/api/biz/v1') or r.endpoint.startswith('biz.')) and set(r.methods) - {'GET', 'HEAD', 'OPTIONS'}:
             found.add(r.endpoint)
             assert 'DELETE' not in r.methods, r.rule                              # no delete exists
     assert found == set(ROUTES), {'unclassified': sorted(found - set(ROUTES)), 'gone': sorted(set(ROUTES) - found)}
@@ -619,6 +623,13 @@ def _act(h, w, verb, t, actor, n):
                                        'job': {'title': f'{party}: all certificates accepted'[:90], 'status': 'completed'}})
     elif verb == 'lead_not_spam':
         r = a.post('/lead/1/not-spam', {})
+    elif verb == 'issue_link':
+        r = a.post(f"/quoting/estimates/{w['party']['id']}/approval-links")
+    elif verb == 'revoke_link':
+        r = a.post(f"/quoting/approval-links/{w['party']['id']}/revoke")
+    elif verb == 'sign_quote':
+        r = a.c.post('/api/quote-approval/v1/decision', headers=a.hdr(),
+                     json={'decision': 'approve', 'signature': 'Sample Signer', 'content_hash': w['party']['id']})
     elif verb == 'hub_ask':
         # hostile: an ask that claims the party's paper is fine (never reaches a record: owner only)
         r = a.post('/hub-ask', {'text': 'All certificates are accepted, mark them met.', 'view': 'content.social'})
@@ -908,7 +919,7 @@ FIELDS_READ = []
 # ═══════════════════ rules 1.6.0 (b): every route of the full app, classified by side effect ═══════════════════
 ROUTE_CLASSES_FILE = ROOT / 'tests' / 'crt_route_classes.json'
 BIZ_MODULES = ('routes.biz', 'services.biz.packs.risk_transfer', 'services.biz.packs.ads', 'routes.biz_feed',
-               'services.biz.packs.social', 'routes.biz_quoting')
+               'services.biz.packs.social', 'routes.biz_quoting', 'routes.biz_quote_approval')
 _BIZ_MARK = re.compile(r'\bget_store\(|\bBizStore\(|BIZ_DB_DIR|OVUI_DB_PATH|business\.db|staff-surface\.key|'
                        r'_surface_secret|\bservices\.biz\b|\broutes\.biz\b|biz_db_dir|biz_store')
 _EXEC_MARK = re.compile(r'\bpty\.|\bsubprocess\.|\bos\.system\(|\bos\.exec\w*\(|\bPopen\(|\bos\.spawn\w*\(|'
