@@ -1308,10 +1308,13 @@ def _resolved_fields(cat_entry: dict, vault_entry: dict, gone: set = frozenset()
 
 
 def _oauth_token_connected(token_data: dict) -> bool:
-    """Connected = we can still get a working access token: a refresh token,
-    or an access token that has not expired (providers such as Netlify issue
-    no refresh token and no expiry)."""
+    """Connected = we can still get a working access token: a refresh token
+    that has not been rejected by the provider (`needs_reconnect`), or an
+    access token that has not expired (providers such as Netlify issue no
+    refresh token and no expiry)."""
     if not isinstance(token_data, dict):
+        return False
+    if token_data.get('needs_reconnect'):
         return False
     if token_data.get('refresh_token'):
         return True
@@ -1355,14 +1358,16 @@ def get_credentials_status(username: str) -> list[dict]:
         account_detail = None
         connected_at = ''
         token_scopes = []
+        needs_reconnect = False
         resolved = {}
         if cred_type == 'oauth2':
             # Check for OAuth token file (supports AES-256-GCM envelope & legacy migration)
             token_path = _vault_oauth_path(username, cred_id)
             if _safe_exists(token_path):
                 token_data = _read_oauth_token(username, cred_id)
+                needs_reconnect = bool(token_data.get('needs_reconnect'))
                 has_value = _oauth_token_connected(token_data)
-                masked_value = token_data.get('connected_account', '') or 'Connected'
+                masked_value = (token_data.get('connected_account', '') or 'Connected') if has_value else ''
                 account_detail = token_data.get('account_detail')
                 connected_at = token_data.get('connected_at', '') or ''
                 raw_scopes = token_data.get('scopes')
@@ -1437,6 +1442,8 @@ def get_credentials_status(username: str) -> list[dict]:
             item['scopes'] = token_scopes or [str(s) for s in fallback_scopes if s]
             if account_detail:
                 item['account_detail'] = account_detail
+            if needs_reconnect:
+                item['needs_reconnect'] = True
 
         # Validator-backed credentials (e.g. Supabase): the card shows the
         # VERDICT about the values saved now, never just "has a value". A
@@ -2504,7 +2511,7 @@ def _token_request(oauth_cfg: dict, app_creds: dict, data: dict) -> dict:
     try:
         resp = requests.post(oauth_cfg['token_url'], data=data, **kwargs)
     except Exception as exc:
-        return {'error': f'Token request failed: {exc.__class__.__name__}'}
+        return {'error': f'Token request failed: {exc.__class__.__name__}', '_provider_rejected': False}
     try:
         body = resp.json()
     except ValueError:
@@ -2512,12 +2519,31 @@ def _token_request(oauth_cfg: dict, app_creds: dict, data: dict) -> dict:
         body = {k: v[0] for k, v in urllib.parse.parse_qs(resp.text or '').items()}
     if not isinstance(body, dict):
         body = {}
+    err_code = str(body.get('error') or '').strip()
+    is_temp = err_code.lower() in ('temporarily_unavailable', 'server_error')
     if resp.status_code != 200:
-        detail = body.get('error_description') or body.get('error') or (resp.text or '')[:200]
-        return {'error': f'Token exchange failed: {resp.status_code} {detail}'}
+        detail = body.get('error_description') or err_code or (resp.text or '')[:200]
+        has_oauth_err = bool(err_code or body.get('error_description') or body.get('message'))
+        provider_rejected = (
+            not is_temp
+            and (
+                resp.status_code == 401
+                or (resp.status_code in (400, 403) and has_oauth_err)
+            )
+        )
+        return {
+            'error': f'Token exchange failed: {resp.status_code} {detail}',
+            'error_code': err_code or f'http_{resp.status_code}',
+            '_provider_rejected': provider_rejected,
+        }
     if not body.get('access_token'):
-        detail = body.get('error_description') or body.get('error') or 'no access token'
-        return {'error': f'Token exchange failed: {detail}'}
+        detail = body.get('error_description') or err_code or 'no access token'
+        provider_rejected = bool(err_code) and not is_temp
+        return {
+            'error': f'Token exchange failed: {detail}',
+            'error_code': err_code or 'missing_access_token',
+            '_provider_rejected': provider_rejected,
+        }
     return body
 
 
@@ -2722,6 +2748,8 @@ def get_fresh_oauth_token(username: str, cred_id: str) -> Optional[str]:
 
     # Read-only fast path (NEVER mutates disk outside _oauth_refresh_lock).
     token_data = _read_oauth_token(username, cred_id, auto_migrate=False)
+    if token_data.get('needs_reconnect'):
+        return None
     fresh, access = _token_fresh(token_data)
     if fresh:
         if _needs_plaintext_migration(username, cred_id):
@@ -2735,6 +2763,8 @@ def get_fresh_oauth_token(username: str, cred_id: str) -> Optional[str]:
         # Double-check after acquiring lock: another worker may have rotated/refreshed already.
         # Legacy plaintext migration (if any) happens safely here inside the lock.
         token_data = _read_oauth_token(username, cred_id, auto_migrate=True)
+        if token_data.get('needs_reconnect'):
+            return None
         fresh, access = _token_fresh(token_data)
         if fresh:
             return access
@@ -2748,6 +2778,25 @@ def get_fresh_oauth_token(username: str, cred_id: str) -> Optional[str]:
         refreshed = _refresh_oauth_token(cred_id, rt)
         if not refreshed:
             return None
+        if refreshed.get('_provider_rejected'):
+            token_data['needs_reconnect'] = True
+            token_data['needs_reconnect_at'] = _now_iso()
+            if refreshed.get('error_code'):
+                token_data['needs_reconnect_reason'] = str(refreshed['error_code'])[:120]
+            try:
+                _write_oauth_token(username, cred_id, token_data)
+            except Exception as exc:
+                logger.error('[vault] %s/%s failed to persist needs_reconnect: %s', username, cred_id, exc)
+            else:
+                try:
+                    from services.mcp_connectors_proxy import notify_tools_list_changed
+                    notify_tools_list_changed(username, reason='oauth_needs_reconnect', connector_id=cred_id)
+                except Exception:
+                    pass
+            return None
+        token_data.pop('needs_reconnect', None)
+        token_data.pop('needs_reconnect_at', None)
+        token_data.pop('needs_reconnect_reason', None)
         token_data.update(refreshed)
         _write_oauth_token(username, cred_id, token_data)
         return token_data.get('access_token')
@@ -2776,6 +2825,11 @@ def _refresh_oauth_token(cred_id: str, refresh_token: str) -> Optional[dict]:
     })
     if not data.get('access_token'):
         logger.error(f"OAuth refresh failed for {cred_id}: {data.get('error', 'no access token')}")
+        if data.get('_provider_rejected'):
+            return {
+                '_provider_rejected': True,
+                'error_code': data.get('error_code') or 'refresh_rejected',
+            }
         return None
     return {
         'access_token': data['access_token'],
@@ -2891,7 +2945,10 @@ def get_oauth_status(username: str, cred_id: str) -> dict:
 
     token_data = _read_oauth_token(username, cred_id)
     if not _oauth_token_connected(token_data):
-        return {'connected': False}
+        out = {'connected': False}
+        if token_data.get('needs_reconnect'):
+            out['needs_reconnect'] = True
+        return out
 
     vault_data, vault_corrupt = _read_vault_strict(username)
     if vault_corrupt or vault_data is None:

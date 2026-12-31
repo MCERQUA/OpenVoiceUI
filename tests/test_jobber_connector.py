@@ -221,6 +221,119 @@ class TestJobberCatalogAndOAuth:
         )
         assert vault._get_oauth_account_detail('jobber', access_2) == {'account': ''}
 
+    def test_a1_rejected_refresh_sets_needs_reconnect_transient_does_not_and_new_signin_clears(self, jobber_env):
+        mp = jobber_env['monkeypatch']
+        signing_key = b'r' * 32
+        client_secret = _tok('a1-secret')
+        mp.setenv('OAUTH_RELAY_BASE_URL', 'https://connect.jam-bot.com')
+        mp.setattr(connectors_svc, 'load_relay_signing_key', lambda: signing_key)
+        mp.setenv('JOBBER_OAUTH_CLIENT_ID', 'jb-client-id-a1')
+        mp.setenv('JOBBER_OAUTH_CLIENT_SECRET', client_secret)
+
+        class _Resp:
+            def __init__(self, status_code: int, payload: dict):
+                self.status_code = status_code
+                self.ok = 200 <= status_code < 300
+                self._payload = payload
+                self.text = json.dumps(payload)
+
+            def json(self):
+                return self._payload
+
+        access_init = _tok('a1-access-1')
+        refresh_init = _tok('a1-refresh-1')
+        access_reauth = _tok('a1-access-2')
+        refresh_reauth = _tok('a1-refresh-2')
+
+        def post_signin_1(url, data=None, json=None, headers=None, timeout=15, **kw):
+            if url == 'https://api.getjobber.com/api/oauth/token':
+                return _Resp(200, {'access_token': access_init, 'refresh_token': refresh_init, 'expires_in': 3600})
+            return _Resp(200, {'data': {'account': {'id': 'gid://jobber/Account/1', 'name': 'A1 Field Co'}}})
+
+        mp.setattr(vault.requests, 'post', post_signin_1)
+        assert vault.exchange_oauth_code('jobber', 'code-init', 'test-dev')['ok'] is True
+        assert vault.get_oauth_status('test-dev', 'jobber')['connected'] is True
+
+        # Expire access token so get_fresh_oauth_token must refresh
+        raw = vault._read_oauth_token('test-dev', 'jobber', auto_migrate=False)
+        raw['expires_at'] = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+        vault._write_oauth_token('test-dev', 'jobber', raw)
+
+        # 1. Transient network timeout & 503 outage MUST NOT set needs_reconnect or disconnect
+        def post_timeout(url, **kw):
+            raise vault.requests.exceptions.Timeout('read timed out')
+
+        mp.setattr(vault.requests, 'post', post_timeout)
+        assert vault.get_fresh_oauth_token('test-dev', 'jobber') is None
+        assert not vault._read_oauth_token('test-dev', 'jobber', auto_migrate=False).get('needs_reconnect')
+        assert vault.get_oauth_status('test-dev', 'jobber')['connected'] is True
+
+        mp.setattr(vault.requests, 'post', lambda url, **kw: _Resp(503, {'error': 'temporarily_unavailable'}))
+        assert vault.get_fresh_oauth_token('test-dev', 'jobber') is None
+        assert not vault._read_oauth_token('test-dev', 'jobber', auto_migrate=False).get('needs_reconnect')
+        assert vault.get_oauth_status('test-dev', 'jobber')['connected'] is True
+
+        mp.setattr(vault.requests, 'post', lambda url, **kw: _Resp(429, {'error': 'rate_limit_exceeded'}))
+        assert vault.get_fresh_oauth_token('test-dev', 'jobber') is None
+        assert not vault._read_oauth_token('test-dev', 'jobber', auto_migrate=False).get('needs_reconnect')
+        assert vault.get_oauth_status('test-dev', 'jobber')['connected'] is True
+
+        mp.setattr(vault.requests, 'post', lambda url, **kw: _Resp(502, {'error': 'bad_gateway'}))
+        assert vault.get_fresh_oauth_token('test-dev', 'jobber') is None
+        assert not vault._read_oauth_token('test-dev', 'jobber', auto_migrate=False).get('needs_reconnect')
+        assert vault.get_oauth_status('test-dev', 'jobber')['connected'] is True
+
+        # Empty-body proxy 400 without an OAuth error payload must not mark needs_reconnect
+        mp.setattr(vault.requests, 'post', lambda url, **kw: _Resp(400, {}))
+        assert vault.get_fresh_oauth_token('test-dev', 'jobber') is None
+        assert not vault._read_oauth_token('test-dev', 'jobber', auto_migrate=False).get('needs_reconnect')
+        assert vault.get_oauth_status('test-dev', 'jobber')['connected'] is True
+
+        # 2. Provider REJECTS rotated/spent refresh token (HTTP 400 invalid_grant) -> save needs_reconnect & report not connected
+        reject_calls = []
+
+        def post_rejected(url, **kw):
+            reject_calls.append(url)
+            return _Resp(400, {'error': 'invalid_grant', 'error_description': 'Refresh token invalid or already rotated'})
+
+        mp.setattr(vault.requests, 'post', post_rejected)
+        assert vault.get_fresh_oauth_token('test-dev', 'jobber') is None
+        assert len(reject_calls) == 1
+        saved_after_reject = vault._read_oauth_token('test-dev', 'jobber', auto_migrate=False)
+        assert saved_after_reject.get('needs_reconnect') is True
+        assert saved_after_reject.get('needs_reconnect_reason') == 'invalid_grant'
+        st_rejected = vault.get_oauth_status('test-dev', 'jobber')
+        assert st_rejected['connected'] is False
+        assert st_rejected.get('needs_reconnect') is True
+        cred_items = {c['id']: c for c in vault.get_credentials_status('test-dev')}
+        assert cred_items['jobber']['has_value'] is False
+        assert cred_items['jobber'].get('needs_reconnect') is True
+        # Subsequent get_fresh_oauth_token calls short-circuit without hammering provider again
+        assert vault.get_fresh_oauth_token('test-dev', 'jobber') is None
+        assert len(reject_calls) == 1
+
+        # 3. A new sign-in clears needs_reconnect and reports connected=True again
+        def post_signin_2(url, data=None, json=None, headers=None, timeout=15, **kw):
+            if url == 'https://api.getjobber.com/api/oauth/token':
+                return _Resp(200, {'access_token': access_reauth, 'refresh_token': refresh_reauth, 'expires_in': 3600})
+            return _Resp(200, {'data': {'account': {'id': 'gid://jobber/Account/1', 'name': 'A1 Field Co'}}})
+
+        mp.setattr(vault.requests, 'post', post_signin_2)
+        assert vault.exchange_oauth_code('jobber', 'code-reauth', 'test-dev')['ok'] is True
+        reauthed = vault._read_oauth_token('test-dev', 'jobber', auto_migrate=False)
+        assert not reauthed.get('needs_reconnect')
+        assert vault.get_oauth_status('test-dev', 'jobber')['connected'] is True
+
+        # 4. Also cover HTTP 200 OAuth error payload (GitHub style) and HTTP 401 token rejection
+        cat = vault.get_catalog_credential('jobber')
+        app_creds = {'client_id': 'jb-client-id-a1', 'client_secret': client_secret}
+        mp.setattr(vault.requests, 'post', lambda url, **kw: _Resp(200, {'error': 'bad_refresh_token'}))
+        assert vault._token_request(cat['oauth'], app_creds, {'grant_type': 'refresh_token'})['_provider_rejected'] is True
+        mp.setattr(vault.requests, 'post', lambda url, **kw: _Resp(401, {}))
+        assert vault._token_request(cat['oauth'], app_creds, {'grant_type': 'refresh_token'})['_provider_rejected'] is True
+        mp.setattr(vault.requests, 'post', lambda url, **kw: _Resp(403, {'error': 'access_denied'}))
+        assert vault._token_request(cat['oauth'], app_creds, {'grant_type': 'refresh_token'})['_provider_rejected'] is True
+
 
 class TestJobberOneWayMcpTools:
     def test_strictly_one_way_toolset_has_no_update_or_delete_tools(self):
