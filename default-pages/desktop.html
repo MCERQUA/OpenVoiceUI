@@ -1159,9 +1159,12 @@ async function fetchManifest(forceSync) {
     } else {
       const newFound = currentIds.filter(id => !knownPages.includes(id));
       if (newFound.length > 0) {
+        const FILED_CATEGORIES = new Set(['quotes']);
         newFound.forEach(id => {
-          desktopPages.push(id);
           knownPages.push(id);
+          if (desktopPages.includes(id)) return;
+          if (FILED_CATEGORIES.has(PAGES[id].cat) && id !== 'quotes') return;
+          desktopPages.push(id);
         });
         saveState();
       }

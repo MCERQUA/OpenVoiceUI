@@ -559,6 +559,7 @@ class DeepgramStreamingSTT {
         return new Promise((resolve) => {
             const params = new URLSearchParams({
                 model: this._model,
+                mip_opt_out: 'true', // Deepgram keeps audio and text for training unless every request says no (no price change)
                 language: this._language,
                 smart_format: 'true',
                 punctuate: 'true',

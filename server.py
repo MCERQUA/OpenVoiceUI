@@ -1190,6 +1190,7 @@ def deepgram_stt():
             "https://api.deepgram.com/v1/listen",
             params={
                 "model": "nova-2",
+                "mip_opt_out": "true",  # Deepgram keeps audio and text for training unless every request says no (no price change)
                 "language": "en",
                 "smart_format": "true",
                 "punctuate": "true",

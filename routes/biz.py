@@ -1095,6 +1095,24 @@ def import_sources():
     return jsonify(rep)
 
 
+@biz_bp.post(f'{API}/import/spreadsheet', defaults={'apply': False})
+@biz_bp.post(f'{API}/import/spreadsheet/apply', defaults={'apply': True})
+def import_spreadsheet(apply):
+    """Header proposal or dry run by default. Only the separate apply route writes."""
+    from services.biz import importer, verified_owner
+    if g.biz_sandbox or _site_refusal(request.host_url.rstrip('/').lower()):
+        return _fail(403, 'import_refused', 'Use this business’s own origin and credentials')
+    if not _agent():
+        if (g.biz_session != 'clerk' or g.biz_staff_session or getattr(g, 'biz_admin', False)
+                or verified_owner.verify_login_proof(g.biz_by, session=g.biz_session)[0] != 'yes'):
+            return _fail(403, 'owner_only', 'Sign in as the verified business owner or use its agent key')
+    try:
+        return jsonify(importer.run_spreadsheet(g.biz_store, _body(), dry_run=not apply,
+                                                run_by=g.biz_by, agent=_agent()))
+    except importer.ImportRefused as exc:
+        return _fail(422, exc.code, exc.message, **(exc.detail or {}))
+
+
 # ── backend-private file store (design amendment 2026-11-17) ──────────────
 @biz_bp.get(f'{API}/files')
 def files_list():
