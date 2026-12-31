@@ -39,6 +39,7 @@ import shutil
 import sqlite3
 import tempfile
 import threading
+from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -827,22 +828,41 @@ def _new_report(tenant, plan, dry_run):
             'source_rows': plan.source_rows, 'unmapped': plan.unmapped}
 
 
-def run_dry_at(db_dir: Path, tenant: str, sources: dict, *, run_by: str | None = None) -> dict:
-    """A dry run for the db in db_dir WITHOUT opening it: snapshot_db, then the real apply path on the copy."""
+@contextmanager
+def _dry_store(db_dir, tenant):
     from services.biz.store import BizStore
-    if not isinstance(sources, dict) or not sources:
-        raise ImportRefused('no_sources', 'nothing to import')
     with tempfile.TemporaryDirectory(prefix='biz-import-dry-') as tmp:
         snapshot_db(db_dir, Path(tmp), tenant)
         copy = BizStore(Path(tmp), tenant)
         try:
-            canvas = check_mapping(sources, copy.registry)
-            plan = build_plan(sources, canvas=canvas, registry=copy.registry)
-            report = _new_report(tenant, plan, True)
-            report['counts_before'] = copy.collection_counts()
-            _apply_and_report(copy, plan, report, run_by=run_by)
+            yield copy
         finally:
             copy.close()
+
+
+def run_spreadsheet(store, body, *, dry_run=True, run_by=BY, agent=False):
+    """One mapped CSV per request. A proposal never applies, even on the dedicated apply endpoint."""
+    from services.biz import importer_sheet
+    sheet = importer_sheet.parse(body, dry_run=dry_run)
+    if 'proposed_mapping' in sheet:
+        return sheet
+    if dry_run:
+        with _dry_store(store.db_dir, store.tenant) as copy:
+            return importer_sheet.load(copy, sheet, dry_run=True, by=run_by, agent=agent)
+    with _run_lock(store):
+        return importer_sheet.load(store, sheet, dry_run=False, by=run_by, agent=agent)
+
+
+def run_dry_at(db_dir: Path, tenant: str, sources: dict, *, run_by: str | None = None) -> dict:
+    """A dry run for the db in db_dir WITHOUT opening it: snapshot_db, then the real apply path on the copy."""
+    if not isinstance(sources, dict) or not sources:
+        raise ImportRefused('no_sources', 'nothing to import')
+    with _dry_store(db_dir, tenant) as copy:
+        canvas = check_mapping(sources, copy.registry)
+        plan = build_plan(sources, canvas=canvas, registry=copy.registry)
+        report = _new_report(tenant, plan, True)
+        report['counts_before'] = copy.collection_counts()
+        _apply_and_report(copy, plan, report, run_by=run_by)
     return report
 
 
