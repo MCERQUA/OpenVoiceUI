@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Nothing private in the answer, or public on purpose.
 OPEN = {
+    '/quote-approval': 'empty quote page, data requires a private token',
     '/': 'the app page, which holds the sign-in',
     '/pi': 'the same page for a small screen',
     '/api/auth/check': 'says whether the token sent along is good',

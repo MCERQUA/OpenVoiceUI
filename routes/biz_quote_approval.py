@@ -10,7 +10,7 @@ from services.biz.schema import SchemaError
 
 
 def register(bp, api):
-    from routes.biz import _site_refusal, get_store
+    from routes.biz import _site_refusal
 
     def guarded(fn):
         @wraps(fn)
@@ -31,7 +31,7 @@ def register(bp, api):
                 if not isinstance(body, dict):
                     return jsonify(message='Send a JSON object.'), 400
             try:
-                return fn(g.biz_store if private else get_store(), body, **kwargs)
+                return fn(g.biz_store, body, **kwargs)
             except links.Refused as exc:
                 return jsonify(message=str(exc)), exc.status
             except SchemaError as exc:
@@ -72,7 +72,11 @@ def register(bp, api):
         return resp
 
     @bp.get('/api/quote-approval/v1/quote')
-    @bp.post('/api/quote-approval/v1/decision')
     @guarded
     def visitor_quote(store, body):
+        return jsonify(links.visit(store, request.headers.get('X-Quote-Token', '')))
+
+    @bp.post('/api/quote-approval/v1/decision')
+    @guarded
+    def submit_approval(store, body):
         return jsonify(links.visit(store, request.headers.get('X-Quote-Token', ''), body))

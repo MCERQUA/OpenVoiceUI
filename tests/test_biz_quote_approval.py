@@ -64,6 +64,12 @@ def test_wrong_tenant_and_roles(qworld):
     res = a.agent('POST', issue(rid), json={})
     assert res.status_code == 201
     link = res.json
+    # The blueprint rejects missing capabilities before any view runs, even for an owner or agent.
+    for caller in (a.call, a.owner, a.agent):
+        assert caller('GET', PUBLIC + '/quote').status_code == 403
+        assert caller('POST', PUBLIC + '/decision', json={
+            'signature': 'Sample Signer', 'decision': 'approve', 'content_hash': link['content_hash']
+        }).status_code == 403
     assert b.call('GET', PUBLIC + '/quote', headers=header(link)).status_code == 404
     assert decide(b, link).status_code == 404
     assert b.owner('GET', private(link)).status_code == 404

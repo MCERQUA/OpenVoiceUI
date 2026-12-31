@@ -596,6 +596,16 @@ def _no_store(resp):
 
 @biz_bp.before_request
 def _authenticate():
+    # Quote capabilities are independent of every ambient login and sandbox header.
+    # Resolve the fixed store here, as for the authenticated business endpoints.
+    if request.endpoint in ('biz.visitor_quote', 'biz.submit_approval'):
+        if not re.fullmatch(r'[A-Za-z0-9_-]{43}', request.headers.get('X-Quote-Token', '')):
+            return jsonify(message='Use the private link supplied by the business.'), 403
+        try:
+            g.biz_store = get_store()
+        except SchemaError:
+            return jsonify(message='Quote service unavailable.'), 503
+        return None
     if not request.path.startswith(API + '/') and request.path != API:
         return None
     ext_limit = None
