@@ -39,6 +39,17 @@ def test_other_files_are_not_backups(tmp_path):
     assert lb.newest_backup(tmp_path)["path"] == "business-20261230.db"
 
 
+def test_a_link_is_never_followed_and_an_impossible_date_never_wins(tmp_path):
+    folder = tmp_path / "backups"
+    folder.mkdir()
+    make_db(tmp_path / "live.db")
+    make_db(folder / "business-20261230.db")
+    make_db(folder / "business-20261399.db")
+    (folder / "business-20261231.db").symlink_to(tmp_path / "live.db")
+    (folder / "business-20270101.db").symlink_to("business-20270101.db")   # points at itself
+    assert lb.newest_backup(folder)["path"] == "business-20261230.db"
+
+
 def test_broken_file_is_reported_as_not_verified(tmp_path):
     (tmp_path / "business-20261230.db").write_bytes(b"this is not a database" * 400)
     got = lb.newest_backup(tmp_path)
