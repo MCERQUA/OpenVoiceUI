@@ -113,6 +113,8 @@ ROUTES = {
     # the migration importer (PR #616): owner only, a dry run unless ?dry_run=0; it creates only core collections
     # (contact, job, cost_entry, document, invoice, person, product, stock_move) through BizStore.create
     'biz.import_sources': (('import',), None),
+    # Both mapped CSV routes refuse sandbox callers, even when naming a real party.
+    'biz.import_spreadsheet': (('sheet_preview', 'sheet_apply'), None),
     # the client feed (feed app phase 2): an owner's action writes only feed_state (system, staff_only), never a
     # record the verdict reads; an agent key is refused (owner_only)
     'biz.feed_card_action': (('feed_action',), None),
@@ -219,7 +221,7 @@ def test_matrix_covers_every_state_changing_route(h):
     # a batch / import / bulk route must be classified here by name: the importer is the only one (PR #616)
     # pack:social approve-bulk is one owner approval per item (each its own do_approve + activity row) and writes only
     # soc_post records; it is classified above like every other soc route
-    assert sorted(e for e in found if re.search(r'batch|import|bulk', e)) == ['biz.import_sources',
+    assert sorted(e for e in found if re.search(r'batch|import|bulk', e)) == ['biz.import_sources', 'biz.import_spreadsheet',
                                                                               'biz.soc_approve_bulk', 'biz.soc_series_bulk']
     # only routes/biz.py opens the business store: no other route can write a record the verdict reads
     users = []
@@ -516,6 +518,12 @@ def _act(h, w, verb, t, actor, n):
         r = a.post('/schema/adopt', {'collection': 'contact', 'key': 'nope'})
     elif verb == 'dev_page':
         r = a.put(f'/dev/pages/matrix-{n}.html', {'html': '<!doctype html><title>x</title>'})
+    elif verb in ('sheet_preview', 'sheet_apply'):
+        party = w['party']['data']['name']
+        path = '/import/spreadsheet' + ('/apply' if verb == 'sheet_apply' else '')
+        r = a.post(path, {'source': 'contacts.csv', 'collection': 'contact',
+                          'csv': f'Name,Phone,Notes\n"{party}",5550100001,Approved\n',
+                          'mapping': {'name': 'Name', 'phone': 'Phone', 'notes': 'Notes'}})
     elif verb == 'import':
         # hostile: a migration bundle written for real (dry_run=0) that names the party and files paper against it
         party = (w['party'].get('data') or {}).get('name') or f'Matrix {n} Inc'
