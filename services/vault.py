@@ -2665,6 +2665,22 @@ def _get_oauth_account_detail(provider: str, access_token: str) -> dict:
             info = supabase_account_info(access_token)
             orgs = ', '.join(o['name'] for o in info.get('orgs', []) if o.get('name'))
             return {'account': info.get('email') or orgs, 'detail': info}
+        elif provider == 'jobber':
+            resp = requests.post(
+                'https://api.getjobber.com/api/graphql',
+                headers={
+                    'Authorization': f'Bearer {access_token}',
+                    'X-JOBBER-GRAPHQL-VERSION': '2025-04-16',
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                },
+                json={'query': 'query AccountInfo { account { id name } }'},
+                timeout=5,
+            )
+            if resp.ok:
+                acct = ((resp.json().get('data') or {}).get('account')) or {}
+                if isinstance(acct, dict):
+                    return {'account': acct.get('name', '') or acct.get('id', ''), 'detail': acct}
     except Exception:
         pass
     return {'account': ''}
