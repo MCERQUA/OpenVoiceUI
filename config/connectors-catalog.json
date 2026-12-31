@@ -73,6 +73,27 @@
         {"id": "password", "name": "AgencyZoom password", "secret": true}
       ],
       "docs_url": "https://app.agencyzoom.com/"
+    },
+    {
+      "id": "jobber",
+      "name": "Jobber",
+      "_note": "Off until JOBBER_OAUTH_CLIENT_ID and JOBBER_OAUTH_CLIENT_SECRET are set. An unpublished (Draft) Jobber app may join at most five paying Jobber accounts before Marketplace review is required.",
+      "description": "Connect your Jobber account so new website leads and accepted bookings become a Client and a Request in Jobber.",
+      "unlocks": "One-way delivery of verified website leads and accepted bookings into Jobber (no edits, no deletes).",
+      "type": "oauth2",
+      "group": "Connections",
+      "icon": "jobber",
+      "oauth": {
+        "provider": "jobber",
+        "auth_url": "https://api.getjobber.com/api/oauth/authorize",
+        "token_url": "https://api.getjobber.com/api/oauth/token",
+        "scopes": [],
+        "app_scopes": ["clients:read", "clients:write", "requests:read", "requests:write"],
+        "token_auth": "body",
+        "pkce": false,
+        "redirect": "relay"
+      },
+      "docs_url": "https://developer.getjobber.com/docs/building_your_app/app_authorization"
     }
   ]
 }

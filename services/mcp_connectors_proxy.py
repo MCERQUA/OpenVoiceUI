@@ -875,6 +875,177 @@ def _exec_supabase_list_orgs(token: str, args: dict[str, Any], http_fn: HttpCall
     return {'status': status, 'data': data}
 
 
+_JOBBER_GRAPHQL_URL = 'https://api.getjobber.com/api/graphql'
+_JOBBER_GRAPHQL_VERSION = '2025-04-16'
+
+
+def _jobber_headers(token: str) -> dict[str, str]:
+    return _bearer_headers(token, {
+        'X-JOBBER-GRAPHQL-VERSION': _JOBBER_GRAPHQL_VERSION,
+        'Content-Type': 'application/json',
+    })
+
+
+def _jobber_bounded_first(raw: Any, default: int) -> int:
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        raise ValueError('first must be an integer between 1 and 100')
+    try:
+        val = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('first must be an integer between 1 and 100') from exc
+    return max(1, min(100, val))
+
+
+def _exec_jobber_find_clients(token: str, args: dict[str, Any], http_fn: HttpCallable) -> dict[str, Any]:
+    first = _jobber_bounded_first(args.get('first'), 50)
+    after = str(args.get('after') or '').strip() or None
+    search_term = str(args.get('search_term') or '').strip()
+    if search_term:
+        query = (
+            'query FindClients($first: Int!, $after: String, $searchTerm: String) {'
+            ' clients(first: $first, after: $after, searchTerm: $searchTerm) {'
+            ' nodes { id firstName lastName companyName isCompany'
+            ' emails { address primary } phones { number primary }'
+            ' defaultProperty { id } }'
+            ' pageInfo { endCursor hasNextPage } } }'
+        )
+        variables: dict[str, Any] = {'first': first, 'after': after, 'searchTerm': search_term}
+    else:
+        query = (
+            'query ListClients($first: Int!, $after: String) {'
+            ' clients(first: $first, after: $after) {'
+            ' nodes { id firstName lastName companyName isCompany'
+            ' emails { address primary } phones { number primary }'
+            ' defaultProperty { id } }'
+            ' pageInfo { endCursor hasNextPage } } }'
+        )
+        variables = {'first': first, 'after': after}
+    status, data = http_fn(
+        'POST',
+        _JOBBER_GRAPHQL_URL,
+        headers=_jobber_headers(token),
+        json_body={'query': query, 'variables': variables},
+    )
+    return {'status': status, 'data': data}
+
+
+def _exec_jobber_create_client(token: str, args: dict[str, Any], http_fn: HttpCallable) -> dict[str, Any]:
+    first_name = str(args.get('first_name') or '').strip()[:120]
+    last_name = str(args.get('last_name') or '').strip()[:120]
+    company_name = str(args.get('company_name') or '').strip()[:200]
+    email = str(args.get('email') or '').strip()[:254]
+    phone = str(args.get('phone') or '').strip()[:64]
+    is_company = args.get('is_company') is True
+
+    if not first_name and not last_name and not company_name:
+        raise ValueError('At least one of first_name, last_name, or company_name is required')
+
+    client_input: dict[str, Any] = {}
+    if first_name:
+        client_input['firstName'] = first_name
+    if last_name:
+        client_input['lastName'] = last_name
+    if company_name:
+        client_input['companyName'] = company_name
+    if is_company or (company_name and not first_name and not last_name):
+        client_input['isCompany'] = True
+    if email:
+        client_input['emails'] = [{'address': email, 'description': 'MAIN', 'primary': True}]
+    if phone:
+        client_input['phones'] = [{'number': phone, 'description': 'MAIN', 'primary': True}]
+
+    query = (
+        'mutation CreateClient($input: ClientCreateInput!) {'
+        ' clientCreate(input: $input) {'
+        ' client { id firstName lastName companyName isCompany'
+        ' emails { address primary } phones { number primary }'
+        ' defaultProperty { id } }'
+        ' userErrors { message path } } }'
+    )
+    status, data = http_fn(
+        'POST',
+        _JOBBER_GRAPHQL_URL,
+        headers=_jobber_headers(token),
+        json_body={'query': query, 'variables': {'input': client_input}},
+    )
+    return {'status': status, 'data': data}
+
+
+def _exec_jobber_find_requests(token: str, args: dict[str, Any], http_fn: HttpCallable) -> dict[str, Any]:
+    first = _jobber_bounded_first(args.get('first'), 25)
+    after = str(args.get('after') or '').strip() or None
+    client_id = str(args.get('client_id') or '').strip()
+    if client_id:
+        query = (
+            'query FindClientRequests($first: Int!, $after: String, $clientId: EncodedId!) {'
+            ' requests(first: $first, after: $after, filter: { clientId: $clientId }) {'
+            ' nodes { id title requestStatus createdAt client { id } }'
+            ' pageInfo { endCursor hasNextPage } } }'
+        )
+        variables: dict[str, Any] = {'first': first, 'after': after, 'clientId': client_id}
+    else:
+        query = (
+            'query ListRequests($first: Int!, $after: String) {'
+            ' requests(first: $first, after: $after) {'
+            ' nodes { id title requestStatus createdAt client { id } }'
+            ' pageInfo { endCursor hasNextPage } } }'
+        )
+        variables = {'first': first, 'after': after}
+    status, data = http_fn(
+        'POST',
+        _JOBBER_GRAPHQL_URL,
+        headers=_jobber_headers(token),
+        json_body={'query': query, 'variables': variables},
+    )
+    return {'status': status, 'data': data}
+
+
+def _exec_jobber_create_request(token: str, args: dict[str, Any], http_fn: HttpCallable) -> dict[str, Any]:
+    client_id = str(args.get('client_id') or '').strip()
+    title = str(args.get('title') or '').strip()[:240]
+    property_id = str(args.get('property_id') or '').strip()[:200]
+    instructions = str(args.get('assessment_instructions') or '').strip()[:4000]
+    start_at = str(args.get('assessment_start_at') or '').strip()[:64]
+    end_at = str(args.get('assessment_end_at') or '').strip()[:64]
+
+    if not client_id:
+        raise ValueError('client_id is required')
+    if not title:
+        raise ValueError('title is required')
+
+    req_input: dict[str, Any] = {
+        'clientId': client_id,
+        'title': title,
+    }
+    if property_id:
+        req_input['propertyId'] = property_id
+    if instructions or start_at or end_at:
+        assessment: dict[str, Any] = {}
+        if instructions:
+            assessment['instructions'] = instructions
+        if start_at:
+            assessment['startAt'] = start_at
+        if end_at:
+            assessment['endAt'] = end_at
+        req_input['assessment'] = assessment
+
+    query = (
+        'mutation CreateRequest($input: RequestCreateInput!) {'
+        ' requestCreate(input: $input) {'
+        ' request { id title requestStatus createdAt }'
+        ' userErrors { message path } } }'
+    )
+    status, data = http_fn(
+        'POST',
+        _JOBBER_GRAPHQL_URL,
+        headers=_jobber_headers(token),
+        json_body={'query': query, 'variables': {'input': req_input}},
+    )
+    return {'status': status, 'data': data}
+
+
 _BUILTIN_TOOLS: tuple[ConnectorTool, ...] = (
     ConnectorTool(
         name='github.get_user',
@@ -961,6 +1132,89 @@ _BUILTIN_TOOLS: tuple[ConnectorTool, ...] = (
         input_schema={'type': 'object', 'properties': {}, 'additionalProperties': False},
         executor=_exec_supabase_list_orgs,
         allowed_hosts=('api.supabase.com',),
+    ),
+    ConnectorTool(
+        name='jobber.find_clients',
+        connector_id='jobber',
+        description='Read existing Jobber clients to match by phone or email before creating.',
+        access_level='read',
+        input_schema={
+            'type': 'object',
+            'properties': {
+                'first': {'type': 'integer', 'minimum': 1, 'maximum': 100},
+                'after': {'type': 'string'},
+                'search_term': {'type': 'string'},
+            },
+            'additionalProperties': False,
+        },
+        executor=_exec_jobber_find_clients,
+        allowed_hosts=('api.getjobber.com',),
+        required_scope='clients:read',
+        max_response_bytes=2_097_152,
+    ),
+    ConnectorTool(
+        name='jobber.create_client',
+        connector_id='jobber',
+        description='Create a new Jobber client (one-way create only; never edits or deletes; write opt-in required).',
+        access_level='write',
+        input_schema={
+            'type': 'object',
+            'properties': {
+                'first_name': {'type': 'string'},
+                'last_name': {'type': 'string'},
+                'company_name': {'type': 'string'},
+                'is_company': {'type': 'boolean'},
+                'email': {'type': 'string'},
+                'phone': {'type': 'string'},
+            },
+            'additionalProperties': False,
+        },
+        executor=_exec_jobber_create_client,
+        allowed_hosts=('api.getjobber.com',),
+        required_scope='clients:write',
+        max_response_bytes=2_097_152,
+    ),
+    ConnectorTool(
+        name='jobber.find_requests',
+        connector_id='jobber',
+        description='Read Jobber work requests (for retry deduplication; read-only).',
+        access_level='read',
+        input_schema={
+            'type': 'object',
+            'properties': {
+                'first': {'type': 'integer', 'minimum': 1, 'maximum': 100},
+                'after': {'type': 'string'},
+                'client_id': {'type': 'string'},
+            },
+            'additionalProperties': False,
+        },
+        executor=_exec_jobber_find_requests,
+        allowed_hosts=('api.getjobber.com',),
+        required_scope='requests:read',
+        max_response_bytes=2_097_152,
+    ),
+    ConnectorTool(
+        name='jobber.create_request',
+        connector_id='jobber',
+        description='Create a new Jobber request for a client (one-way create only; never edits or deletes; write opt-in required).',
+        access_level='write',
+        input_schema={
+            'type': 'object',
+            'required': ['client_id', 'title'],
+            'properties': {
+                'client_id': {'type': 'string'},
+                'title': {'type': 'string'},
+                'property_id': {'type': 'string'},
+                'assessment_instructions': {'type': 'string'},
+                'assessment_start_at': {'type': 'string'},
+                'assessment_end_at': {'type': 'string'},
+            },
+            'additionalProperties': False,
+        },
+        executor=_exec_jobber_create_request,
+        allowed_hosts=('api.getjobber.com',),
+        required_scope='requests:write',
+        max_response_bytes=2_097_152,
     ),
 )
 

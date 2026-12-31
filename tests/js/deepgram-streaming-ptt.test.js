@@ -257,6 +257,21 @@ test('control: hands-free listening still delivers on end of utterance', async (
   assert(results.join('|') === 'hands free works', `delivered ${JSON.stringify(results)}`);
 });
 
+test('every Deepgram streaming WebSocket URL carries mip_opt_out=true', async () => {
+  const { stt } = load();
+  await startCall(stt);
+  const ws = latest();
+  const parsed = new URL(ws.url);
+  assert(
+    parsed.origin === 'wss://api.deepgram.com' && parsed.pathname === '/v1/listen',
+    `unexpected Deepgram WS endpoint: ${ws.url}`
+  );
+  assert(
+    parsed.searchParams.get('mip_opt_out') === 'true',
+    `expected mip_opt_out=true on Deepgram WS URL, got: ${ws.url}`
+  );
+});
+
 (async () => {
   let failed = 0;
   for (const c of cases) {
