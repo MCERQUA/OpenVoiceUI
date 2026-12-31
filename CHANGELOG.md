@@ -7,6 +7,8 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Business store: the health answer says when the last backup was made also after a restart and in every worker; it is read from
+  the newest backup file and checked once per file.
 - Voice: what you say is sent after 3.5 seconds of quiet, with every speech engine. Deepgram streaming ignored the
   "Silence before sending" setting and sent after 1.2 seconds, in the middle of a sentence. A profile or the setting can
   still make it shorter.

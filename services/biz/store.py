@@ -32,6 +32,7 @@ from pathlib import Path
 from services.biz import BIZ_API, BIZ_ENGINE_VERSION
 from services.biz import field_gate
 from services.biz import rules
+from services.biz.last_backup import newest_backup
 from services.biz.pages import PageRegistryMixin
 from services.biz.migrations import discover, script
 from services.biz.schema import (COLLECTION_RE, FIELD_RE, ID_RE, Registry, SchemaError,
@@ -1095,10 +1096,21 @@ class BizStore(PageRegistryMixin):
             'mode': 'read-only' if self.read_only else 'read-write', 'mode_reason': self.mode_reason,
             'engine_too_old': self.engine_too_old,
             'library_version': self.registry.library.get('library_version'),
-            'collections': self.collection_counts(), 'last_backup': self.last_backup,
+            'collections': self.collection_counts(), 'last_backup': self._last_backup(),
             'shell': BIZ_API, 'registered_pages': self._registered_count(),
             'packs': list(self.registry.enabled_packs), 'files': self._files_count(),
         }
+
+    def _last_backup(self):
+        """What this process knows, or the newest backup file when that is later (a restart, another worker)."""
+        known = self.last_backup
+        try:
+            on_disk = newest_backup(self.backup_dir)
+        except OSError:
+            return known
+        if on_disk and (known is None or on_disk['day'] > known.get('day', '')):
+            return on_disk
+        return known
 
     def _files_count(self):
         try:
