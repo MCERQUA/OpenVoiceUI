@@ -11,7 +11,7 @@ AUTH = {'X-Agent-Key': 'synthetic-agent'}
 CONTACTS = {'collection': 'contact', 'source': 'contacts.csv',
             'csv': '\ufeffCustomer Name,Mobile,Email,Memo\r\n'
                    '"Example, One",+1 (555) 010-0001,one@example.invalid,"  unlisted, note  "\r\n'
-                   'Duplicate,5550100001,,\r\n'
+                   '" example, ONE ",5550100001,,\r\n'
                    'Other,,ONE@EXAMPLE.INVALID,\r\n'
                    'Bad,,,,extra\r\nMissing,,,\r\n'}
 MAP = {'name': 'Customer Name', 'phone': 'Mobile', 'email': 'Email'}
@@ -80,15 +80,15 @@ def test_related_jobs_products_and_non_destructive_matching(store):
 
 def test_ambiguity_conflicts_and_private_raw_cells(store):
     for n in (1, 2, 3):
-        store.create('contact', {'name': str(n), 'phone': '555010000' + str(min(n, 2)),
+        store.create('contact', {'name': 'Ambiguous' if n > 1 else 'First', 'phone': '555010000' + str(min(n, 2)),
                                  'email': f'{n}@example.invalid'}, by='fixture')
     before = counts(store)
     body = dict(CONTACTS, mapping=MAP, csv='Customer Name,Mobile,Email,Memo\n'
                 'Conflict,5550100001,2@example.invalid,\nAmbiguous,5550100002,,\n'
-                'Private,5550100008,,4111 1111 1111 1111\nBad,abc,,\n')
+                'Private,5550100008,,4111 1111 1111 1111\n')
     report = run(store, body, False)
     assert [r['reason'] for r in report['rows']] == ['identity_conflict', 'ambiguous_identity',
-                                                     'card_number_refused', 'invalid_phone']
+                                                     'card_number_refused']
     assert counts(store) == before
 
 
@@ -156,9 +156,9 @@ def test_route_separate_apply_tenant_gate_and_verified_owner(client, store, monk
 
 
 def test_ambiguous_proposals_and_missing_columns_are_actionable(store):
-    proposal = run(store, dict(CONTACTS, csv='Customer Name,Mobile,Phone\nOne,5550100001,5550100002'))
+    proposal = run(store, dict(CONTACTS, csv='Customer Name,Email,E-mail\nOne,, '))
     assert proposal['proposed_mapping'] == {'name': 'Customer Name'}
-    assert proposal['missing'] == ['phone or email']
+    assert proposal['missing'] == ['phone, email or address']
     with pytest.raises(importer.ImportRefused) as err:
         run(store, dict(JOBS, mapping={'title': 'Task'}))
     assert err.value.detail == {'missing': ['job_number']}
@@ -185,3 +185,135 @@ def test_provenance_failure_rolls_back_record(store, monkeypatch):
     with pytest.raises(SchemaError, match='Provenance unavailable'):
         run(store, PRODUCTS, False)
     assert counts(store) == before
+
+
+def contact_rows(store):
+    with store._read() as conn:
+        return [json.loads(row[0]) for row in conn.execute(
+            "SELECT data FROM records WHERE collection='contact' ORDER BY rowid")]
+
+
+def test_split_names_company_and_first_valid_phone_are_reviewable(client, store):
+    body = dict(CONTACTS, csv='Last Name,First Name,Company,Phone,Mobile,Work Phone,Notes\n'
+                              ' Sample , Lee ,Example,5550100001 ext 2,5550100002,5550100003,Call later\n'
+                              ', ,Office,5550100004,,,\n')
+    proposed = client.post(BASE, json=body, headers=AUTH).get_json()
+    mapping = dict(name=['First Name', 'Last Name'], company_name='Company',
+                   phone=['Phone', 'Mobile', 'Work Phone'], notes='Notes')
+    assert proposed['proposed_mapping'] == mapping and not proposed['missing']
+    body['mapping'] = mapping
+    preview = client.post(BASE, json=body, headers=AUTH).get_json()
+    assert preview['new'] == 2 and not contact_rows(store)
+    result = client.post(BASE + '/apply', json=body, headers=AUTH).get_json()
+    assert result == dict(preview, dry_run=False)
+    first, second = contact_rows(store)
+    assert first['name'] == 'Lee Sample' and first['phone'] == '5550100002'
+    assert first['notes'] == 'Call later\nPhone: 5550100001 ext 2\nWork Phone: 5550100003'
+    assert second['name'] == second['company_name'] == 'Office'
+    with store._read() as conn:
+        events = conn.execute("SELECT diff FROM activity WHERE type='spreadsheet_import'").fetchall()
+    assert json.loads(events[0][0])['mapping'] == mapping
+    assert run(store, body, False)['matched'] == 2
+
+
+def test_address_only_contacts_match_trimmed_casefolded_name_and_address(store):
+    store.create('contact', {'name': 'Pat', 'address': ' 10 Way ', 'phone': '5550100001'}, by='fixture')
+    body = dict(CONTACTS, mapping=dict(name='Name', address='Address'),
+                csv='Name,Address\n PAT ,10 way\nSam,10 WAY\n sam , 10 Way \nSam,11 Way\nLee,\n')
+    result = run(store, body, False)
+    assert [r['reason'] for r in result['rows']] == [
+        'name_address', 'created', 'name_address', 'created', 'missing_identity']
+    assert result['summary'] == '5 customers in the file: 2 new, 2 already here, 1 needs a look.'
+    assert len(contact_rows(store)) == 3
+    assert run(store, dict(body, source='again.csv'), False)['new'] == 0
+
+
+def test_contact_bad_channels_are_preserved_in_notes(store):
+    body = dict(CONTACTS, mapping=MAP, csv='Customer Name,Mobile,Email,Memo\n'
+                'A,(512) 555-0100 ext 2,,\nB,,bad-email,\nC,5550100003,in@ valid,\n'
+                'D,invalid,valid@example.invalid,\nE,abc,abc,\n')
+    result = run(store, body, False)
+    assert result['new'] == 5
+    assert [r['reason'] for r in result['rows'][:4]] == [
+        'imported_without_phone', 'imported_without_email', 'imported_without_email', 'imported_without_phone']
+    assert result['rows'][4]['warnings'] == ['imported_without_phone', 'imported_without_email']
+    a, b, c, d, e = contact_rows(store)
+    assert 'phone' not in a and '(512) 555-0100 ext 2' in a['notes']
+    assert 'email' not in b and 'bad-email' in b['notes']
+    assert c['phone'] == '5550100003' and 'in@ valid' in c['notes']
+    assert d['email'] == 'valid@example.invalid' and 'invalid' in d['notes']
+    assert e['notes'] == 'Mobile: abc\nEmail: abc'
+    assert run(store, body, False)['matched'] == 5
+
+
+def test_household_conflict_requires_explicit_choice_and_replays_safely(store):
+    body = dict(CONTACTS, mapping=MAP, csv='Customer Name,Mobile,Email,Memo\n'
+                'First,5550100001,a@example.invalid,\nSecond,5550100001,b@example.invalid,\n'
+                'Third,5550100001,,\nRenamed,5550100001,A@EXAMPLE.INVALID,\n')
+    report = run(store, body, False)
+    assert (report['new'], report['matched'], report['same_phone_other_name']) == (1, 1, 2)
+    assert report['summary'] == '4 customers in the file: 1 new, 1 already here, 2 need a look.'
+    assert [r['reason'] for r in report['rows']] == [
+        'created', 'same_phone_other_name', 'same_phone_other_name', 'phone']
+    assert len(contact_rows(store)) == 1
+    create = dict(body, same_phone_other_name='create')
+    assert run(store, create)['new'] == 2 and len(contact_rows(store)) == 1
+    added = run(store, create, False)
+    assert added['new'] == added['same_phone_other_name'] == 2
+    assert [r['name'] for r in contact_rows(store)] == ['First', 'Second', 'Third']
+    assert run(store, create, False)['matched'] == 4
+    assert run(store, dict(create, source='another.csv'), False)['matched'] == 4
+    assert len(contact_rows(store)) == 3
+    # A job with no name or email cannot safely pick one of three household members.
+    assert run(store, JOBS)['rows'][0]['reason'] == 'ambiguous_identity'
+
+
+@pytest.mark.parametrize('changes,code', [
+    ({'mapping': dict(MAP, phone=[])}, 'mapping_invalid'),
+    ({'mapping': dict(MAP, name=['Mobile', 'Customer Name'])}, 'mapping_invalid'),
+    ({'mapping': dict(MAP, phone=['Mobile', 'Mobile'])}, 'mapping_invalid'),
+    ({'mapping': dict(MAP, name=['Customer Name', 'Absent'])}, 'unknown_column'),
+    ({'mapping': dict(MAP, phone=[None])}, 'mapping_invalid'),
+    ({'mapping': dict(MAP, email=['Email'])}, 'mapping_invalid'),
+    ({'same_phone_other_name': True}, 'invalid_sheet'),
+    ({'same_phone_other_name': []}, 'invalid_sheet'),
+    ({'same_phone_other_name': 'join'}, 'invalid_sheet'),
+    (dict(PRODUCTS, mapping=dict(name=['Item'], sku='SKU')), 'mapping_invalid'),
+    (dict(JOBS, mapping=dict(title='Task', job_number='Number', phone=['Mobile'])), 'mapping_invalid'),
+])
+def test_invalid_lists_and_household_policy_are_refused(store, changes, code):
+    before = counts(store)
+    with pytest.raises(importer.ImportRefused) as err:
+        run(store, {**CONTACTS, 'mapping': MAP, **changes}, False)
+    assert err.value.code == code
+    assert counts(store) == before
+
+
+def test_company_alone_and_address_collision(store):
+    body = dict(CONTACTS, csv='Company,Address\nFactory, 1 Way \n')
+    proposed = run(store, body)
+    assert proposed['missing'] == []
+    body['mapping'] = proposed['proposed_mapping']
+    assert run(store, body, False)['new'] == 1
+    assert contact_rows(store)[0]['name'] == 'Factory'
+    store.create('contact', {'name': 'factory', 'address': '1 way'}, by='fixture')
+    before = counts(store)
+    report = run(store, dict(body, source='fresh.csv'), False)
+    assert report['rows'][0]['reason'] == 'ambiguous_identity'
+    assert counts(store) == before
+
+
+def test_job_bad_channels_are_still_refused(store):
+    body = dict(JOBS, csv='Task,Number,Mobile,Email\nInstall,1,invalid,\nVisit,2,,invalid\n',
+                mapping=dict(JOBS['mapping'], email='Email'))
+    assert [r['reason'] for r in run(store, body)['rows']] == ['invalid_phone', 'invalid_email']
+
+
+def test_customer_count_summary_for_export(store):
+    rows = [f'Person {i},555010{i:04d}\n' for i in range(398)]
+    body = dict(CONTACTS, mapping={'name': 'Name', 'phone': 'Phone'},
+                csv='Name,Phone\n' + ''.join(rows + rows[:9] + ['Other,5550100000\n'] * 5))
+    result = run(store, body)
+    assert result['summary'] == '412 customers in the file: 398 new, 9 already here, 5 need a look.'
+    assert result['same_phone_other_name'] == 5
+    assert not contact_rows(store)

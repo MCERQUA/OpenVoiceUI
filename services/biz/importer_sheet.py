@@ -26,18 +26,24 @@ def _label(s):
 
 def _missing(collection, mapping):
     needed = [k for k in _REQUIRED[collection] if k not in mapping]
-    if collection == 'contact' and not {'phone', 'email'}.intersection(mapping):
-        needed.append('phone or email')
+    if collection == 'contact':
+        if 'company_name' in mapping and 'name' in needed:
+            needed.remove('name')
+        if not {'phone', 'email', 'address'}.intersection(mapping):
+            needed.append('phone, email or address')
     return needed
 
 
 def parse(body, *, dry_run):
-    if not isinstance(body, dict) or set(body) - {'source', 'collection', 'csv', 'mapping'}:
-        raise ImportRefused('invalid_sheet', 'Send only source, collection, csv and optional mapping. '
+    if not isinstance(body, dict) or set(body) - {'source', 'collection', 'csv', 'mapping', 'same_phone_other_name'}:
+        raise ImportRefused('invalid_sheet', 'Send source, collection, csv, optional mapping and contact conflict policy. '
                              'Export workbooks as UTF-8 CSV.')
     coll, source, text = (body.get(k) for k in ('collection', 'source', 'csv'))
     if not isinstance(coll, str) or coll not in _FIELDS:
         raise ImportRefused('unsupported_collection', 'Choose contact, job or product.')
+    policy = body.get('same_phone_other_name', 'skip')
+    if policy not in ('skip', 'create') or ('same_phone_other_name' in body and coll != 'contact'):
+        raise ImportRefused('invalid_sheet', 'For contacts, same_phone_other_name must be skip or create.')
     if (not isinstance(source, str) or not re.fullmatch(r'[^/\\\x00-\x1f]{1,160}\.csv', source, re.I)
             or contains_card_number(source)):
         raise ImportRefused('invalid_source', 'Supply a CSV filename without a path.')
@@ -66,22 +72,45 @@ def parse(body, *, dry_run):
         proposed = {}
         for field in _FIELDS[coll]:
             aliases = ('item', 'product name') if coll == 'product' and field == 'name' else _ALIASES.get(field, ())
+            if coll == 'contact' and field == 'phone':
+                aliases = (*aliases, 'mobile phone', 'work phone', 'home phone', 'cell phone', 'phone 1', 'phone 2')
+            if coll == 'contact' and field == 'company_name':
+                aliases = ('company',)
             matches = [h for h, label in zip(headers, labels) if label in (_label(field), *aliases)]
-            if len(matches) == 1:
+            if coll == 'contact' and field == 'name' and not matches:
+                parts = [headers[labels.index(f)] for f in ('first name', 'last name') if f in labels]
+                if parts:
+                    proposed[field] = parts
+            elif coll == 'contact' and field == 'phone' and len(matches) > 1:
+                proposed[field] = matches
+            elif len(matches) == 1:
                 proposed[field] = matches[0]
         return dict(collection=coll, source=source, headers=headers, fields=_FIELDS[coll], total=len(rows),
                     dry_run=True, proposed_mapping=proposed, missing=_missing(coll, proposed))
     mapping = body['mapping']
-    if (not isinstance(mapping, dict) or set(mapping) - set(_FIELDS[coll])
-            or any(not isinstance(v, str) for v in mapping.values()) or len(set(mapping.values())) != len(mapping)):
-        raise ImportRefused('mapping_invalid', 'Map each supported field to a different header.')
-    if set(mapping.values()) - set(headers):
+    if not isinstance(mapping, dict) or set(mapping) - set(_FIELDS[coll]):
+        raise ImportRefused('mapping_invalid', 'Use only supported fields.')
+    columns = {}
+    used = set()
+    for field, value in mapping.items():
+        if isinstance(value, str):
+            value = [value]
+        elif coll != 'contact' or field not in ('name', 'phone') or not isinstance(value, list):
+            raise ImportRefused('mapping_invalid', 'Only contact name and phone accept header lists.')
+        if (not value or any(not isinstance(h, str) for h in value)
+                or len(set(value)) != len(value) or used.intersection(value)):
+            raise ImportRefused('mapping_invalid', 'Map each header once and use nonempty header lists.')
+        columns[field] = value
+        used.update(value)
+    unknown = used.difference(headers)
+    if unknown:
         raise ImportRefused('unknown_column', 'Mapped column absent from the export.',
-                            {'fields': [k for k, v in mapping.items() if v not in headers]})
+                            {'fields': [k for k, v in columns.items() if unknown.intersection(v)]})
     missing = _missing(coll, mapping)
     if missing:
         raise ImportRefused('missing_columns', 'Map required columns: ' + ', '.join(missing), {'missing': missing})
-    return dict(source=source, collection=coll, mapping=mapping, headers=headers, rows=rows)
+    return dict(source=source, collection=coll, mapping=mapping, columns=columns, headers=headers, rows=rows,
+                same_phone_other_name=policy)
 
 
 def _phone(value):
@@ -94,61 +123,124 @@ def _phone(value):
 
 
 def _keys(coll, data):
-    fields = {'contact': ('phone', 'email'), 'job': ('job_number',), 'product': ('sku',)}[coll]
-    for field in fields:
-        if not isinstance(data.get(field), str):
-            continue
-        value = data[field].strip()
-        if field == 'phone':
-            value = _phone(value)
-        elif field == 'email':
-            value = value.casefold()
-        if value:
-            yield field, value
+    if coll == 'contact':
+        phone = _phone(data.get('phone') or '')
+        email = (data.get('email') or '').strip().casefold()
+        name = (data.get('name') or '').strip().casefold()
+        address = (data.get('address') or '').strip().casefold()
+        if phone:
+            yield 'phone', phone
+            if name:
+                yield 'phone_name', (phone, name)
+        if email:
+            yield 'email', email
+        if name and address:
+            yield 'name_address', (name, address)
+    else:
+        field = 'job_number' if coll == 'job' else 'sku'
+        value = data.get(field)
+        if isinstance(value, str) and value.strip():
+            yield field, value.strip()
 
 
 class _Skip(Exception):
     """A bad row must not cause an arbitrary match or conceal the reason."""
 
 
+def _unique(matches: set) -> str | None:
+    if len(matches) > 1:
+        raise _Skip('ambiguous_identity')
+    return next(iter(matches), None)
+
+
 def _match(index, coll, data):
-    found, reason = None, None
-    for key in _keys(coll, data):
-        matches = index.get(key)
-        if matches:
-            if len(matches) > 1:
-                raise _Skip('ambiguous_identity')
-            rid = next(iter(matches))
-            if found is not None and rid != found:
+    keys = dict(_keys(coll, data))
+    if coll != 'contact':
+        field, value = next(iter(keys.items()))
+        return _unique(index.get((field, value), set())), field
+
+    def find(field: str) -> set:
+        return index.get((field, keys.get(field)), set())
+
+    phones, emails = find('phone'), find('email')
+    if phones:
+        if emails:
+            candidates = phones.intersection(emails)
+            if not candidates:
                 raise _Skip('identity_conflict')
-            if found is None:
-                found, reason = rid, key[0]
-    return found, reason
+            return _unique(candidates), 'phone'
+        # Jobs do not supply customer names. Never pick a household member for them.
+        if 'phone_name' not in keys:
+            return _unique(phones), 'phone'
+        same_name = find('phone_name')
+        if not same_name:
+            return None, 'same_phone_other_name'
+        return _unique(same_name), 'phone'
+    if 'phone' in keys or 'email' in keys:
+        return _unique(emails), 'email'
+    return _unique(find('name_address')), 'name_address'
+
+
+def _contact_data(sheet: dict, raw: dict, data: dict) -> list[str]:
+    """Preserve unusable contact channels without putting them in a sendable field."""
+    if 'name' not in data and data.get('company_name'):
+        data['name'] = data['company_name']
+    notes = [data['notes']] if 'notes' in data else []
+    warnings = []
+    for h in sheet['columns'].get('phone', []):
+        value = raw[h].strip()
+        if not value:
+            continue
+        if 'phone' not in data and len(value) <= 40 and _phone(value):
+            data['phone'] = value
+        else:
+            notes.append(f'{h}: {raw[h]}')
+    if 'phone' not in data and any(raw[h].strip() for h in sheet['columns'].get('phone', [])):
+        warnings.append('imported_without_phone')
+    email = data.get('email')
+    if email and (len(email) > 320 or not re.fullmatch(r'[^@\s]+@[^@\s]+', email)):
+        h = sheet['mapping']['email']
+        notes.append(f'{h}: {raw[h]}')
+        del data['email']
+        warnings.append('imported_without_email')
+    if notes:
+        data['notes'] = '\n'.join(notes)
+    if not warnings and not {'phone', 'email', 'address'}.intersection(data):
+        raise _Skip('missing_identity')
+    return warnings
 
 
 def _data(sheet, raw, index):
     coll = sheet['collection']
-    data = {k: raw[h].strip() for k, h in sheet['mapping'].items() if raw[h].strip()}
+    data = {}
+    for field, columns in sheet['columns'].items():
+        if coll == 'contact' and field == 'phone':
+            continue
+        value = ' '.join(raw[h].strip() for h in columns if raw[h].strip())
+        if value:
+            data[field] = value
+    warnings = _contact_data(sheet, raw, data) if coll == 'contact' else []
     if any(k not in data for k in _REQUIRED[coll]):
         raise _Skip('missing_required_value')
-    if 'phone' in data and not _phone(data['phone']):
-        raise _Skip('invalid_phone')
-    if 'email' in data and not re.fullmatch(r'[^@\s]+@[^@\s]+', data['email']):
-        raise _Skip('invalid_email')
-    if {'phone', 'email'}.intersection(sheet['mapping']) and not {'phone', 'email'}.intersection(data):
-        raise _Skip('missing_identity')
-    if coll == 'job' and ('phone' in data or 'email' in data):
-        contact, _ = _match(index, 'contact', data)
-        if not contact:
-            raise _Skip('contact_not_found')
-        data.pop('phone', None)
-        data.pop('email', None)
-        data['contact_id'] = contact
+    if coll == 'job':
+        if 'phone' in data and not _phone(data['phone']):
+            raise _Skip('invalid_phone')
+        if 'email' in data and not re.fullmatch(r'[^@\s]+@[^@\s]+', data['email']):
+            raise _Skip('invalid_email')
+        if {'phone', 'email'}.intersection(sheet['mapping']) and not {'phone', 'email'}.intersection(data):
+            raise _Skip('missing_identity')
+        if 'phone' in data or 'email' in data:
+            contact, _ = _match(index, 'contact', data)
+            if not contact:
+                raise _Skip('contact_not_found')
+            data.pop('phone', None)
+            data.pop('email', None)
+            data['contact_id'] = contact
     if 'unit_cost' in data:
         if not re.fullmatch(r'[0-9]{1,10}(?:\.[0-9]{1,4})?', data['unit_cost']):
             raise _Skip('invalid_unit_cost')
         data['unit_cost'] = float(data['unit_cost'])
-    return data
+    return data, warnings
 
 
 def _record_row(store, conn, sheet, row, n, index, seen, by, agent):
@@ -161,10 +253,13 @@ def _record_row(store, conn, sheet, row, n, index, seen, by, agent):
     event = dict(source=source, row_number=n, row=raw, mapping=sheet['mapping'])
     ref = 'sheet:' + hashlib.sha256(json.dumps(event, sort_keys=True).encode()).hexdigest()
     if ref in seen:
-        return 'matched', 'already_imported'
+        return 'matched', 'already_imported', []
 
-    data = _data(sheet, raw, index)
+    data, warnings = _data(sheet, raw, index)
     rid, reason = _match(index, coll, data)
+    household = reason == 'same_phone_other_name'
+    if household and sheet['same_phone_other_name'] == 'skip':
+        return 'skipped', reason, warnings
     outcome = 'matched'
     if rid and coll == 'job' and 'contact_id' in data:
         linked = store.get_on(conn, coll, rid)['data'].get('contact_id')
@@ -182,17 +277,21 @@ def _record_row(store, conn, sheet, row, n, index, seen, by, agent):
         rid = rec['id']
         for key in _keys(coll, rec['data']):
             index[key].add(rid)
-        outcome, reason = 'new', 'created'
+        outcome = 'new'
+        if not household:
+            reason = warnings[0] if warnings else 'created'
     store.note_activity(collection=coll, record_id=rid, type_='spreadsheet_import', by=by,
                         source={'channel': 'import', 'ref': ref}, diff=event, conn=conn)
     seen.add(ref)
-    return outcome, reason
+    return outcome, reason, warnings
 
 
 def load(store, sheet, *, dry_run, by, agent):
     coll, source = sheet['collection'], sheet['source']
     report = dict(collection=coll, source=source, dry_run=dry_run, total=len(sheet['rows']),
                   new=0, matched=0, skipped=0, rows=[])
+    if coll == 'contact':
+        report['same_phone_other_name'] = 0
     # BEGIN IMMEDIATE covers matching, creates AND matched-row provenance across workers.
     with store._tx() as conn:
         index = defaultdict(set)
@@ -205,9 +304,20 @@ def load(store, sheet, *, dry_run, by, agent):
                                            (coll,))}
         for n, row in enumerate(sheet['rows'], 2):
             try:
-                outcome, reason = _record_row(store, conn, sheet, row, n, index, seen, by, agent)
+                outcome, reason, warnings = _record_row(store, conn, sheet, row, n, index, seen, by, agent)
             except _Skip as exc:
-                outcome, reason = 'skipped', str(exc)
+                outcome, reason, warnings = 'skipped', str(exc), []
             report[outcome] += 1
-            report['rows'].append(dict(row=n, outcome=outcome, reason=reason))
+            if reason == 'same_phone_other_name':
+                report['same_phone_other_name'] += 1
+            result = dict(row=n, outcome=outcome, reason=reason)
+            if warnings:
+                result['warnings'] = warnings
+            report['rows'].append(result)
+    label = {'contact': 'customer', 'job': 'job', 'product': 'product'}[coll]
+    if report['total'] != 1:
+        label += 's'
+    need = 'needs' if report['skipped'] == 1 else 'need'
+    report['summary'] = (f"{report['total']} {label} in the file: {report['new']} new, "
+                         f"{report['matched']} already here, {report['skipped']} {need} a look.")
     return report
