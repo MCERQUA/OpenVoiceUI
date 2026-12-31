@@ -329,10 +329,40 @@ class TestJobberCatalogAndOAuth:
         app_creds = {'client_id': 'jb-client-id-a1', 'client_secret': client_secret}
         mp.setattr(vault.requests, 'post', lambda url, **kw: _Resp(200, {'error': 'bad_refresh_token'}))
         assert vault._token_request(cat['oauth'], app_creds, {'grant_type': 'refresh_token'})['_provider_rejected'] is True
-        mp.setattr(vault.requests, 'post', lambda url, **kw: _Resp(401, {}))
-        assert vault._token_request(cat['oauth'], app_creds, {'grant_type': 'refresh_token'})['_provider_rejected'] is True
-        mp.setattr(vault.requests, 'post', lambda url, **kw: _Resp(403, {'error': 'access_denied'}))
-        assert vault._token_request(cat['oauth'], app_creds, {'grant_type': 'refresh_token'})['_provider_rejected'] is True
+        for status, body, gone in [
+            (401, {'error': 'invalid_grant'}, True),
+            (401, {'message': 'The refresh token is not valid'}, True),
+            (400, {'error': 'x', 'error_description': 'Refresh token has been revoked'}, True),
+            # OUR app details or the request are wrong: every client would be cut off at once
+            (401, {'error': 'invalid_client'}, False),
+            (400, {'error': 'invalid_client', 'error_description': 'refresh token client expired'}, False),
+            (400, {'error': 'unauthorized_client'}, False),
+            (400, {'error': 'invalid_request', 'error_description': 'refresh_token is missing'}, False),
+            (403, {'error': 'access_denied'}, False),
+            (401, {}, False),
+            (429, {'error': 'invalid_grant'}, False),
+        ]:
+            mp.setattr(vault.requests, 'post', lambda url, _r=_Resp(status, body), **kw: _r)
+            got = vault._token_request(cat['oauth'], app_creds, {'grant_type': 'refresh_token'})
+            assert got['_provider_rejected'] is gone, (status, body)
+
+        # Jobber answers in plain text, not JSON (measured 2026-12-31 with a made-up app)
+        class _Plain:
+            status_code, ok = 401, False
+
+            def __init__(self, text):
+                self.text = text
+
+            def json(self):
+                raise ValueError('not json')
+
+        for text, gone in [
+            ('The provided client id and secret do not match an existing application', False),
+            ('The refresh token is not valid', True),
+        ]:
+            mp.setattr(vault.requests, 'post', lambda url, _r=_Plain(text), **kw: _r)
+            got = vault._token_request(cat['oauth'], app_creds, {'grant_type': 'refresh_token'})
+            assert got['_provider_rejected'] is gone, text
 
 
 class TestJobberOneWayMcpTools:

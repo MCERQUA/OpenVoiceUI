@@ -2491,6 +2491,24 @@ def build_oauth_url(cred_id: str, username: str, domain: str) -> Optional[str]:
     return oauth_cfg['auth_url'] + '?' + urllib.parse.urlencode(params)
 
 
+# Answers that say OUR app details or the request are wrong. They hit every client of that service at once
+# and go away when we repair the setting, so they must never mark a client's own sign-in as gone.
+_NOT_THE_GRANT = {'invalid_client', 'unauthorized_client', 'invalid_request', 'unsupported_grant_type',
+                  'invalid_scope', 'temporarily_unavailable', 'server_error', 'slow_down'}
+_GRANT_CODES = {'invalid_grant', 'invalid_refresh_token', 'bad_refresh_token', 'token_revoked', 'token_expired',
+                'refresh_token_expired', 'refresh_token_revoked'}
+_GRANT_TEXT_RE = re.compile(r'refresh[ _-]?token[^.]{0,60}(invalid|not valid|expired|revoked|rejected|already)'
+                            r'|(invalid|expired|revoked)[^.]{0,30}(refresh[ _-]?token|grant)', re.I)
+
+
+def _grant_rejected(code: str, text: str) -> bool:
+    """True only when the provider says the saved sign-in itself is no longer good."""
+    code = str(code or '').strip().lower()
+    if code in _NOT_THE_GRANT:
+        return False
+    return code in _GRANT_CODES or bool(_GRANT_TEXT_RE.search(str(text or '')[:500]))
+
+
 def _token_request(oauth_cfg: dict, app_creds: dict, data: dict) -> dict:
     """POST to the provider's token endpoint. Returns the parsed token dict,
     or {'error': ...}.
@@ -2520,16 +2538,11 @@ def _token_request(oauth_cfg: dict, app_creds: dict, data: dict) -> dict:
     if not isinstance(body, dict):
         body = {}
     err_code = str(body.get('error') or '').strip()
-    is_temp = err_code.lower() in ('temporarily_unavailable', 'server_error')
     if resp.status_code != 200:
         detail = body.get('error_description') or err_code or (resp.text or '')[:200]
-        has_oauth_err = bool(err_code or body.get('error_description') or body.get('message'))
         provider_rejected = (
-            not is_temp
-            and (
-                resp.status_code == 401
-                or (resp.status_code in (400, 403) and has_oauth_err)
-            )
+            resp.status_code in (400, 401, 403)
+            and _grant_rejected(err_code, body.get('error_description') or body.get('message') or resp.text)
         )
         return {
             'error': f'Token exchange failed: {resp.status_code} {detail}',
@@ -2538,7 +2551,7 @@ def _token_request(oauth_cfg: dict, app_creds: dict, data: dict) -> dict:
         }
     if not body.get('access_token'):
         detail = body.get('error_description') or err_code or 'no access token'
-        provider_rejected = bool(err_code) and not is_temp
+        provider_rejected = _grant_rejected(err_code, detail)
         return {
             'error': f'Token exchange failed: {detail}',
             'error_code': err_code or 'missing_access_token',
