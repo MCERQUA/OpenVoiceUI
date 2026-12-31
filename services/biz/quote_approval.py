@@ -1,4 +1,4 @@
-"""A one-use capability over an issued estimate. No pricing, notification or payment."""
+"""A one-use capability over an issued estimate. No pricing or payment."""
 import base64
 import hashlib
 import io
@@ -6,10 +6,10 @@ import json
 import re
 import secrets
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
-from services.biz import importer, quoting_view as view
+from services.biz import importer, quoting_view as view, rules
 
 _CHANGED = 'This quote has changed or been replaced. Please request the latest quote.'
 _MISSING = 'This quote link is unavailable. Please ask the business for a new link.'
@@ -42,7 +42,7 @@ def _money(amount):
     return format(value, '.2f')
 
 
-def _engine(store, record):
+def _engine(store, record, *, issued_link):
     """Cross-check even before the next import. Only process the linked source job."""
     root = view.resolve_workspace()
     doc, _ = view._read_json(root, view.JOBS_REL, view.MAX_JOBS_BYTES)
@@ -56,19 +56,29 @@ def _engine(store, record):
     if len(jobs) != 1:
         raise Refused(409, _CHANGED)
     try:
+        job = jobs[0]
+        if (job.get('status') in ('cancelled', 'canceled', 'declined')
+                or any(isinstance(e, dict) and e.get('type') == 'declined'
+                       and e.get('quote') in (None, '', label) for e in job.get('activity', []))):
+            raise Refused(409, _CHANGED)
         plan = importer.build_plan({importer.SRC_JOBS: {**doc, 'jobs': jobs}})
         match = plan.quotes.get(ref)
-        if (plan.jobs_tenant != store.tenant or not match or match['status'] != 'issued'
+        # A logged delivery advances the engine status without editing the issued document.
+        allowed = ('issued', 'sent') if issued_link else ('issued',)
+        if (plan.jobs_tenant != store.tenant or not match or match['status'] not in allowed
                 or any(int(q['version_label'][1:]) > int(label[1:]) for q in plan.quotes.values())
                 or any(record['data'].get(k) != v for k, v in match.items()
-                       if k not in ('job_id', 'contact_id'))):
+                       if k not in ('job_id', 'contact_id', 'status', 'sent_at'))):
             raise Refused(409, _CHANGED)
-        return next(q for q in jobs[0]['quotes'] if q['no'] == label)
+        quote = next(q for q in job['quotes'] if q['no'] == label)
+        if quote.get('status') in ('cancelled', 'canceled', 'declined'):
+            raise Refused(409, _CHANGED)
+        return quote
     except (importer.ImportRefused, ValueError, TypeError, KeyError, AttributeError, OverflowError):
         raise Refused(409, _CHANGED) from None
 
 
-def _current(store, conn, rid):
+def _current(store, conn, rid, *, issued_link=False):
     record = store.get_on(conn, 'estimate', rid)
     data = record['data']
     source = record['source'] or {}
@@ -76,7 +86,8 @@ def _current(store, conn, rid):
             or source.get('channel') != 'import' or not source.get('ref')
             or data.get('status') != 'issued' or data.get('frozen') is not True):
         raise Refused(409, _CHANGED)
-    if store.get_on(conn, 'job', data['job_id'])['archived_at']:
+    job = store.get_on(conn, 'job', data['job_id'])
+    if job['archived_at'] or job['data'].get('status') in ('cancelled', 'canceled', 'declined'):
         raise Refused(409, _CHANGED)
     for row in conn.execute("""SELECT data FROM records WHERE collection='estimate'
             AND id<>? AND json_extract(data,'$.job_id')=?""", (rid, data['job_id'])):
@@ -96,17 +107,33 @@ def _current(store, conn, rid):
         if version != 1 or archived or any(item.get(k) != line[v] for k, v in
                 (('amount', 'amount'), ('rate', 'rate'), ('qty', 'quantity'), ('unit', 'unit'))):
             raise Refused(409, _CHANGED)
-    return data, _engine(store, record)
+    return data, _engine(store, record, issued_link=issued_link)
+
+
+def _source_fields(quote):
+    # The importer's content hash does not cover these. Preserve absence separately
+    # so removal cannot silently fall back to a matching company or rate-card default.
+    fields = {k: quote[k] for k in ('terms', 'currency', 'valid_until') if k in quote}
+    if any(not isinstance(value, str) for value in fields.values()):
+        raise Refused(409, _CHANGED)
+    return fields
+
+
+def _currency(fields):
+    if 'currency' in fields:
+        return fields['currency']
+    card, _ = view._read_json(view.resolve_workspace(), view.RATECARD_REL, view.MAX_SMALL_BYTES)
+    return card.get('currency') if isinstance(card, dict) else None
 
 
 def _snapshot(data, quote):
     root = view.resolve_workspace()
     company, _ = view._read_json(root, view.COMPANY_REL, view.MAX_SMALL_BYTES)
-    card, _ = view._read_json(root, view.RATECARD_REL, view.MAX_SMALL_BYTES)
+    fields = _source_fields(quote)
     company = company if isinstance(company, dict) else {}
     business = company.get('company')
     name = business.get('name') if isinstance(business, dict) else None
-    currency = quote.get('currency') or (card.get('currency') if isinstance(card, dict) else None)
+    currency = _currency(fields)
     if not isinstance(name, str) or not name.strip() or not re.fullmatch('[A-Z]{3}', str(currency)):
         raise Refused(409, 'The business name and quote currency are required.')
     image = view._load_logo(root, company)
@@ -124,7 +151,7 @@ def _snapshot(data, quote):
     validity, _ = view.validity(quote, company)
     return dict(business_name=name, logo=logo, currency=currency, number=data['version_label'],
                 title=data['title'], items=items, subtotal=_money(data['subtotal']), total=_money(data['total']),
-                valid_until=validity, terms=quote.get('terms') if isinstance(quote.get('terms'), str) else None,
+                valid_until=validity, terms=fields.get('terms'), _source_fields=fields,
                 content_hash=data['content_hash'])
 
 
@@ -139,10 +166,11 @@ def issue(store, rid, actor, ttl):
         expires = stamp + ttl
         if snap['valid_until']:
             try:
-                end = date.fromisoformat(snap['valid_until'])
-            except ValueError:
+                end = date.fromisoformat(snap['valid_until']) + timedelta(days=1)
+                zone = rules.zone(rules.zone_report(conn)['business']) or timezone(timedelta(hours=-12))
+                expires = min(expires, int(datetime.combine(end, datetime.min.time(), zone).timestamp()))
+            except (OverflowError, ValueError):
                 raise Refused(409, 'The quote validity date is invalid.') from None
-            expires = min(expires, int(datetime.combine(end, datetime.min.time(), timezone.utc).timestamp()) + 86400)
         if expires <= stamp:
             raise Refused(410, 'This quote has expired.')
         token, lid = secrets.token_urlsafe(32), secrets.token_hex(16)
@@ -171,15 +199,13 @@ def manage(store, lid, revoke=False):
     with (store._tx() if revoke else store._read()) as conn:
         row = _lookup(conn, store.tenant, lid=lid)
         if revoke and not row['revoked_at']:
-            if row['decision']:
-                raise Refused(409, 'This quote has already been answered.')
             conn.execute('UPDATE quote_approval_links SET revoked_at=? WHERE link_id=?', (now(), lid))
             row = _lookup(conn, store.tenant, lid=lid)
         return {k: row[k] for k in ('link_id', 'estimate_id', 'content_hash', 'snapshot_sha256',
                                     'expires_at', 'revoked_at', 'decision', 'signature', 'signed_at')}
 
 
-def visit(store, token, body=None):
+def visit(store, token, body=None, *, notify=None):
     """BEGIN IMMEDIATE serializes the receipt and estimate transition across workers and sibling links."""
     if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
         raise Refused(404, _MISSING)
@@ -188,20 +214,27 @@ def visit(store, token, body=None):
         signature = body.get('signature')
         if (set(body) != {'decision', 'signature', 'content_hash'} or body['decision'] not in ('approve', 'decline')
                 or not isinstance(signature, str) or not 1 <= len(signature.strip()) <= 120
+                or '<' in signature or '>' in signature
                 or not signature.isprintable() or not any(c.isalpha() for c in signature)):
             raise Refused(400, 'Choose approve or decline and type your name.')
     with (store._tx() if body is not None else store._read()) as conn:
         row = _lookup(conn, store.tenant, token=token)
-        if row['decision']:
-            raise Refused(409, 'This quote has already been answered.')
-        if row['revoked_at'] or now() >= row['expires_at']:
+        cutoff = row['expires_at'] + (90 * 86400 if row['decision'] else 0)
+        if row['revoked_at'] or now() >= cutoff:
             raise Refused(410, 'This link has expired or been revoked. Please request a new link.')
-        rid = row['estimate_id']
-        data, quote = _current(store, conn, rid)
+        if _hash(row['snapshot']) != row['snapshot_sha256']:
+            raise Refused(409, _CHANGED)
         snap = json.loads(row['snapshot'])
-        if (_hash(row['snapshot']) != row['snapshot_sha256'] or data['content_hash'] != row['content_hash']
-                or snap['terms'] != (quote.get('terms') if isinstance(quote.get('terms'), str) else None)
-                or (quote.get('valid_until') and quote['valid_until'] != snap['valid_until'])):
+        fields = snap.pop('_source_fields', None)
+        if row['decision']:
+            if body is not None:
+                raise Refused(409, 'This quote has already been answered.')
+            receipt = {key: row[key] for key in ('decision', 'signature', 'signed_at')}
+            return {'quote': snap, 'receipt': receipt}
+        rid = row['estimate_id']
+        data, quote = _current(store, conn, rid, issued_link=True)
+        if (data['content_hash'] != row['content_hash'] or fields != _source_fields(quote)
+                or _currency(fields) != snap['currency']):
             raise Refused(409, _CHANGED)
         if body is None:
             return {'quote': snap}
@@ -213,4 +246,8 @@ def visit(store, token, body=None):
         store.update('estimate', rid, patch, expected_version=1, by='quote-visitor', conn=conn)
         conn.execute('UPDATE quote_approval_links SET decision=?,signature=?,signed_at=? WHERE link_id=?',
                      (body['decision'], signature.strip(), signed, row['link_id']))
-    return dict(heading='Quote approved' if accepted else 'Quote declined', message='Your response has been recorded.')
+    receipt = dict(decision=body['decision'], signature=signature.strip(), signed_at=signed)
+    if notify:
+        notify(store.tenant, row['link_id'], rid, snap['number'], receipt)
+    return dict(heading='Quote approved' if accepted else 'Quote declined', receipt=receipt,
+                message='Your response has been recorded.')

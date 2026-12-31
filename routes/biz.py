@@ -599,7 +599,11 @@ def _authenticate():
     # Quote capabilities are independent of every ambient login and sandbox header.
     # Resolve the fixed store here, as for the authenticated business endpoints.
     if request.endpoint in ('biz.visitor_quote', 'biz.submit_approval'):
-        if not re.fullmatch(r'[A-Za-z0-9_-]{43}', request.headers.get('X-Quote-Token', '')):
+        from routes.biz_quote_approval import limited
+        token = request.headers.get('X-Quote-Token', '')
+        if limited(token):
+            return jsonify(message='Too many attempts. Please try again in a minute.'), 429, {'Retry-After': '60'}
+        if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
             return jsonify(message='Use the private link supplied by the business.'), 403
         try:
             g.biz_store = get_store()

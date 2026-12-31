@@ -83,7 +83,7 @@
         <p id="notice">Type your name to sign your response. You can submit only once.</p>
         <label for="signature">Full name</label>
         <input id="signature" name="signature" required maxlength="120" autocomplete="off"
-               pattern=".*\S.*" aria-describedby="notice problem">
+               pattern="[^&lt;&gt;]*[^\s&lt;&gt;][^&lt;&gt;]*" aria-describedby="notice problem">
         <p id="problem" role="alert" hidden></p>
         <div class="actions">
           <button type="button" name="decision" value="approve">Approve quote</button>
@@ -96,7 +96,6 @@
     (() => {
       'use strict';
       let token = location.hash.slice(1);
-      history.replaceState(null, '', location.pathname);
       const byId = id => document.getElementById(id);
       const article = document.querySelector('article');
       const form = document.querySelector('form');
@@ -105,14 +104,24 @@
       const missing = 'Please ask the business for a new link.';
       const present = value => value != null && value !== '';
 
-      function finish(heading, message) {
+      function finish(heading, message, readOnly = false) {
         token = '';
         form.reset();
-        article.remove();
+        if (readOnly) form.remove();
+        else article.remove();
         byId('heading').textContent = heading;
         byId('message').textContent = message;
         byId('status').hidden = false;
         byId('heading').focus();
+      }
+
+      function showReceipt(data) {
+        const receipt = data.receipt;
+        if (!receipt) return finish(data.heading || 'Response received',
+                                    data.message || 'Your decision was recorded.', true);
+        const action = receipt.decision === 'approve' ? 'Approved' : 'Declined';
+        finish('Quote ' + action.toLowerCase(),
+               action + ' by ' + receipt.signature + ' on ' + receipt.signed_at.slice(0, 10) + ' (UTC)', true);
       }
 
       function lineItem(item) {
@@ -161,7 +170,7 @@
             signature: signature.value.trim(), decision, content_hash: hash
           });
           if (ok) {
-            finish(data.heading || 'Response received', data.message || 'Your decision was recorded.');
+            showReceipt(data);
           } else if (status === 400 || status === 422) {
             byId('problem').textContent = data.message || 'Check your name and try again.';
             byId('problem').hidden = false;
@@ -204,6 +213,7 @@
           for (const button of buttons) button.addEventListener('click', () => decide(button.value, q.content_hash));
           byId('status').hidden = true;
           article.hidden = false;
+          if (data.receipt) showReceipt(data);
         } catch {
           finish('Quote unavailable', 'Please reopen the link from your original message.');
         }

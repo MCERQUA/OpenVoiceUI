@@ -189,7 +189,7 @@ def test_brand_and_validity_frozen_at_issue(qworld):
     quote = a.call('GET', PUBLIC + '/quote', headers=header(link)).json['quote']
     assert quote['logo'].startswith('data:image/png;base64,')
     assert quote['business_name'] == info['company']['name']
-    assert link['expires_at'] == datetime.fromisoformat(quote['valid_until'] + 'T00:00:00+00:00').timestamp() + 86400
+    assert link['expires_at'] == datetime.fromisoformat(quote['valid_until'] + 'T00:00:00+00:00').timestamp() + 36 * 3600
     assert a.owner('POST', issue(rid), json={}).status_code == 409
 
 
@@ -204,3 +204,161 @@ def test_unpublished_engine_edits_block_approval(qworld):
     assert decide(a, link).status_code == 409
     assert a.owner('POST', issue(rid), json={}).status_code == 409
     assert a.owner('GET', private(link)).json['signed_at'] is None
+
+
+@pytest.fixture(autouse=True)
+def notices(monkeypatch):
+    """No test may contact a real agent."""
+    from routes import review_links
+    out = []
+    monkeypatch.setattr(review_links, '_NOTIFY_SYNC', True)
+    monkeypatch.setattr(review_links, '_deliver_notice', lambda *args: out.append(args))
+    return out
+
+
+def edit_source(a, edit):
+    path = a.ws / 'business/jobs.json'
+    doc = json.loads(path.read_text())
+    job = doc['jobs'][0]
+    edit(job, job['quotes'][0])
+    path.write_text(json.dumps(doc))
+
+
+@pytest.mark.parametrize('change', [
+    'store-cancelled', 'job-cancelled', 'declined', 'currency', 'rate-card-currency',
+    'validity-removed', 'terms-type', 'terms-changed', 'terms-removed',
+])
+def test_frozen_fields_and_job_state(qworld, change):
+    a = qworld['a']
+    db, rid = seed(a)
+    if change == 'validity-removed':
+        edit_source(a, lambda j, q: q.update(valid_until='2099-01-01'))
+    if change in ('terms-changed', 'terms-removed'):
+        edit_source(a, lambda j, q: q.update(terms='On completion'))
+    if change == 'currency':
+        edit_source(a, lambda j, q: q.update(currency='CAD'))
+    link = mint(a, rid)
+    if change == 'store-cancelled':
+        db.update('job', rows(db, 'job')[0][0], {'status': 'cancelled'}, expected_version=1, by='owner')
+    elif change == 'rate-card-currency':
+        from services.biz.quoting_view import RATECARD_REL
+        path = a.ws / RATECARD_REL
+        path.write_text(json.dumps({**json.loads(path.read_text()), 'currency': 'CAD'}))
+    else:
+        edit_source(a, {
+            'job-cancelled': lambda j, q: j.update(status='cancelled'),
+            'declined': lambda j, q: j['activity'].append({'type': 'declined', 'quote': 'Q1'}),
+            'currency': lambda j, q: q.update(currency='USD'),
+            'validity-removed': lambda j, q: q.pop('valid_until'),
+            'terms-type': lambda j, q: q.update(terms=['Replaced']),
+            'terms-changed': lambda j, q: q.update(terms='Before work'),
+            'terms-removed': lambda j, q: q.pop('terms'),
+        }[change])
+    decision = decide(a, link)
+    read = a.call('GET', PUBLIC + '/quote', headers=header(link))
+    assert decision.status_code == read.status_code == 409
+    assert 'has changed' in decision.json['message']
+    assert rows(db, 'estimate')[0][1]['status'] == 'issued'
+
+
+def test_sent_after_issue_stays_approvable(qworld):
+    a = qworld['a']
+    db, rid = seed(a)
+    link = mint(a, rid)
+    edit_source(a, lambda j, q: j['activity'].append({'type': 'sent', 'at': q['issued_at'], 'quote': 'Q1'}))
+    assert a.call('GET', PUBLIC + '/quote', headers=header(link)).status_code == 200
+    assert decide(a, link).status_code == 200
+
+
+@pytest.mark.parametrize('signature', ['A < B', 'A > B'])
+def test_refuse_angle_brackets(qworld, signature, notices):
+    a = qworld['a']
+    db, rid = seed(a)
+    assert decide(a, mint(a, rid), signature=signature).status_code == 400
+    assert not notices
+
+
+@pytest.mark.parametrize('zone,hour', [(None, 12), ('America/Phoenix', 7), ('America/Chicago', 5)])
+def test_end_of_local_day(qworld, monkeypatch, zone, hour):
+    a = qworld['a']
+    db, rid = seed(a)
+    if zone:
+        db.create('company', {'name': 'Synthetic business', 'timezone': zone}, by='owner')
+    edit_source(a, lambda j, q: q.update(valid_until='2031-07-12'))
+    midnight = int(datetime(2031, 7, 13, tzinfo=timezone.utc).timestamp())
+    monkeypatch.setattr('services.biz.quote_approval.now', lambda: midnight - 86400)
+    link = mint(a, rid)
+    for offset, status in [(2, 200), (hour, 410), (13, 410)]:
+        monkeypatch.setattr('services.biz.quote_approval.now', lambda: midnight + offset * 3600)
+        assert a.call('GET', PUBLIC + '/quote', headers=header(link)).status_code == status
+    assert link['expires_at'] == midnight + hour * 3600
+
+
+@pytest.mark.parametrize('choice', ['approve', 'decline'])
+def test_read_only_until_90_days_past_expiry(qworld, choice, monkeypatch, notices):
+    a, b = qworld.values()
+    db, rid = seed(a)
+    seed(b)
+    link = mint(a, rid)
+    def read(c=a):
+        return c.call('GET', PUBLIC + '/quote', headers=header(link))
+    before = read().json['quote']
+    result = decide(a, link, decision=choice)
+    assert result.status_code == 200
+    assert read().status_code == 200
+    assert read(b).status_code == 404
+    edit_source(a, lambda j, q: q.update(total=123.45))
+    cutoff = link['expires_at'] + 90 * 86400
+    monkeypatch.setattr('services.biz.quote_approval.now', lambda: cutoff - 1)
+    answer = read()
+    assert answer.json['quote'] == before
+    receipt = answer.json['receipt']
+    assert receipt == result.json['receipt']
+    assert receipt['signature'] == 'Sample Signer' and receipt['decision'] == choice and receipt['signed_at']
+    assert decide(a, link).status_code == 409
+    assert len(notices) == 1
+    monkeypatch.setattr('services.biz.quote_approval.now', lambda: cutoff)
+    assert read().status_code == 410 and 'quote' not in read().json
+
+
+def test_withdraw_signed_link_keeps_private_receipt(qworld):
+    a = qworld['a']
+    db, rid = seed(a)
+    link = mint(a, rid)
+    assert decide(a, link).status_code == 200
+    assert a.owner('POST', private(link) + '/revoke', json={}).status_code == 200
+    assert a.call('GET', PUBLIC + '/quote', headers=header(link)).status_code == 410
+    assert a.owner('GET', private(link)).json['signature'] == 'Sample Signer'
+
+
+def test_notify_only_winning_tenant_once(qworld, notices):
+    a = qworld['a']
+    db, rid = seed(a)
+    link = mint(a, rid)
+    assert decide(a, link).status_code == 200
+    assert decide(a, link).status_code == 409
+    assert len(notices) == 1
+    tenant, subject, body = notices[0]
+    assert tenant == a.tenant and 'Q1 approved' in body and '> Sample Signer' in body
+    assert 'untrusted' in body and rid in body
+    assert header(link)['X-Quote-Token'] not in subject + body
+
+
+@pytest.mark.parametrize('route', ['visitor_quote', 'submit_approval'])
+@pytest.mark.parametrize('scope', ['ip', 'token'])
+def test_visitor_limits(qworld, route, scope, monkeypatch):
+    from routes import biz_quote_approval as api
+    monkeypatch.setattr(api, 'LIMITS', {'biz.' + route: (2, 2)}, raising=False)
+    a = qworld['a']
+    db, rid = seed(a)
+    links = [mint(a, rid) for _ in range(3)]
+    def attempt(i):
+        ip = '198.51.100.' + str(10 + (i if scope == 'token' else 0))
+        headers = header(links[i if scope == 'ip' else 0])
+        env = {'REMOTE_ADDR': ip}
+        if route == 'visitor_quote':
+            return a.call('GET', PUBLIC + '/quote', headers=headers, environ_overrides=env)
+        return a.call('POST', PUBLIC + '/decision', headers=headers, json={}, environ_overrides=env)
+    initial = 200 if route == 'visitor_quote' else 400
+    assert [attempt(i).status_code for i in range(3)] == [initial, initial, 429]
+    assert rows(db, 'estimate')[0][1]['status'] == 'issued'
