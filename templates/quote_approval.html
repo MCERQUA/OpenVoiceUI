@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Review your quote</title>
+  <style nonce="{{ nonce }}">
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body {
+      margin: 0; background: #eef2f6; color: #172b41;
+      font: 1rem/1.5 system-ui, sans-serif; overflow-wrap: anywhere;
+    }
+    main {
+      max-width: 48rem; margin: clamp(0px, 4vw, 3rem) auto; background: #fff;
+      border-top: 5px solid #3b82f6; box-shadow: 0 10px 40px #1c365715;
+      padding: clamp(1.15rem, 5vw, 3rem);
+    }
+    header, .row, .actions { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+    header { padding-bottom: 1.35rem; border-bottom: 1px solid #ccd7e1; font-size: 1.15rem; }
+    img { max-height: 3rem; max-width: 30%; object-fit: contain; }
+    header strong { flex: 1; }
+    p, h1, h2, ul, dd { margin: 0; }
+    h1 { font: 600 clamp(1.8rem, 5vw, 2.65rem)/1.15 Georgia, serif; margin: .4rem 0 1rem; }
+    h2 { font-size: 1.125rem; margin-bottom: .35rem; }
+    p, .detail { color: #4c6075; font-size: .94rem; }
+    .meta { display: flex; flex-wrap: wrap; gap: .4rem 1rem; justify-content: space-between; margin-top: 1.65rem; }
+    .kicker { text-transform: uppercase; letter-spacing: .11em; color: #23579e; font-size: .81rem; font-weight: 700; }
+    ul { list-style: none; padding: 0; }
+    li.row { padding: 1rem 0; align-items: baseline; border-bottom: 1px solid #dbe2e9; }
+    .row { font-variant-numeric: tabular-nums; }
+    .amount { text-align: right; flex-shrink: 0; max-width: 46%; }
+    .detail, #terms { white-space: pre-wrap; }
+    dl { margin: .9rem 0 0; }
+    dl .row { padding: .2rem 0; }
+    .total { font-size: 1.3rem; font-weight: 700; }
+    #currency { color: #4c6075; font-size: .85rem; font-weight: 500; }
+    section, form { margin-top: 1.5rem; }
+    form { border-top: 1px solid #ccd7e1; padding-top: 1.3rem; }
+    label { display: block; font-size: .94rem; font-weight: 600; margin: 1rem 0 .35rem; }
+    input, button { font: inherit; background: #fff; border: 1px solid #8699ad; border-radius: .5rem; min-height: 3rem; padding: .62rem .85rem; }
+    input { width: 100%; color: inherit; }
+    .actions { margin-top: 1rem; gap: .75rem; }
+    button { cursor: pointer; font-weight: 600; color: #20374d; flex: 1; }
+    button[value="approve"] { border-color: #1e57ae; background: #1e57ae; color: white; }
+    button:hover { border-color: #162c48; box-shadow: 0 2px 4px #172b4120; }
+    input:focus-visible, button:focus-visible { outline: 3px solid #3b82f6; outline-offset: 3px; }
+    button:disabled { cursor: wait; opacity: .7; }
+    #problem { color: #9b2c18; margin-top: .5rem; }
+    @media (max-width: 48rem) { main { margin: 0; } }
+    @media (max-width: 27rem) { .actions { flex-direction: column; } button { width: 100%; } }
+    @media print { main { box-shadow: none; margin: 0; } form { display: none; } li { break-inside: avoid; } }
+  </style>
+</head>
+<body>
+  <main>
+    <div id="status" role="status">
+      <h1 id="heading" tabindex="-1">Opening your quote…</h1>
+      <p id="message"></p>
+      <noscript>Turn on JavaScript and reopen the original link to review this quote.</noscript>
+    </div>
+    <article aria-labelledby="title" hidden>
+      <header><img id="logo" alt="" hidden><strong id="business"></strong></header>
+      <div class="meta">
+        <p class="kicker">Quote <span id="number"></span></p>
+        <p id="valid"></p>
+      </div>
+      <h1 id="title"></h1>
+      <ul id="items" aria-label="Quote items"></ul>
+      <dl>
+        <div class="row"><dt>Subtotal</dt><dd id="subtotal" class="amount"></dd></div>
+        <div class="row"><dt>Tax</dt><dd id="tax" class="amount"></dd></div>
+        <div class="row total"><dt>Total <span id="currency"></span></dt><dd id="total" class="amount"></dd></div>
+      </dl>
+      <section id="conditions" hidden>
+        <h2>Terms</h2>
+        <p id="terms"></p>
+      </section>
+      <form method="post" autocomplete="off">
+        <h2>Your decision</h2>
+        <p id="notice">Type your name to sign your response. You can submit only once.</p>
+        <label for="signature">Full name</label>
+        <input id="signature" name="signature" required maxlength="120" autocomplete="off"
+               pattern=".*\S.*" aria-describedby="notice problem">
+        <p id="problem" role="alert" hidden></p>
+        <div class="actions">
+          <button type="button" name="decision" value="approve">Approve quote</button>
+          <button type="button" name="decision" value="decline">Decline quote</button>
+        </div>
+      </form>
+    </article>
+  </main>
+  <script nonce="{{ nonce }}">
+    (() => {
+      'use strict';
+      let token = location.hash.slice(1);
+      history.replaceState(null, '', location.pathname);
+      const byId = id => document.getElementById(id);
+      const article = document.querySelector('article');
+      const form = document.querySelector('form');
+      const signature = byId('signature');
+      const buttons = form.querySelectorAll('button');
+      const missing = 'Please ask the business for a new link.';
+      const present = value => value != null && value !== '';
+
+      function finish(heading, message) {
+        token = '';
+        form.reset();
+        article.remove();
+        byId('heading').textContent = heading;
+        byId('message').textContent = message;
+        byId('status').hidden = false;
+        byId('heading').focus();
+      }
+
+      function lineItem(item) {
+        const row = document.createElement('li');
+        row.className = 'row';
+        const details = document.createElement('div');
+        const name = document.createElement('strong');
+        name.textContent = item.name || item.description || 'Service';
+        details.append(name);
+        if (item.description && item.description !== name.textContent) {
+          const description = document.createElement('p');
+          description.className = 'detail';
+          description.textContent = item.description;
+          details.append(description);
+        }
+        const qty = [item.quantity, item.unit].filter(present).join(' ');
+        const rate = document.createElement('p');
+        rate.textContent = [qty, item.unit_price].filter(present).join(' × ');
+        details.append(rate);
+        const amount = document.createElement('strong');
+        amount.className = 'amount';
+        amount.textContent = item.total ?? '';
+        row.append(details, amount);
+        byId('items').append(row);
+      }
+
+      async function request(path, decision) {
+        const headers = { 'X-Quote-Token': token };
+        if (decision) headers['Content-Type'] = 'application/json';
+        const response = await fetch('/api/quote-approval/v1/' + path, {
+          method: decision ? 'POST' : 'GET', headers, body: JSON.stringify(decision),
+          cache: 'no-store', credentials: 'omit', redirect: 'error'
+        });
+        const data = await response.json();
+        return {status: response.status, ok: response.ok, data};
+      }
+
+      async function decide(decision, hash) {
+        if (!token || !form.reportValidity()) return;
+        byId('problem').hidden = true;
+        signature.removeAttribute('aria-invalid');
+        buttons.forEach(button => button.disabled = true);
+        signature.readOnly = true;
+        try {
+          const {ok, status, data} = await request('decision', {
+            signature: signature.value.trim(), decision, content_hash: hash
+          });
+          if (ok) {
+            finish(data.heading || 'Response received', data.message || 'Your decision was recorded.');
+          } else if (status === 400 || status === 422) {
+            byId('problem').textContent = data.message || 'Check your name and try again.';
+            byId('problem').hidden = false;
+            signature.setAttribute('aria-invalid', 'true');
+            buttons.forEach(button => button.disabled = false);
+            signature.readOnly = false;
+            signature.focus();
+          } else {
+            finish('Quote unavailable', data.message || missing);
+          }
+        } catch {
+          finish('Unable to confirm your response', 'Check with the business before trying again.');
+        }
+      }
+
+      async function openQuote() {
+        if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return finish('Incomplete link', missing);
+        try {
+          const {ok, data} = await request('quote');
+          const q = data.quote;
+          if (!ok || !q?.content_hash || !present(q.total)) return finish('Quote unavailable', data.message || missing);
+          byId('business').textContent = q.business_name || 'Service quote';
+          if (/^data:image\/(png|jpeg|webp|gif);base64,/i.test(q.logo)) {
+            const logo = byId('logo');
+            logo.onload = () => logo.hidden = false;
+            logo.src = q.logo;
+          }
+          byId('valid').textContent = q.valid_until ? 'Valid until ' + q.valid_until : '';
+          byId('title').textContent = q.title || 'Service quote';
+          for (const field of ['currency', 'number', 'subtotal', 'tax', 'total']) {
+            byId(field).textContent = q[field] ?? '';
+          }
+          for (const field of ['subtotal', 'tax']) byId(field).parentElement.hidden = !present(q[field]);
+          for (const item of q.items || []) lineItem(item);
+          if (q.terms) {
+            byId('terms').textContent = q.terms;
+            byId('conditions').hidden = false;
+          }
+          form.addEventListener('submit', event => event.preventDefault());
+          for (const button of buttons) button.addEventListener('click', () => decide(button.value, q.content_hash));
+          byId('status').hidden = true;
+          article.hidden = false;
+        } catch {
+          finish('Quote unavailable', 'Please reopen the link from your original message.');
+        }
+      }
+      openQuote();
+    })();
+  </script>
+</body>
+</html>

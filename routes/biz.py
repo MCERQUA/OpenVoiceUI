@@ -1948,6 +1948,9 @@ HUB_ASK_ROUTES = _register_hub_ask(biz_bp, API, PackContext)
 from routes.biz_quoting import register as _register_quoting  # noqa: E402
 QUOTING_ROUTES = _register_quoting(biz_bp, API, PackContext)
 
+from routes.biz_quote_approval import register as _register_quote_approval  # noqa: E402
+_register_quote_approval(biz_bp, API)
+
 # ── onboarding questions feed (pledge b8e86763, default-OFF test-dev text-only pilot): /api/biz/v1/questions/... ──
 from routes.biz_questions import register as _register_questions  # noqa: E402
 QUESTIONS_ROUTES = _register_questions(biz_bp, API, PackContext)

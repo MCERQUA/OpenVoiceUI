@@ -394,6 +394,10 @@ def create_app(config_override: dict = None):
             '/openclaw-ui',     # WebSocket upgrade for OpenClaw Control UI proxy (no trailing slash)
             '/ws/browse-stream', # WebSocket — co-browsing screencast (#154); handler self-auths
                                  # via Clerk token + injects the service key server-side
+            # Quote visitors authenticate with X-Quote-Token. Management stays behind the business gate.
+            '/quote-approval',
+            '/api/quote-approval/v1/quote',
+            '/api/quote-approval/v1/decision',
             # Per-post visitor review links (routes/review_links.py, #769). The TOKEN in the X-Review-Token
             # header is the gate, not Clerk: the page is static (no data), the two API paths read/write only
             # the one post snapshot the token was minted for. EXACT paths only, never a prefix: minting,
