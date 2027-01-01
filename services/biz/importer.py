@@ -16,9 +16,8 @@ Rules this module keeps (they are the point of it):
     adapter cannot place is reported under `unmapped`, never guessed.
   * Never touches the source files (they arrive as parsed JSON; nothing is written back).
   * dry_run=True runs the exact same apply path against a temporary copy of the db and
-    overlay, then reports what it would add. The copy is taken by READING the db files only
-    (snapshot_db: no sqlite connection to the live file, so no lock, no -shm update, no WAL
-    checkpoint, no migration), so the live db dir is byte-identical afterwards.
+    overlay, then reports what it would add. SQLite copies committed state, including WAL
+    frames. Preview writes and schema migrations happen only on the temporary database.
 
 Sources are keyed by their path relative to the tenant root (<clients-root>/<tenant>/):
   openclaw/workspace/business/jobs.json              -> contact, job, estimate, line_item, cost_entry, document, invoice
@@ -39,7 +38,7 @@ import shutil
 import sqlite3
 import tempfile
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -770,17 +769,12 @@ def _stat_sig(path: Path):
     return (st.st_ino, st.st_size, st.st_mtime_ns)
 
 
-def snapshot_db(db_dir: Path, dest: Path, tenant: str) -> dict:
-    """Copy business.db (+ its WAL) and the schema overlay into dest by READING the files only.
+def _copy_offline_files(db_dir, dest):
+    """Standalone CLI only, in a process with no live database handles.
 
-    No sqlite connection is opened on the live file: an open would take locks, update -shm and, on
-    the last close, checkpoint the WAL into business.db (measured: the old dry run through main()
-    rewrote business.db and removed -wal/-shm), and a stale schema would be migrated in place. The
-    bytes are copied while neither file changes (size/mtime/inode checked before and after, retried);
-    the copy is then opened, recovered from its WAL, integrity-checked and its meta.tenant compared.
+    Preserve the byte-for-byte offline preview contract, including the shared-memory
+    index. Never use a raw file copy in an app worker that may own SQLite locks.
     """
-    db_dir, dest = Path(db_dir), Path(dest)
-    dest.mkdir(parents=True, exist_ok=True)
     for _ in range(SNAPSHOT_TRIES):
         before = {n: _stat_sig(db_dir / n) for n in DB_FILES}
         for n in DB_FILES:
@@ -794,17 +788,76 @@ def snapshot_db(db_dir: Path, dest: Path, tenant: str) -> dict:
     else:
         raise ImportRefused('snapshot_unstable', 'the business database kept changing while it was copied for '
                                                  'the dry run; try again')
-    overlay = db_dir / 'schema' / 'custom'
-    if overlay.is_dir():
-        shutil.copytree(overlay, dest / 'schema' / 'custom')
-    if before['business.db'] is None:
-        return {'existed': False}
-    conn = sqlite3.connect(str(dest / 'business.db'))
+    return before['business.db'] is not None
+
+
+@contextmanager
+def _snapshot_errors():
+    """Report invalid inputs through the importer, including errors from backup itself."""
     try:
+        yield
+    except sqlite3.DatabaseError as exc:
+        if getattr(exc, 'sqlite_errorcode', None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise ImportRefused('snapshot_unstable', 'Database busy during preview. Try again.') from exc
+        raise ImportRefused('snapshot_unreadable', 'the dry-run copy of the business database did not verify') from exc
+
+
+def snapshot_db(db_dir: Path, dest: Path, tenant: str) -> dict:
+    """Back up the committed SQLite database and copy the custom schema into a dedicated preview directory.
+
+    A raw file close can release the entire process's POSIX locks, including those held by the
+    store's connection pool. Let SQLite own all live database handles. A read-only source may
+    update the WAL index, but cannot migrate the database or checkpoint on close.
+    """
+    db_dir, dest = Path(db_dir), Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    live = db_dir / 'business.db'
+    if (db_dir.resolve() == dest.resolve() or (dest / 'schema').is_symlink()
+            or (dest / 'business.db').is_symlink()
+            or (live.exists() and (dest / 'business.db').exists() and live.samefile(dest / 'business.db'))):
+        raise ImportRefused('snapshot_unreadable', 'preview needs a separate destination')
+    if not live.exists():
+        if (dest / 'business.db').exists():
+            raise ImportRefused('snapshot_unreadable', 'preview needs an empty destination for a new database')
+        return _verify_snapshot(db_dir, dest, tenant, False)
+
+    # Connection.backup retries SQLITE_BUSY/LOCKED indefinitely without a progress callback.
+    retries = 0
+
+    def progress(status, remaining, total):
+        nonlocal retries
+        if status == sqlite3.SQLITE_OK:
+            retries = 0
+        elif status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            retries += 1
+            if retries >= SNAPSHOT_TRIES:
+                raise ImportRefused('snapshot_unstable', 'Database busy during preview. Try again.')
+
+    uri = live.resolve().as_uri() + '?mode=ro'
+    with _snapshot_errors(), closing(sqlite3.connect(uri, uri=True, timeout=0.25 * SNAPSHOT_TRIES)) as source:
+        with closing(sqlite3.connect(dest / 'business.db')) as target:
+            # Pin the source view between steps so concurrent commits cannot restart
+            # the backup indefinitely. Bounded steps expose successful progress.
+            source.execute('BEGIN')
+            source.execute('SELECT count(*) FROM sqlite_schema').fetchone()
+            source.backup(target, pages=128, progress=progress)
+    return _verify_snapshot(db_dir, dest, tenant, True)
+
+
+def _verify_snapshot(db_dir, dest, tenant, exists):
+    overlay = db_dir / 'schema' / 'custom'
+    copied = dest / 'schema' / 'custom'
+    if copied.exists():
+        # A merge would leave stale collections active on a second preview.
+        previous = Path(tempfile.mkdtemp(prefix='.previous-schema-', dir=dest))
+        copied.rename(previous / 'custom')
+    if overlay.is_dir():
+        shutil.copytree(overlay, copied)
+    if not exists:
+        return {'existed': False}
+    with _snapshot_errors(), closing(sqlite3.connect(str(dest / 'business.db'))) as conn:
         integrity = conn.execute('PRAGMA integrity_check').fetchone()[0]
         row = conn.execute("SELECT value FROM meta WHERE key = 'tenant'").fetchone()
-    finally:
-        conn.close()
     if integrity != 'ok':
         raise ImportRefused('snapshot_unreadable', 'the dry-run copy of the business database did not verify')
     if row is None or row[0] != tenant:
@@ -829,10 +882,14 @@ def _new_report(tenant, plan, dry_run):
 
 
 @contextmanager
-def _dry_store(db_dir, tenant):
+def _dry_store(db_dir, tenant, *, offline=False):
     from services.biz.store import BizStore
     with tempfile.TemporaryDirectory(prefix='biz-import-dry-') as tmp:
-        snapshot_db(db_dir, Path(tmp), tenant)
+        if offline:
+            exists = _copy_offline_files(db_dir, Path(tmp))
+            _verify_snapshot(db_dir, Path(tmp), tenant, exists)
+        else:
+            snapshot_db(db_dir, Path(tmp), tenant)
         copy = BizStore(Path(tmp), tenant)
         try:
             yield copy
@@ -854,10 +911,14 @@ def run_spreadsheet(store, body, *, dry_run=True, run_by=BY, agent=False):
 
 
 def run_dry_at(db_dir: Path, tenant: str, sources: dict, *, run_by: str | None = None) -> dict:
-    """A dry run for the db in db_dir WITHOUT opening it: snapshot_db, then the real apply path on the copy."""
+    """Standalone CLI preview only. The calling process must not hold any live store handles."""
+    return _preview(Path(db_dir), tenant, sources, run_by=run_by, offline=True)
+
+
+def _preview(db_dir, tenant, sources, *, run_by, offline=False):
     if not isinstance(sources, dict) or not sources:
         raise ImportRefused('no_sources', 'nothing to import')
-    with _dry_store(db_dir, tenant) as copy:
+    with _dry_store(db_dir, tenant, offline=offline) as copy:
         canvas = check_mapping(sources, copy.registry)
         plan = build_plan(sources, canvas=canvas, registry=copy.registry)
         report = _new_report(tenant, plan, True)
@@ -870,8 +931,7 @@ def run(store, sources: dict, *, dry_run: bool = True, expect_tenant: str | None
         run_by: str | None = None) -> dict:
     """Import `sources` ({relative source path: parsed JSON}) into this tenant's store.
 
-    dry_run: run the identical apply path against a byte copy of the db (run_dry_at); the live db dir is
-    not opened, locked or written by the dry run.
+    dry_run: use the identical apply path on a temporary SQLite backup.
     expect_tenant: the tenant the caller believes it is importing for; a mismatch is refused.
     """
     if expect_tenant is not None and expect_tenant != store.tenant:
@@ -880,7 +940,7 @@ def run(store, sources: dict, *, dry_run: bool = True, expect_tenant: str | None
     if not isinstance(sources, dict) or not sources:
         raise ImportRefused('no_sources', 'nothing to import')
     if dry_run:
-        return run_dry_at(store.db_dir, store.tenant, sources, run_by=run_by)
+        return _preview(store.db_dir, store.tenant, sources, run_by=run_by)
     canvas = check_mapping(sources, store.registry)
     plan = build_plan(sources, canvas=canvas, registry=store.registry)
     report = _new_report(store.tenant, plan, False)
@@ -911,8 +971,7 @@ def main(argv=None):
         print(json.dumps({'refused': exc.code, 'message': exc.message}))
         return 3
     if not a.apply:
-        # a dry run never opens the live db (opening it can migrate it, and closing the last
-        # connection checkpoints its WAL): it reads the files into a temp copy and runs there
+        # Never construct a live BizStore for a preview. Migrations belong on the copy.
         try:
             if a.expect_tenant != tenant:
                 raise ImportRefused('tenant_mismatch', f'import is for tenant {a.expect_tenant!r} but this '
