@@ -93,6 +93,69 @@ def test_snapshot_busy_database_has_bounded_retries(tmp_path, monkeypatch):
         conn.close()
 
 
+def test_snapshot_busy_budget_resets_only_after_progress(store, tmp_path, monkeypatch):
+    connect = sqlite3.connect
+
+    class Intermittent(sqlite3.Connection):
+        def backup(self, target, *, progress, pages=-1):
+            # A one-shot backup never reports a successful intermediate page.
+            for remaining in (4, 3, 2):
+                progress(sqlite3.SQLITE_BUSY, remaining, 5)
+                progress(sqlite3.SQLITE_LOCKED, remaining, 5)
+                progress(sqlite3.SQLITE_OK, remaining - 1, 5)
+            assert pages > 0
+            super().backup(target, pages=pages, progress=progress)
+
+    monkeypatch.setattr(importer, 'SNAPSHOT_TRIES', 3)
+    monkeypatch.setattr(sqlite3, 'connect', lambda *a, **kw: connect(*a, factory=Intermittent, **kw))
+    assert importer.snapshot_db(store.db_dir, tmp_path / 'copy', store.tenant) == {'existed': True}
+
+
+def test_snapshot_rejects_live_destination_and_schema_alias(store, tmp_path):
+    for dest in (store.db_dir, tmp_path / 'alias'):
+        if dest != store.db_dir:
+            dest.mkdir()
+            (dest / 'schema').symlink_to(store.db_dir / 'schema', target_is_directory=True)
+        with pytest.raises(importer.ImportRefused) as error:
+            importer.snapshot_db(store.db_dir, dest, store.tenant)
+        assert error.value.code == 'snapshot_unreadable'
+
+
+def test_snapshot_reusing_destination_replaces_stale_overlay(store, tmp_path):
+    dest = tmp_path / 'copy'
+    custom = store.db_dir / 'schema' / 'custom'
+    custom.mkdir(parents=True, exist_ok=True)
+    (custom / 'current.json').write_text('{}')
+    importer.snapshot_db(store.db_dir, dest, store.tenant)
+    copied = dest / 'schema' / 'custom'
+    (copied / 'stale.json').write_text('{}')
+    (custom / 'current.json').write_text('{"n":2}')
+    assert importer.snapshot_db(store.db_dir, dest, store.tenant) == {'existed': True}
+    assert not (copied / 'stale.json').exists()
+    assert (copied / 'current.json').read_text() == '{"n":2}'
+    custom.rename(custom.with_name('old'))
+    importer.snapshot_db(store.db_dir, dest, store.tenant)
+    assert not copied.exists()
+
+
+@pytest.mark.parametrize('offline', [False, True])
+@pytest.mark.parametrize('content', [b'', b'not a database' * 100, None], ids=['empty', 'garbage', 'no-meta'])
+def test_unreadable_snapshot_is_refused(tmp_path, offline, content):
+    path = tmp_path / 'business.db'
+    if content is None:
+        conn = sqlite3.connect(path)
+        conn.execute('CREATE TABLE unrelated (n)')
+        conn.close()
+    else:
+        path.write_bytes(content)
+    with pytest.raises(importer.ImportRefused) as error:
+        if offline:
+            importer.run_dry_at(tmp_path, 'fixture-a', {importer.SRC_JOBS: {'jobs': []}})
+        else:
+            importer.snapshot_db(tmp_path, tmp_path / 'copy', 'fixture-a')
+    assert error.value.code == 'snapshot_unreadable'
+
+
 def test_unmapped_headers_keep_source_order_and_exclude_mapped_lists(store):
     body = dict(CONTACTS, csv='Zoo,First Name,Last Name,Mobile,Work Phone,Alpha\n'
                              'z,Ada,Example,5550100003,5550100004,a\n')

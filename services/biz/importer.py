@@ -791,8 +791,19 @@ def _copy_offline_files(db_dir, dest):
     return before['business.db'] is not None
 
 
+@contextmanager
+def _snapshot_errors():
+    """Report invalid inputs through the importer, including errors from backup itself."""
+    try:
+        yield
+    except sqlite3.DatabaseError as exc:
+        if getattr(exc, 'sqlite_errorcode', None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise ImportRefused('snapshot_unstable', 'Database busy during preview. Try again.') from exc
+        raise ImportRefused('snapshot_unreadable', 'the dry-run copy of the business database did not verify') from exc
+
+
 def snapshot_db(db_dir: Path, dest: Path, tenant: str) -> dict:
-    """Back up the committed SQLite database and copy the custom schema into a fresh directory.
+    """Back up the committed SQLite database and copy the custom schema into a dedicated preview directory.
 
     A raw file close can release the entire process's POSIX locks, including those held by the
     store's connection pool. Let SQLite own all live database handles. A read-only source may
@@ -801,7 +812,13 @@ def snapshot_db(db_dir: Path, dest: Path, tenant: str) -> dict:
     db_dir, dest = Path(db_dir), Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
     live = db_dir / 'business.db'
+    if (db_dir.resolve() == dest.resolve() or (dest / 'schema').is_symlink()
+            or (dest / 'business.db').is_symlink()
+            or (live.exists() and (dest / 'business.db').exists() and live.samefile(dest / 'business.db'))):
+        raise ImportRefused('snapshot_unreadable', 'preview needs a separate destination')
     if not live.exists():
+        if (dest / 'business.db').exists():
+            raise ImportRefused('snapshot_unreadable', 'preview needs an empty destination for a new database')
         return _verify_snapshot(db_dir, dest, tenant, False)
 
     # Connection.backup retries SQLITE_BUSY/LOCKED indefinitely without a progress callback.
@@ -809,30 +826,38 @@ def snapshot_db(db_dir: Path, dest: Path, tenant: str) -> dict:
 
     def progress(status, remaining, total):
         nonlocal retries
-        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        if status == sqlite3.SQLITE_OK:
+            retries = 0
+        elif status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             retries += 1
             if retries >= SNAPSHOT_TRIES:
                 raise ImportRefused('snapshot_unstable', 'Database busy during preview. Try again.')
 
     uri = live.resolve().as_uri() + '?mode=ro'
-    with closing(sqlite3.connect(uri, uri=True, timeout=0.25)) as source:
+    with _snapshot_errors(), closing(sqlite3.connect(uri, uri=True, timeout=0.25 * SNAPSHOT_TRIES)) as source:
         with closing(sqlite3.connect(dest / 'business.db')) as target:
-            source.backup(target, progress=progress)
+            # Pin the source view between steps so concurrent commits cannot restart
+            # the backup indefinitely. Bounded steps expose successful progress.
+            source.execute('BEGIN')
+            source.execute('SELECT count(*) FROM sqlite_schema').fetchone()
+            source.backup(target, pages=128, progress=progress)
     return _verify_snapshot(db_dir, dest, tenant, True)
 
 
 def _verify_snapshot(db_dir, dest, tenant, exists):
     overlay = db_dir / 'schema' / 'custom'
+    copied = dest / 'schema' / 'custom'
+    if copied.exists():
+        # A merge would leave stale collections active on a second preview.
+        previous = Path(tempfile.mkdtemp(prefix='.previous-schema-', dir=dest))
+        copied.rename(previous / 'custom')
     if overlay.is_dir():
-        shutil.copytree(overlay, dest / 'schema' / 'custom')
+        shutil.copytree(overlay, copied)
     if not exists:
         return {'existed': False}
-    conn = sqlite3.connect(str(dest / 'business.db'))
-    try:
+    with _snapshot_errors(), closing(sqlite3.connect(str(dest / 'business.db'))) as conn:
         integrity = conn.execute('PRAGMA integrity_check').fetchone()[0]
         row = conn.execute("SELECT value FROM meta WHERE key = 'tenant'").fetchone()
-    finally:
-        conn.close()
     if integrity != 'ok':
         raise ImportRefused('snapshot_unreadable', 'the dry-run copy of the business database did not verify')
     if row is None or row[0] != tenant:
