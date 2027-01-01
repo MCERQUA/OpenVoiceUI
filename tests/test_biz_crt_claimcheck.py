@@ -8,7 +8,7 @@ the engine no longer produces those Meets, so they are kept here in their intend
 refuses the Meets, AND a forged Meets in the same world is FAILed by the watcher's own rules (stored review
 and live claim). Plus the M1 field-coverage witness and one test per fix.
 """
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from tests.test_biz_crt_pack import (  # noqa: F401  (fixtures)
     M, NAMED, SBX, STAFF_1, TODAY, codes, dirs, h, iso, world,
@@ -296,13 +296,16 @@ def test_w1_engine_refuses_and_watcher_fails_a_forged_meets_on_certificate_backe
 
 
 def test_w2_engine_refuses_and_watcher_fails_a_forged_meets_on_a_policy_not_in_force(h, dirs):
-    pols = {'gl': {'line': 'gl', 'policy_number': 'GL-F', 'effective': iso(TODAY + timedelta(days=45)),
-                   'expiration': iso(TODAY + timedelta(days=410)),
+    # The watcher uses the forged review's UTC timestamp. Anchor the engine
+    # and both policy windows to that clock so coverage stays in the future.
+    review_day = datetime.now(timezone.utc).date()
+    pols = {'gl': {'line': 'gl', 'policy_number': 'GL-F', 'effective': iso(review_day + timedelta(days=45)),
+                   'expiration': iso(review_day + timedelta(days=410)),
                    'limits': {'each_occurrence': 2 * M, 'general_aggregate': 2 * M}},
-            'umbrella': {'line': 'umbrella', 'policy_number': 'UM-F', 'effective': iso(TODAY + timedelta(days=45)),
-                         'expiration': iso(TODAY + timedelta(days=410)), 'limits': {'each_occurrence': 5 * M}}}
-    w = world(h, policies=pols)
-    assert h.state(w['asg']['id'])['state'] == 'missing'
+            'umbrella': {'line': 'umbrella', 'policy_number': 'UM-F', 'effective': iso(review_day + timedelta(days=45)),
+                         'expiration': iso(review_day + timedelta(days=410)), 'limits': {'each_occurrence': 5 * M}}}
+    w = world(h, today=review_day, policies=pols)
+    assert h.state(w['asg']['id'], review_day)['state'] == 'missing'
     _forge(h, w)
     v, rows, _ = _watch(dirs)
     assert v == 'FAIL' and any(r.startswith('R3') for r in rows[0]['reasons']), rows
