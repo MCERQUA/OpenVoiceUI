@@ -1342,8 +1342,8 @@ IC = 'services/biz/importer_canvas.py'
 T_IC = 'tests/test_biz_importer_canvas.py::'
 MUTANTS += [
     # the dry run opens the live store again (what main() did before 1.2.0): closing it checkpoints the WAL
-    ('import-dry-opens-live-db', [(IM, "        snapshot_db(db_dir, Path(tmp), tenant)\n",
-                                   "        BizStore(db_dir, tenant).close()\n        snapshot_db(db_dir, Path(tmp), tenant)\n")],
+    ('import-dry-opens-live-db', [(IM, "            exists = _copy_offline_files(db_dir, Path(tmp))\n",
+                                   "            BizStore(db_dir, tenant).close()\n            exists = _copy_offline_files(db_dir, Path(tmp))\n")],
      [T_IC + 'test_dry_run_on_a_closed_db_changes_no_byte_and_the_check_can_see_a_write',
       T_IC + 'test_cli_dry_run_never_opens_the_live_db']),
     # an unknown target field is skipped instead of refusing the mapping

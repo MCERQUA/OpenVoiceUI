@@ -85,7 +85,9 @@ def parse(body, *, dry_run):
                 proposed[field] = matches
             elif len(matches) == 1:
                 proposed[field] = matches[0]
-        return dict(collection=coll, source=source, headers=headers, fields=_FIELDS[coll], total=len(rows),
+        used = {h for value in proposed.values() for h in (value if isinstance(value, list) else [value])}
+        return dict(unmapped_columns=[h for h in headers if h not in used],
+                    collection=coll, source=source, headers=headers, fields=_FIELDS[coll], total=len(rows),
                     dry_run=True, proposed_mapping=proposed, missing=_missing(coll, proposed))
     mapping = body['mapping']
     if not isinstance(mapping, dict) or set(mapping) - set(_FIELDS[coll]):
@@ -110,7 +112,7 @@ def parse(body, *, dry_run):
     if missing:
         raise ImportRefused('missing_columns', 'Map required columns: ' + ', '.join(missing), {'missing': missing})
     return dict(source=source, collection=coll, mapping=mapping, columns=columns, headers=headers, rows=rows,
-                same_phone_other_name=policy)
+                unmapped_columns=[h for h in headers if h not in used], same_phone_other_name=policy)
 
 
 def _phone(value):
@@ -289,7 +291,7 @@ def _record_row(store, conn, sheet, row, n, index, seen, by, agent):
 def load(store, sheet, *, dry_run, by, agent):
     coll, source = sheet['collection'], sheet['source']
     report = dict(collection=coll, source=source, dry_run=dry_run, total=len(sheet['rows']),
-                  new=0, matched=0, skipped=0, rows=[])
+                  unmapped_columns=sheet['unmapped_columns'], new=0, matched=0, skipped=0, rows=[])
     if coll == 'contact':
         report['same_phone_other_name'] = 0
     # BEGIN IMMEDIATE covers matching, creates AND matched-row provenance across workers.

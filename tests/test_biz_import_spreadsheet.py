@@ -1,5 +1,8 @@
 """One synthetic business per test. No uploads, live databases or external services."""
 import json
+import sqlite3
+import subprocess
+import sys
 
 import pytest
 
@@ -37,6 +40,69 @@ def counts(store):
         return tuple(conn.execute('SELECT count(*) FROM ' + t).fetchone()[0] for t in ('records', 'activity'))
 
 
+@pytest.mark.parametrize('preview', ['control', 'snapshot', 'spreadsheet', 'legacy'])
+def test_preview_preserves_wal_across_processes(store, tmp_path, preview):
+    """A raw close on the live file can release the app's locks even with its pool open."""
+    def outside(program):
+        return subprocess.check_output([sys.executable, '-c', program, str(store.db_dir), store.tenant],
+                                       text=True, timeout=30).strip()
+
+    def add(name):
+        store.create('contact', {'name': name}, by='app')
+
+    add('Before')
+    wal = store.db_dir / 'business.db-wal'
+    inode = wal.stat().st_ino
+    if preview == 'snapshot':
+        importer.snapshot_db(store.db_dir, tmp_path / 'copy', store.tenant)
+    elif preview == 'spreadsheet':
+        run(store, dict(CONTACTS, mapping=MAP))
+    elif preview == 'legacy':
+        importer.run(store, {importer.SRC_JOBS: {'jobs': []}}, dry_run=True)
+    outside("""
+import sys
+from pathlib import Path
+from services.biz.store import BizStore
+other = BizStore(Path(sys.argv[1]), sys.argv[2])
+other.create('contact', {'name': 'Other'}, by='worker')
+other.close()
+""")
+    add('After')
+    same = wal.exists() and wal.stat().st_ino == inode
+    names = json.loads(outside("""
+import json, sqlite3, sys
+from pathlib import Path
+db = (Path(sys.argv[1]) / 'business.db').as_uri()
+conn = sqlite3.connect(db + '?mode=ro', uri=True)
+rows = conn.execute("SELECT data FROM records WHERE collection='contact'")
+print(json.dumps(sorted(json.loads(row[0])['name'] for row in rows)))
+conn.close()
+"""))
+    assert (same, names) == (True, ['After', 'Before', 'Other'])
+
+
+def test_snapshot_busy_database_has_bounded_retries(tmp_path, monkeypatch):
+    conn = sqlite3.connect(tmp_path / 'business.db')
+    try:
+        conn.execute('BEGIN EXCLUSIVE')
+        monkeypatch.setattr(importer, 'SNAPSHOT_TRIES', 1)
+        with pytest.raises(importer.ImportRefused) as error:
+            importer.snapshot_db(tmp_path, tmp_path / 'copy', 'fixture-a')
+        assert error.value.code == 'snapshot_unstable'
+    finally:
+        conn.close()
+
+
+def test_unmapped_headers_keep_source_order_and_exclude_mapped_lists(store):
+    body = dict(CONTACTS, csv='Zoo,First Name,Last Name,Mobile,Work Phone,Alpha\n'
+                             'z,Ada,Example,5550100003,5550100004,a\n')
+    proposal = run(store, body)
+    body['mapping'] = proposal['proposed_mapping']
+    assert proposal['unmapped_columns'] == ['Zoo', 'Alpha']
+    assert run(store, body)['unmapped_columns'] == ['Zoo', 'Alpha']
+    assert run(store, JOBS)['unmapped_columns'] == []
+
+
 def test_proposal_never_writes_then_preview_then_replay(store):
     before = counts(store)
     proposal = importer.run_spreadsheet(store, CONTACTS)
@@ -44,6 +110,7 @@ def test_proposal_never_writes_then_preview_then_replay(store):
     assert proposal['missing'] == [] and proposal['headers'][-1] == 'Memo'
     body = dict(CONTACTS, mapping=MAP)
     preview = importer.run_spreadsheet(store, body)
+    assert preview['unmapped_columns'] == ['Memo']
     assert preview['dry_run'] and counts(store) == before
     assert [preview[k] for k in ('total', 'new', 'matched', 'skipped')] == [5, 1, 2, 2]
     assert [r['reason'] for r in preview['rows'][1:]] == ['phone', 'email', 'column_count', 'missing_identity']

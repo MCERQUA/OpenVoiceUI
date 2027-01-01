@@ -8,9 +8,10 @@ leaves every byte of the live db dir unchanged; tenant A's mapping or files cann
 here is synthetic.
 """
 import copy
-import hashlib
 import json
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -317,22 +318,26 @@ def test_tenant_a_bundle_never_lands_in_tenant_b(tmp_path):
 
 # ── a dry run is write-free: every byte of the live db dir is unchanged ───────
 def _fingerprint(d):
-    out = {}
-    for root, _dirs, files in os.walk(d):
-        for f in files:
-            p = os.path.join(root, f)
-            with open(p, 'rb') as fh:
-                out[os.path.relpath(p, d)] = hashlib.sha256(fh.read()).hexdigest()
-    return out
+    # The measuring process must not close any descriptor in the SQLite owner.
+    return json.loads(subprocess.check_output([sys.executable, '-c', """
+import hashlib, json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+print(json.dumps({str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+                  for p in root.rglob('*') if p.is_file()}))
+""", str(d)], timeout=30))
 
 
 def test_dry_run_with_the_store_open_changes_no_byte(store):
     importer.run(store, bundle(), dry_run=False, expect_tenant='tenant-a')   # a WAL with real content
     store.add_custom_schema({'collection': 'contact', 'fields': {'x_probe': {'type': 'string'}}}, by='owner')
+    # Establish the current WAL read mark before comparing every byte, including the index.
+    counts = store.collection_counts()
     before = _fingerprint(store.db_dir)
     assert {'business.db', 'business.db-wal', 'business.db-shm'} <= set(before)
     rep = importer.run(store, bundle(), dry_run=True, expect_tenant='tenant-a')
     assert rep['dry_run'] is True and _fingerprint(store.db_dir) == before
+    assert rep['counts_before'] == counts == store.collection_counts()
 
 
 def test_dry_run_on_a_closed_db_changes_no_byte_and_the_check_can_see_a_write(tmp_path):
