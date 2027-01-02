@@ -87,14 +87,14 @@ def test_settings_behind_a_link_are_not_read(call, tmp_path):
 
 
 def test_per_room_secret_overrides_default_and_fallback_works(call):
-    room_secret = "r" * 40
+    room_secret = "r" * 40  # not-a-key: synthetic test fixture
     multi = {
-        "secret": SECRET,
+        "secret": SECRET,  # not-a-key: synthetic test fixture
         "rooms": {
             "danielle/arcade": {"url": "wss://rooms.jam-bot.com/danielle/arcade", "hosts": {"user_one": "owner"}},
             "tidemark/island": {
                 "url": "wss://open-rooms.jam-bot.com/tidemark/island",
-                "secret": room_secret,
+                "secret": room_secret,  # not-a-key: synthetic test fixture
                 "hosts": {"user_one": "owner"},
             },
         },
@@ -119,11 +119,11 @@ def test_per_room_secret_overrides_default_and_fallback_works(call):
 @pytest.mark.parametrize("bad_secret", ["short", "", None, 12345])
 def test_invalid_per_room_secret_fails_closed_503(call, bad_secret):
     bad_conf = {
-        "secret": SECRET,
+        "secret": SECRET,  # not-a-key: synthetic test fixture
         "rooms": {
             "tidemark/island": {
                 "url": "wss://open-rooms.jam-bot.com/tidemark/island",
-                "secret": bad_secret,
+                "secret": bad_secret,  # not-a-key: parametrized invalid test value
                 "hosts": {"user_one": "owner"},
             }
         },
