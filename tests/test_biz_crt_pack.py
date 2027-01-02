@@ -9,7 +9,7 @@ import hashlib
 import io
 import json
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -25,7 +25,7 @@ STAFF_ORIGIN = 'https://crt-staff-test-dev.jam-bot.com'
 CANVAS_ORIGIN = 'https://test-dev.jam-bot.com'
 SRC = {'channel': 'email', 'ref': 'fwd-from-staff-1', 'confidence': 0.8,
        'words': 'certificate forwarded by CCA staff'}
-TODAY = date(2026, 11, 17)
+TODAY = datetime.now(timezone.utc).date()
 M = 1_000_000
 POLICY_FIELDS = ['line', 'policy_number', 'effective', 'expiration', 'limits', 'named_insured', 'addl_insd',
                  'source_document_id', 'producer_is_cca', 'producer_name', 'producer_phone', 'producer_email',
@@ -387,7 +387,7 @@ def test_tb2c_agent_cannot_create_a_waiver(h):
     w = world(h)
     h.agent()
     r = h.post('/crt_waiver', {'data': {'crt_assignment_id': w['asg']['id'], 'variance_code': 'WRONG_PARTY',
-                                        'accepted_by_contractor': 'A', 'expires': '2027-01-01',
+                                        'accepted_by_contractor': 'A', 'expires': iso(TODAY + timedelta(days=60)),
                                         'acceptance_document_id': w['docs']['waiver_ok']['id']}})
     assert r.status_code == 403 and r.get_json()['code'] == 'staff_only'
 
@@ -447,7 +447,7 @@ def test_tb2h_agent_cannot_archive_or_unarchive_evidence_of_a_verdict(h, coll):
         rid = h.ok(h.get('/crt_confirmation?limit=1'))['records'][0]['id']
     else:
         rid = h.mk('crt_waiver', {'crt_assignment_id': w['asg']['id'], 'variance_code': 'WRONG_PARTY',
-                                  'accepted_by_contractor': 'Acme PM', 'expires': '2027-06-01',
+                                  'accepted_by_contractor': 'Acme PM', 'expires': iso(TODAY + timedelta(days=60)),
                                   'acceptance_document_id': w['docs']['waiver_ok']['id']})['id']
     h.agent()
     r = h.post(f'/{coll}/{rid}/archive')
@@ -753,7 +753,7 @@ def test_a_waiver_needs_the_contractors_written_ok_in_the_private_store(h):
     doc = h.mk('document', {'title': 'note', 'file_url': '/uploads/note.pdf'})
     r = h.post('/crt_waiver', {'data': {'crt_assignment_id': w['asg']['id'], 'variance_code': 'WRONG_PARTY',
                                         'accepted_by_contractor': 'A', 'acceptance_document_id': doc['id'],
-                                        'expires': '2027-01-01'}})
+                                        'expires': iso(TODAY + timedelta(days=60))}})
     assert r.status_code == 422 and r.get_json()['code'] == 'document_not_private'
 
 
