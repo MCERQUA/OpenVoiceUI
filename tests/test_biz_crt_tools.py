@@ -7,11 +7,12 @@ may change anything. The watcher is checked against stored reviews made by the r
 import hashlib
 import importlib.util
 import os
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
-from tests.test_biz_crt_pack import (H, NAMED, STAFF_1, TODAY, _ends, dirs, h, world)  # noqa: F401 (fixtures)
+from tests.test_biz_crt_pack import (H, NAMED, STAFF_1, TODAY, _ends, dirs, h, iso, world)  # noqa: F401 (fixtures)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -115,7 +116,7 @@ def test_watch_positive_engine_review_is_backed(h, dirs):
 def test_watch_positive_blanket_and_after_completion(h, dirs):
     w = world(h, endorsements=_ends(blanket=True, scheduled_names=[], scheduled_projects=[], form='CG 20 33'))
     h.ok(h.post(f'/crt/assignment/{w["asg"]["id"]}/review'), 201)
-    w2 = world(h, project={'substantial_completion': '2025-09-01'}, party_name='Closeout Electric Inc')
+    w2 = world(h, project={'substantial_completion': iso(TODAY - timedelta(days=400))}, party_name='Closeout Electric Inc')
     h.ok(h.post(f'/crt/assignment/{w2["asg"]["id"]}/review'), 201)
     verdict, rows, _ = _watch(dirs)
     assert verdict == 'PASS' and len(rows) == 2, rows
