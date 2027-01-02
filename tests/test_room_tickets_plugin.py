@@ -84,3 +84,48 @@ def test_settings_behind_a_link_are_not_read(call, tmp_path):
     (tmp_path / ".room-tickets").mkdir()
     (tmp_path / ".room-tickets" / "config.json").symlink_to(other)
     assert call(conf=None).status_code == 503
+
+
+def test_per_room_secret_overrides_default_and_fallback_works(call):
+    room_secret = "r" * 40  # not-a-key: synthetic test fixture
+    multi = {
+        "secret": SECRET,  # not-a-key: synthetic test fixture
+        "rooms": {
+            "acme/arcade": {"url": "wss://relay.example/acme/arcade", "hosts": {"user_one": "owner"}},
+            "acme/island": {
+                "url": "wss://open-relay.example/acme/island",
+                "secret": room_secret,  # not-a-key: synthetic test fixture
+                "hosts": {"user_one": "owner"},
+            },
+        },
+    }
+    # Room with explicit secret signs using room_secret (not top-level SECRET)
+    res_isl = call(conf=multi, json={"room": "acme/island"})
+    assert res_isl.status_code == 200
+    body_isl = res_isl.get_json()
+    head_isl, sig_isl = body_isl["ticket"].split(".")
+    assert base64.urlsafe_b64decode(sig_isl + "==") == hmac.new(room_secret.encode(), head_isl.encode(), hashlib.sha256).digest()
+    assert base64.urlsafe_b64decode(sig_isl + "==") != hmac.new(SECRET.encode(), head_isl.encode(), hashlib.sha256).digest()
+    assert room_secret not in res_isl.get_data(as_text=True)
+    assert SECRET not in res_isl.get_data(as_text=True)
+
+    # Sibling room without per-room secret falls back to top-level SECRET
+    res_arc = call(conf=multi, json={"room": "acme/arcade"})
+    assert res_arc.status_code == 200
+    head_a, sig_a = res_arc.get_json()["ticket"].split(".")
+    assert base64.urlsafe_b64decode(sig_a + "==") == hmac.new(SECRET.encode(), head_a.encode(), hashlib.sha256).digest()
+
+
+@pytest.mark.parametrize("bad_secret", ["short", "", None, 12345])
+def test_invalid_per_room_secret_fails_closed_503(call, bad_secret):
+    bad_conf = {
+        "secret": SECRET,  # not-a-key: synthetic test fixture
+        "rooms": {
+            "acme/island": {
+                "url": "wss://open-relay.example/acme/island",
+                "secret": bad_secret,  # not-a-key: parametrized invalid test value
+                "hosts": {"user_one": "owner"},
+            }
+        },
+    }
+    assert call(conf=bad_conf, json={"room": "acme/island"}).status_code == 503
