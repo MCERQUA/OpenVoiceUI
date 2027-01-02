@@ -84,3 +84,48 @@ def test_settings_behind_a_link_are_not_read(call, tmp_path):
     (tmp_path / ".room-tickets").mkdir()
     (tmp_path / ".room-tickets" / "config.json").symlink_to(other)
     assert call(conf=None).status_code == 503
+
+
+def test_per_room_secret_overrides_default_and_fallback_works(call):
+    room_secret = "r" * 40
+    multi = {
+        "secret": SECRET,
+        "rooms": {
+            "danielle/arcade": {"url": "wss://rooms.jam-bot.com/danielle/arcade", "hosts": {"user_one": "owner"}},
+            "tidemark/island": {
+                "url": "wss://open-rooms.jam-bot.com/tidemark/island",
+                "secret": room_secret,
+                "hosts": {"user_one": "owner"},
+            },
+        },
+    }
+    # Room with explicit secret signs using room_secret (not top-level SECRET)
+    res_tm = call(conf=multi, json={"room": "tidemark/island"})
+    assert res_tm.status_code == 200
+    body_tm = res_tm.get_json()
+    head_tm, sig_tm = body_tm["ticket"].split(".")
+    assert base64.urlsafe_b64decode(sig_tm + "==") == hmac.new(room_secret.encode(), head_tm.encode(), hashlib.sha256).digest()
+    assert base64.urlsafe_b64decode(sig_tm + "==") != hmac.new(SECRET.encode(), head_tm.encode(), hashlib.sha256).digest()
+    assert room_secret not in res_tm.get_data(as_text=True)
+    assert SECRET not in res_tm.get_data(as_text=True)
+
+    # Sibling room without per-room secret falls back to top-level SECRET
+    res_arc = call(conf=multi, json={"room": "danielle/arcade"})
+    assert res_arc.status_code == 200
+    head_a, sig_a = res_arc.get_json()["ticket"].split(".")
+    assert base64.urlsafe_b64decode(sig_a + "==") == hmac.new(SECRET.encode(), head_a.encode(), hashlib.sha256).digest()
+
+
+@pytest.mark.parametrize("bad_secret", ["short", "", None, 12345])
+def test_invalid_per_room_secret_fails_closed_503(call, bad_secret):
+    bad_conf = {
+        "secret": SECRET,
+        "rooms": {
+            "tidemark/island": {
+                "url": "wss://open-rooms.jam-bot.com/tidemark/island",
+                "secret": bad_secret,
+                "hosts": {"user_one": "owner"},
+            }
+        },
+    }
+    assert call(conf=bad_conf, json={"room": "tidemark/island"}).status_code == 503

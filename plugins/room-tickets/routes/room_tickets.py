@@ -6,8 +6,9 @@ The room itself runs elsewhere (a relay for several people). It believes a host 
 
 Settings, one file on the server, never in the browser: UPLOADS_DIR/.room-tickets/config.json
 
-    {"secret": "<32 characters or more, only for this account's rooms>",
+    {"secret": "<32 characters or more, default for this account's rooms>",
      "rooms": {"space/room": {"url": "wss://relay.example/space/room",
+                              "secret": "<optional per-room secret >=32 chars; overrides top-level secret>",
                               "invite": "https://guests.example/",
                               "hosts": {"<id of the signed-in account>": "<the host's id in the relay's settings>"}}}}
 
@@ -53,6 +54,10 @@ def _settings():
     conf = json.loads(text)
     if not isinstance(conf.get("secret"), str) or len(conf["secret"]) < 32 or not isinstance(conf.get("rooms"), dict):
         raise ValueError("secret or rooms missing")
+    for entry in conf["rooms"].values():
+        if isinstance(entry, dict) and "secret" in entry:
+            if not isinstance(entry["secret"], str) or len(entry["secret"]) < 32:
+                raise ValueError("room secret invalid")
     return conf
 
 
@@ -81,4 +86,5 @@ def ticket():
     who = entry.get("hosts", {}).get(user) if isinstance(entry, dict) and user else None
     if not who:                 # same answer for an unknown room and for somebody who is not its host
         return _answer({"error": "Not a host of this room"}, 403)
-    return _answer({"ticket": make_ticket(conf["secret"], who, room), "url": entry.get("url"), "invite": entry.get("invite")})
+    room_secret = entry.get("secret") or conf["secret"]
+    return _answer({"ticket": make_ticket(room_secret, who, room), "url": entry.get("url"), "invite": entry.get("invite")})
